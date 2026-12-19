@@ -1,58 +1,95 @@
-# CCG · Claude Code GUI
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="88" height="88" alt="CCG">
+</p>
 
-**用你已经装好的 Claude Code，在 Windows 上读对话、看改动、管理后台任务。**
+<h1 align="center">CCG</h1>
 
-CCG 把连续的工具调用收在一行里。写文件时直接看差异，结束后只保留用时和答复。需要核对细节时，展开就能看到执行过的命令、读取的文件和工具输出。
+<p align="center">面向 Windows 的 Claude Code 图形客户端。</p>
 
-[下载 Windows x64](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest) · [使用手册](docs/usage.md) · [开发与测试](docs/development.md) · [反馈问题](https://github.com/SinCircle/CCG-Claude-Code-GUI/issues)
+<p align="center">
+  <a href="https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest"><img src="https://img.shields.io/github/v/release/SinCircle/CCG-Claude-Code-GUI?style=flat-square&amp;color=3878df" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-x64-555f72?style=flat-square" alt="Windows x64">
+</p>
 
-![CCG 在同一个窗口中展示项目历史、折叠的工具记录和最终答复。截图使用演示会话。](docs/ccg.png)
+<p align="center">
+  <a href="https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/download/v0.4.12/CCG-0.4.12-Windows-x64.zip"><strong>下载 Windows 版</strong></a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#功能说明">功能说明</a> ·
+  <a href="docs/CHANGELOG.md">更新记录</a> ·
+  <a href="docs/development.md">编译说明</a>
+</p>
 
 ## 快速开始
 
-1. 在 Windows x64 上准备好 WebView2 和原生 Claude Code。先在终端运行 `claude`，确认能正常使用。
-2. 从 [Releases](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest) 下载名称以 `Windows-x64.zip` 结尾的压缩包，完整解压。
-3. 直接运行 `ccg.exe`，从历史记录继续会话，或选一个项目新建对话。
+CCG 直接调用本机的 Claude Code，沿用现有账户、模型配置和会话历史。支持 Windows x64，需安装 Microsoft Edge WebView2 Runtime。
 
-**可选安装**　双击 `Install.cmd`，为当前用户添加开始菜单、终端命令和文件夹右键菜单。用 `Uninstall.cmd` 移除安装，保留 Claude Code 和会话历史。已安装的用户更新前请按 `Ctrl+Q` 完全退出。
+1. 在终端运行 `claude`，确认本机已安装并配置 Windows 原生版 Claude Code。
+2. 下载 [CCG-0.4.12-Windows-x64.zip](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/download/v0.4.12/CCG-0.4.12-Windows-x64.zip)，解压后双击 `ccg.exe`。
+3. 从历史记录恢复会话，或选择项目目录并新建会话。按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 可设置界面语言和主题。
 
-```powershell
-ccg                 # 在当前目录打开
-ccg -c              # 继续最近一次会话
-ccg -r              # 浏览当前目录的会话
-ccg --global        # 查看所有项目的历史
-```
+> 关闭窗口后，后台任务继续运行。按 <kbd>Ctrl</kbd> + <kbd>Q</kbd> 可完全退出程序。
 
-## 在一个窗口里工作
+<details>
+<summary><strong>安装到当前用户目录</strong></summary>
 
-| 场景 | 操作 |
+双击 `Install.cmd` 将程序安装至 `%LOCALAPPDATA%\Programs\CCG`，同时添加开始菜单快捷方式、终端命令和资源管理器右键菜单。安装后请重新打开终端。
+
+| 命令 | 说明 |
 | --- | --- |
-| 边执行边补充要求 | 直接按 Enter 追加指令，Ctrl+Enter 排队。Esc 可中断，空输入时双按 Esc 打开回退 |
-| 检查改动 | Ctrl+O 展开工具记录。点击文件名在右侧查看代码、Markdown、图片、PDF 或 DOCX 正文 |
-| 追问一个细节 | Ctrl+B 打开侧聊。支持的 CLI 可用 `/btw` 发起原生侧问 |
-| 跟进后台工作 | 从输入框上方查看工作流、子代理、任务和监控。关闭窗口后留在托盘，Ctrl+Q 完全退出 |
-| 切换项目 | Ctrl+H 打开历史，Ctrl+K 搜索。可按项目或最近使用排序，切换时保留草稿 |
-| 调整偏好 | Ctrl+, 打开设置。支持简体中文、English、浅色和深色主题 |
+| `ccg` | 首次启动时打开当前目录，已运行时唤回窗口 |
+| `ccg -c` | 继续当前目录最近一次会话 |
+| `ccg -r` | 查看当前目录的会话历史 |
+| `ccg --global` | 查看所有项目的会话历史 |
 
-## 与 Claude Code 的关系
+更新或卸载前请完全退出 CCG。双击 `Uninstall.cmd` 卸载程序，保留 Claude Code、项目文件和会话历史。
 
-CCG 是独立开发的非官方客户端，直接调用本机的 `claude.exe`，不捆绑另一份 CLI。模型、推理强度、权限、命令和历史记录都与本机 Claude Code 联动。具体功能取决于 CLI 版本、账户和项目设置。
+</details>
 
-- 只打开全局历史时从本机读取记录。发送消息、侧聊和自动生成标题可能产生模型用量。
-- 请只信任你了解的项目。项目中的钩子和 MCP 配置可能随 CLI 启动而运行。
-- 设置中的「更新内核」会更新本机 Claude Code。CCG 自身的版本通过 Releases 发布。
+## 0.4.12 更新
 
-## 从源码构建
+- 顶栏显示当前会话名称。自动标题生成前显示首条消息。
+- 连续调用工具时，下一项操作的说明或文件名加载完整后，状态行再切换。
+- 每轮结束后，工具调用和中间回复折叠为一条用时记录。展开可查看明细。
+- 文件预览支持平滑展开和收起。Claude Code 记忆文件使用独立图标。
 
-使用 Node.js 24、Rust stable MSVC 和带 Windows SDK 的 Visual Studio C++ 构建工具。在项目根目录运行以下命令。
+[完整更新记录](docs/CHANGELOG.md)
 
-```powershell
-npm ci
-npm run check
-npm test
-npm run desktop
-```
+## 功能说明
 
-单文件程序输出到 `release/`，发行包和 SHA-256 校验值输出到 `artifacts/`。更多测试与模块位置见[开发说明](docs/development.md)。
+### 会话管理
 
-Claude 与 Claude Code 为 Anthropic 的产品。界面标识来自 [Claude 官方资源](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行指示动画来自 [Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。本项目未获 Anthropic 官方背书。
+所有项目在同一窗口中打开。左栏可按项目分组或按最近使用时间排序。切换会话时保留草稿、后台任务和待审批操作。未在前台查看的会话完成或需要操作时，程序会显示未读标记并发送系统通知。
+
+### 工具调用与文件预览
+
+相邻正文之间的工具调用合并显示。执行命令时显示操作说明，写入或编辑文件时显示文件名和实时差异。展开记录可查看命令、输出和文件改动。
+
+输入 `@` 可在正文中引用文件。点击会话中的文件名可在右栏查看代码、Markdown、PDF、DOCX 正文和图片。代码默认显示行号和语法高亮，保留原有换行。
+
+### 工作流与侧聊
+
+输入框上方显示当前会话的子代理、任务、监控和工作流入口。工作流按阶段分组，所属子代理可在对应阶段内查看。
+
+侧聊使用 Claude Code 的原生 `side_question` 功能，支持在主任务运行时单独提问。此功能需本机 CLI 支持。
+
+### 键盘操作
+
+| 操作 | 功能 |
+| --- | --- |
+| <kbd>Enter</kbd> | 发送消息，或向当前任务补充指令 |
+| <kbd>Ctrl</kbd> + <kbd>Enter</kbd> | 将消息加入队列 |
+| <kbd>Esc</kbd> | 关闭当前菜单、拒绝待审批请求或中断任务 |
+| 连按两次 <kbd>Esc</kbd> | 空闲且输入框为空时打开回退菜单 |
+| <kbd>Ctrl</kbd> + <kbd>O</kbd> | 展开或收起工具记录 |
+| <kbd>Ctrl</kbd> + <kbd>K</kbd> | 搜索会话 |
+| <kbd>Ctrl</kbd> + <kbd>N</kbd> | 新建会话 |
+| <kbd>Ctrl</kbd> + <kbd>H</kbd> | 显示或隐藏历史侧栏 |
+| <kbd>Ctrl</kbd> + <kbd>B</kbd> | 打开侧聊或收起右栏 |
+
+## 更多说明
+
+[使用手册](docs/usage.md) · [编译说明](docs/development.md) · [更新记录](docs/CHANGELOG.md) · [反馈问题](https://github.com/SinCircle/CCG-Claude-Code-GUI/issues)
+
+作者 **SinCircle** · [来源与许可](docs/development.md#来源与许可)
+
+CCG 为独立开发的非官方客户端，与 Anthropic 无隶属关系。
