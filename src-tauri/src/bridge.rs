@@ -1,0 +1,431 @@
+//! Local Claude Code transport. Keep the NDJSON envelope intact: new tool
+//! names, capabilities and event types must not require a Rust update.
+
+mod job;
+pub mod update;
+
+use job::Job;
+use serde_json::{json, Value};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    env,
+    io::{self, BufRead, BufReader, Read, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        mpsc::{self, SyncSender},
+        Arc, Mutex,
+    },
+    thread,
+};
+use tauri::{AppHandle, Emitter, State};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+#[derive(Default)]
+pub struct Bridge(Arc<Mutex<HashMap<u32, Session>>>);
+
+#[derive(Clone, serde::Serialize)]
+struct CliEvent {
+    generation: u32,
+    message: Value,
+}
+
+struct Session {
+    tx: SyncSender<Value>,
+    job: Job,
+    // An old worker may still be draining its pipes after an explicit stop.
+    // Never deliver those messages to, or reap, a later process with this ID.
+    identity: Arc<()>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.job.close();
+    }
+}
+
+impl Bridge {
+    fn start(
+        &self,
+        generation: u32,
+        command: Command,
+        emit: impl Fn(CliEvent) + Clone + Send + 'static,
+    ) -> Result<(), String> {
+        let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Entry::Vacant(slot) = sessions.entry(generation) else {
+            return Err("Claude Code generation already in use".into());
+        };
+        let registry = Arc::downgrade(&self.0);
+        let identity = Arc::new(());
+        // Register before any worker can route its first message, including
+        // an immediate startup failure. Do not own the registry from a worker.
+        let session = launch(command, identity.clone(), move |message| {
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            {
+                let mut active = registry.lock().unwrap_or_else(|e| e.into_inner());
+                if !active
+                    .get(&generation)
+                    .is_some_and(|s| Arc::ptr_eq(&s.identity, &identity))
+                {
+                    return;
+                }
+                if message["type"] == "ccg_exit" {
+                    // Dropping the last sender unblocks the stdin worker even
+                    // if the process exited while this tab was in background.
+                    active.remove(&generation);
+                }
+            }
+            // WebView dispatch never holds the lock shared with other tabs.
+            emit(CliEvent {
+                generation,
+                message,
+            });
+        })
+        .map_err(|e| e.to_string())?;
+        slot.insert(session);
+        Ok(())
+    }
+
+    fn send(&self, generation: u32, message: Value) -> Result<(), String> {
+        let active = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let session = active
+            .get(&generation)
+            .ok_or("Claude Code is not running")?;
+        session.tx.try_send(message).map_err(|e| match e {
+            mpsc::TrySendError::Disconnected(_) => "Claude Code disconnected".to_owned(),
+            mpsc::TrySendError::Full(_) => "Claude Code input is busy".to_owned(),
+        })
+    }
+
+    fn stop_one(&self, generation: u32) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&generation);
+    }
+
+    // Only the application shutdown path should close all jobs.
+    pub fn stop(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+/// Never look for executables in the selected project or use cmd.exe.
+pub(crate) fn claude_path() -> Result<PathBuf, String> {
+    let native = env::var_os("USERPROFILE").map(|home| {
+        PathBuf::from(home)
+            .join(".local")
+            .join("bin")
+            .join("claude.exe")
+    });
+    let path = env::var_os("PATH").unwrap_or_default();
+    native
+        .into_iter()
+        .chain(env::split_paths(&path).map(|dir| dir.join("claude.exe")))
+        .find(|p| p.is_absolute() && p.is_file())
+        .ok_or_else(|| "Claude Code not found. Install claude.exe or add it to PATH.".into())
+}
+
+#[tauri::command(async)]
+pub fn cli_info() -> Result<Value, String> {
+    let path = claude_path()?;
+    let output = Command::new(&path)
+        .arg("--version")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(json!({"path":path, "version": String::from_utf8_lossy(&output.stdout).trim()}))
+}
+
+fn trusted_in(profile: &Value, cwd: &Path) -> bool {
+    // A recent transcript is not a grant of trust. Only accept an exact project
+    // explicitly trusted by Claude Code in this profile, not a parent directory.
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return false;
+    }
+    let normalize = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let key = normalize(&cwd.to_string_lossy());
+    profile["projects"].as_object().is_some_and(|dirs| {
+        dirs.iter()
+            .any(|(path, p)| p["hasTrustDialogAccepted"] == true && normalize(path) == key)
+    })
+}
+
+#[tauri::command(async)]
+pub fn cli_trust(cwd: String) -> bool {
+    let path = if let Some(custom) = env::var_os("CLAUDE_CONFIG_DIR").filter(|p| !p.is_empty()) {
+        PathBuf::from(custom).join(".claude.json")
+    } else if let Some(home) = env::var_os("USERPROFILE") {
+        PathBuf::from(home).join(".claude.json")
+    } else {
+        return false;
+    };
+    if !path.is_absolute() {
+        return false;
+    }
+    std::fs::read(path)
+        .ok()
+        .and_then(|s| serde_json::from_slice::<Value>(&s).ok())
+        .is_some_and(|profile| trusted_in(&profile, Path::new(&cwd)))
+}
+
+fn cli_command(
+    cwd: &Path,
+    resume: Option<&str>,
+    model: Option<&str>,
+    permission: Option<&str>,
+    effort: Option<&str>,
+) -> Result<Command, String> {
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let mut cmd = Command::new(claude_path()?);
+    cmd.current_dir(cwd)
+        .env_remove("CLAUDECODE")
+        .env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1")
+        .args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--forward-subagent-text",
+            "--permission-prompt-tool",
+            "stdio",
+            // Makes switching available after confirmation, without selecting it.
+            "--allow-dangerously-skip-permissions",
+        ]);
+    for (flag, value) in [
+        ("--resume", resume),
+        ("--model", model),
+        ("--permission-mode", permission),
+        ("--effort", effort),
+    ] {
+        if let Some(value) = value {
+            if value.trim().is_empty()
+                || value.trim_start().starts_with('-')
+                || value.contains(char::is_control)
+            {
+                return Err(format!("Invalid value for {flag}"));
+            }
+            cmd.arg(flag).arg(value);
+        }
+    }
+    Ok(cmd)
+}
+
+fn apply_fork(
+    command: &mut Command,
+    resume: Option<&str>,
+    resume_at: Option<&str>,
+    fork: bool,
+) -> Result<(), String> {
+    // A partial resume must never replace the active branch of the source
+    // session. Claude includes the anchor itself in the new conversation.
+    if let Some(anchor) = resume_at {
+        if !fork || !resume.is_some_and(crate::valid_id) || !crate::valid_id(anchor) {
+            return Err("Rewind requires a session ID, a message ID and a new branch".into());
+        }
+        command.arg("--resume-session-at").arg(anchor);
+    }
+    if fork {
+        if resume.is_none() {
+            return Err("Fork requires an existing session".into());
+        }
+        command.arg("--fork-session");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn start_cli(
+    app: AppHandle,
+    state: State<'_, Bridge>,
+    cwd: String,
+    resume: Option<String>,
+    resume_at: Option<String>,
+    fork: Option<bool>,
+    model: Option<String>,
+    permission: Option<String>,
+    effort: Option<String>,
+    generation: u32,
+) -> Result<(), String> {
+    let mut command = cli_command(
+        Path::new(&cwd),
+        resume.as_deref(),
+        model.as_deref(),
+        permission.as_deref(),
+        effort.as_deref(),
+    )?;
+    apply_fork(
+        &mut command,
+        resume.as_deref(),
+        resume_at.as_deref(),
+        fork.unwrap_or(false),
+    )?;
+    state.start(generation, command, move |event| {
+        let _ = app.emit("cli-event", event);
+    })
+}
+
+#[tauri::command]
+pub fn send_cli(state: State<'_, Bridge>, generation: u32, message: Value) -> Result<(), String> {
+    state.send(generation, message)
+}
+
+#[tauri::command]
+pub fn stop_cli(state: State<'_, Bridge>, generation: u32) {
+    state.stop_one(generation);
+}
+
+fn launch(
+    mut command: Command,
+    identity: Arc<()>,
+    emit: impl Fn(Value) + Clone + Send + 'static,
+) -> io::Result<Session> {
+    let (job, mut child) = Job::spawn(
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(32);
+    let session = Session {
+        tx,
+        job: job.clone(),
+        identity,
+    };
+    session
+        .tx
+        .send(json!({
+            "type": "control_request",
+            "request_id": "ccg-init",
+            "request": {"subtype": "initialize"}
+        }))
+        .expect("the receiver is still local");
+
+    // A long image or a blocked CLI must not block Tauri's UI thread.
+    let send_error = emit.clone();
+    thread::spawn(move || {
+        for message in rx {
+            let line = serde_json::to_vec(&message).expect("serializing a JSON value");
+            if let Err(error) = stdin.write_all(&line).and_then(|_| stdin.write_all(b"\n")) {
+                send_error(json!({"type":"ccg_error","error":error.to_string()}));
+                break;
+            }
+        }
+    });
+    let relay = emit.clone();
+    let reader = thread::spawn(move || {
+        if let Err(error) = read_stream(BufReader::new(stdout), &relay) {
+            relay(json!({"type":"ccg_error","error":error.to_string()}));
+        }
+    });
+    let diagnostics = thread::spawn(move || stderr_tail(stderr));
+    thread::spawn(move || {
+        let status = child.wait();
+        // A child tool might still have inherited the writer ends of our
+        // pipes. Close the job first, then drain through the final result.
+        job.close();
+        let _ = reader.join();
+        let stderr = diagnostics.join().unwrap_or_default();
+        let error = match status {
+            Ok(status) if status.success() => None,
+            Ok(status) if stderr.is_empty() => Some(format!("Claude Code exited ({status})")),
+            Ok(_) => Some(stderr),
+            Err(error) => Some(error.to_string()),
+        };
+        emit(json!({"type":"ccg_exit", "error":error}));
+    });
+    Ok(session)
+}
+
+fn read_stream(mut reader: impl BufRead, emit: &impl Fn(Value)) -> io::Result<()> {
+    let mut line = Vec::new();
+    let mut warned = false;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&line) {
+            Ok(mut message) if message.is_object() => {
+                // get_settings contains arbitrary env and hook definitions. Only
+                // send the resolved selection to the WebView, never credentials.
+                if message["type"] == "control_response" {
+                    if let Some(data) = message.pointer_mut("/response/response") {
+                        if data.get("effective").is_some()
+                            || data.get("sources").is_some() && data.get("applied").is_some()
+                        {
+                            let levels: serde_json::Map<String, Value> = data["effective"]
+                                ["modelSettings"]
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|(id, settings)| {
+                                    Some((
+                                        id.clone(),
+                                        Value::String(settings["effortLevel"].as_str()?.into()),
+                                    ))
+                                })
+                                .collect();
+                            *data = json!({
+                                "applied": {
+                                    "model":data["applied"]["model"],
+                                    "effort":data["applied"]["effort"],
+                                    "ultracode":data["applied"]["ultracode"]
+                                },
+                                "levels":levels,
+                                "disableBypass":data["effective"]["permissions"]["disableBypassPermissionsMode"],
+                                "configuredModel":data["effective"]["model"].as_str()
+                            });
+                        }
+                    }
+                }
+                emit(message)
+            }
+            _ if !warned => {
+                warned = true;
+                emit(
+                    json!({"type":"ccg_warning", "error":"Unexpected non-JSON output from Claude Code"}),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn stderr_tail(mut reader: impl Read) -> String {
+    const LIMIT: usize = 8192;
+    let mut tail = Vec::new();
+    let mut buf = [0; LIMIT];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        tail.extend_from_slice(&buf[..n]);
+        if tail.len() > LIMIT {
+            tail.drain(..tail.len() - LIMIT);
+        }
+    }
+    String::from_utf8_lossy(&tail).trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests;

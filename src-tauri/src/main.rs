@@ -1,0 +1,165 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod agents;
+mod bridge;
+mod documents;
+mod explorer_menu;
+mod history;
+mod launch;
+mod native;
+mod notifications;
+mod tray;
+use std::{os::windows::process::CommandExt, path::Path, process::Command};
+use tauri::{Manager, WindowEvent};
+
+fn valid_id(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    let link = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+    if !matches!(link.scheme(), "https" | "http") || link.host().is_none() {
+        return Err("Only web links allowed".into());
+    }
+    let u: Vec<_> = link.as_str().encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let r = windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            u.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        );
+        if (r as isize) <= 32 {
+            return Err("Unable to open link".into());
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+fn image_data(path: String) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut b = Vec::new();
+    f.take(5242881)
+        .read_to_end(&mut b)
+        .map_err(|e| e.to_string())?;
+    if b.len() > 5242880 {
+        return Err("Image > 5 MB".into());
+    }
+    let mime = if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if b.starts_with(b"\xff\xd8\xff") {
+        "jpeg"
+    } else if b.starts_with(b"GIF8") {
+        "gif"
+    } else if b.starts_with(b"RIFF") && b.get(8..12) == Some(&b"WEBP"[..]) {
+        "webp"
+    } else {
+        return Err("Unsupported image".into());
+    };
+    Ok(format!("data:image/{mime};base64,{}", STANDARD.encode(&b)))
+}
+#[tauri::command]
+fn explore(cwd: String) -> Result<(), String> {
+    let path = Path::new(&cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("Directory not found".into());
+    }
+    Command::new(
+        std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .ok_or("Windows")?
+            .join("explorer.exe"),
+    )
+    .arg(cwd)
+    .creation_flags(0x08000000)
+    .spawn()
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+fn main() {
+    // Only the launching process can distinguish a terminal from an Explorer
+    // double-click. Give single-instance forwarding an explicit directory intent.
+    if std::env::args_os().len() == 1 && launch::from_shell() {
+        if let Ok(exe) = std::env::current_exe() {
+            if std::process::Command::new(exe).arg("--new").spawn().is_ok() {
+                return;
+            }
+        }
+    }
+    let mut context = tauri::generate_context!();
+    launch::scope_profile(
+        &mut context.config_mut().identifier,
+        std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").as_deref(),
+    );
+    tauri::Builder::default()
+        .manage(launch::Launches::default())
+        .plugin(tauri_plugin_single_instance::init(launch::second_instance))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(bridge::Bridge::default())
+        .manage(native::Native::default())
+        .setup(|app| {
+            tray::install(app);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. }
+                    if tray::available(window.app_handle()) && window.hide().is_ok() =>
+                {
+                    api.prevent_close();
+                }
+                WindowEvent::Destroyed => {
+                    window.state::<bridge::Bridge>().stop();
+                    window.state::<native::Native>().stop()
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            history::launch_args,
+            launch::take_launches,
+            history::list_sessions,
+            history::assigned_title,
+            history::read_session,
+            agents::list_agents,
+            agents::read_agent,
+            agents::workflow_actions,
+            bridge::cli_trust,
+            history::project_files,
+            bridge::start_cli,
+            bridge::send_cli,
+            bridge::stop_cli,
+            bridge::cli_info,
+            bridge::update::update_cli,
+            tray::tray_status,
+            tray::window_in_foreground,
+            notifications::notify_session,
+            open_link,
+            documents::preview_document,
+            documents::inline_image,
+            documents::reveal_document,
+            explorer_menu::explorer_menu,
+            explorer_menu::set_explorer_menu,
+            explore,
+            image_data,
+            native::native_start,
+            native::native_write,
+            native::native_resize,
+            native::native_stop
+        ])
+        .run(context)
+        .expect("Unable to start CCG");
+}

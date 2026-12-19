@@ -1,0 +1,58 @@
+<script lang="ts">
+  import { Check, Copy, X } from 'lucide-svelte'
+  import { onDestroy } from 'svelte'
+  import type { Lang } from './feed'
+
+  let { text, lang }: { text: string; lang: Lang } = $props()
+  let status = $state<'copy' | 'ok' | 'failed'>('copy')
+  let timer: ReturnType<typeof setTimeout>
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      status = 'ok'
+    } catch {
+      status = 'failed'
+    }
+    clearTimeout(timer)
+    timer = setTimeout(() => (status = 'copy'), 1600)
+  }
+  onDestroy(() => clearTimeout(timer))
+  const label = $derived(
+    status === 'ok'
+      ? lang === 'zh'
+        ? '已复制'
+        : 'Copied'
+      : status === 'failed'
+        ? lang === 'zh'
+          ? '复制失败'
+          : 'Unable to copy'
+        : lang === 'zh'
+          ? '复制'
+          : 'Copy',
+  )
+</script>
+
+<button type="button" title={label} aria-label={label} onclick={copy}>
+  {#if status === 'ok'}<Check size={15} />{:else if status === 'failed'}<X size={15} />{:else}<Copy
+      size={14}
+    />{/if}
+</button>
+
+<style>
+  button {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    color: var(--muted);
+    border: none;
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+  }
+  button:hover {
+    color: var(--ink);
+    background: var(--hover);
+  }
+</style>

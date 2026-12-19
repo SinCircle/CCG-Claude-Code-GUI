@@ -1,0 +1,256 @@
+import { isWorkflow } from './agents'
+import { workflowMeta } from './workflowMeta'
+
+type State = 'running' | 'paused' | 'history' | 'completed' | 'stopped'
+export type Worker = {
+  index: number
+  id: string
+  name: string
+  state: State | 'queued' | 'cached' | 'skipped'
+  tool: string
+  lookupSummary?: string
+  toolCalls?: number
+  tokens?: number
+  duration?: number
+}
+export type Phase = { index: number; title: string; workers: Worker[]; started?: boolean }
+type RecordData = {
+  key: string
+  meta?: ReturnType<typeof workflowMeta>
+  receipt?: any
+  status?: string
+  progress?: any[]
+  usage?: any
+}
+export type WorkflowView = {
+  key: string
+  runId: string
+  taskId?: string
+  name: string
+  title: string
+  state: State
+  phases: Phase[]
+  agents: number
+  tokens?: number
+  duration?: number
+  tools?: number
+}
+const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+const number = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+
+function state(status: unknown, live: boolean): State {
+  if (status === 'completed') return 'completed'
+  if (['killed', 'failed', 'stopped', 'error'].includes(String(status))) return 'stopped'
+  if (!live) return 'history'
+  return status === 'paused' ? 'paused' : 'running'
+}
+
+function workerState(status: string, parent: State): Worker['state'] {
+  if (status === 'cached' || status === 'skipped') return status
+  if (status === 'done') return 'completed'
+  if (status === 'queued' && (parent === 'running' || parent === 'paused')) return 'queued'
+  if (parent === 'stopped' && !['completed', 'done'].includes(status)) return 'stopped'
+  if (parent === 'paused' && (status === 'start' || status === 'progress')) return 'paused'
+  return state(status, parent === 'running')
+}
+
+// Only trim a matching phase prefix. Labels can contain other colons, including paths.
+export function workerLabel(title: string, label: string) {
+  const match = label.match(/^([^:：]+)[:：]\s*(.+)$/)
+  return match && match[1].trim() === title && match[2].trim() ? match[2].trim() : label
+}
+
+// Workers and even command prefixes can repeat. Only reuse a description
+// for the same live call. Heartbeats and token counts do not change it.
+export function workerActionKey(session: string, run: WorkflowView, worker: Worker) {
+  if (
+    !session ||
+    !run.runId ||
+    run.state !== 'running' ||
+    worker.state !== 'running' ||
+    !worker.id ||
+    !worker.tool ||
+    !worker.lookupSummary
+  )
+    return ''
+  return JSON.stringify([
+    session,
+    run.runId,
+    run.key,
+    worker.id,
+    worker.index,
+    worker.tool,
+    worker.toolCalls,
+    worker.lookupSummary,
+  ])
+}
+
+export function phaseInfo(run: WorkflowView, phase: Phase) {
+  const workers = phase.workers
+  const total = workers.length
+  const done = workers.filter((w) => w.state === 'completed' || w.state === 'cached').length
+  const working = workers.some((w) => w.state === 'running' || w.state === 'queued')
+  const stopped = workers.some((w) => w.state === 'stopped')
+  // A snapshot may arrive between two workers in one phase. Wait for
+  // the next phase or the final receipt before automatically folding it.
+  const current =
+    run.state === 'running' &&
+    (working ||
+      ((phase.started || total > 0) &&
+        !run.phases.some((p) => p.index > phase.index && (p.started || p.workers.length))))
+  return {
+    total,
+    done,
+    working,
+    current,
+    stopped,
+    defaultOpen: !!total && (current || stopped || workers.some((w) => w.state === 'paused')),
+  }
+}
+
+function project(row: RecordData, live?: any): WorkflowView {
+  const r = row.receipt
+  const status = state(
+    live?.status ?? row.status ?? r?.status,
+    !!live && live.subtype !== 'task_notification',
+  )
+  const phases = new Map<number, Phase>()
+  function phase(index: number, title: string) {
+    let entry = phases.get(index)
+    if (!entry) {
+      entry = { index, title, workers: [] }
+      phases.set(index, entry)
+    } else if (title) entry.title = title
+    return entry
+  }
+  const planned = Array.isArray(r?.phases) && r.phases.length ? r.phases : row.meta?.phases
+  planned?.forEach((p: any, i: number) => phase(i + 1, text(p?.title) || text(p)))
+  const progress = live?.workflow_progress ?? row.progress ?? r?.workflowProgress
+  // A snapshot replaces the previous one. A queued worker may have no agentId yet.
+  const workers = new Map<number, any>()
+  if (Array.isArray(progress))
+    for (const p of progress) {
+      if (number(p?.index) == null) continue
+      if (p.type === 'workflow_phase') phase(p.index, text(p.title)).started = true
+      if (p.type === 'workflow_agent') workers.set(p.index, p)
+    }
+  for (const [index, p] of workers) {
+    phase(number(p.phaseIndex) ?? 0, text(p.phaseTitle)).workers.push({
+      index,
+      id: text(p.agentId),
+      name: text(p.label),
+      state: workerState(p.state, status),
+      // A command prefix or URL, exclusively for verifying a transcript match.
+      tool: text(p.lastToolName),
+      lookupSummary: text(p.lastToolSummary),
+      toolCalls: number(p.toolCalls),
+      tokens: number(p.tokens),
+      duration: number(p.durationMs),
+    })
+  }
+  const usage = live?.usage ?? row.usage
+  return {
+    key: row.key,
+    runId: text(r?.runId),
+    taskId: live?.task_id,
+    name: text(r?.workflowName) || text(live?.workflow_name) || row.meta?.name || '',
+    title: text(r?.summary) || row.meta?.description || text(live?.description),
+    state: status,
+    phases: [...phases.values()].sort((a, b) => a.index - b.index),
+    agents: number(r?.agentCount) ?? workers.size,
+    tokens: number(usage?.total_tokens) ?? number(r?.totalTokens),
+    duration: number(usage?.duration_ms) ?? number(r?.durationMs),
+    tools: number(usage?.tool_uses) ?? number(r?.totalToolCalls),
+  }
+}
+
+// A workflow's tool ID, background task ID and on-disk run ID are distinct.
+// A launch receipt alone never means a restored session owns a live process.
+export class WorkflowIndex {
+  private calls = new Map<string, RecordData>()
+  private byTask = new Map<string, RecordData>()
+  private count = 0
+  private first: unknown
+  private last: unknown
+  private previous?: Record<string, any>
+  private views: WorkflowView[] = []
+  private changed = false
+
+  private record(e: any) {
+    if (e?.type === 'system') {
+      const row = this.calls.get(e.tool_use_id) || this.byTask.get(e.task_id)
+      if (!row) return
+      this.changed = true
+      if (e.task_id) {
+        this.byTask.set(e.task_id, row)
+      }
+      if (Array.isArray(e.workflow_progress)) row.progress = e.workflow_progress
+      if (e.usage) row.usage = e.usage
+      if (e.subtype === 'task_notification') row.status = e.status
+      return
+    }
+    if (e?.type !== 'assistant' && e?.type !== 'user') return
+    const content = e.message?.content
+    const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }]
+    for (const b of blocks) {
+      if (b?.type === 'tool_use' && b.name === 'Workflow' && b.id && !this.calls.has(b.id)) {
+        this.changed = true
+        const meta = workflowMeta(b.input)
+        meta.description ||= text(b.input?.description) || text(b.input?.title)
+        this.calls.set(b.id, { key: b.id, meta })
+      } else if (b?.type === 'tool_result') {
+        const r = b.tool_use_result ?? e.tool_use_result ?? e.toolUseResult
+        const key = text(b.tool_use_id)
+        if (!key || (!this.calls.has(key) && r?.taskType !== 'local_workflow')) continue
+        this.changed = true
+        const row: RecordData = this.calls.get(key) ?? { key }
+        this.calls.set(key, row)
+        if (b.is_error) row.status = 'stopped'
+        if (r && (blocks.length === 1 || b.tool_use_result || r.taskType === 'local_workflow')) {
+          row.receipt = r
+          if (r.taskId) {
+            this.byTask.set(r.taskId, row)
+          }
+        }
+      } else if (
+        e.type === 'user' &&
+        typeof b?.text === 'string' &&
+        b.text.startsWith('<task-notification>')
+      ) {
+        const taskId = b.text.match(/<task-id>([^<]+)<\/task-id>/)?.[1]?.trim()
+        const call = b.text.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1]?.trim()
+        const row = this.byTask.get(taskId) ?? this.calls.get(call)
+        if (row) {
+          this.changed = true
+          row.status = b.text.match(/<status>([^<]+)<\/status>/)?.[1]?.trim() || row.status
+        }
+      }
+    }
+  }
+
+  update(events: readonly any[], tasks: Record<string, any>): WorkflowView[] {
+    if (this.count && (events[0] !== this.first || events[this.count - 1] !== this.last)) {
+      this.changed = true
+      this.count = 0
+      this.calls.clear()
+      this.byTask.clear()
+    }
+    for (; this.count < events.length; this.count++) this.record(events[this.count])
+    this.first = events[0]
+    this.last = events.at(-1)
+    if (!this.changed && tasks === this.previous) return this.views
+    this.changed = false
+    this.previous = tasks
+    const rows = new Map(this.calls)
+    const live = new Map<string, any>()
+    for (const task of Object.values(tasks)) {
+      if (!isWorkflow(task)) continue
+      const key = this.byTask.get(task.task_id)?.key || task.tool_use_id || task.task_id
+      if (!rows.has(key)) rows.set(key, { key })
+      live.set(key, task)
+    }
+    const views = Array.from(rows.values(), (row) => project(row, live.get(row.key)))
+    this.views = views.reverse()
+    return this.views
+  }
+}

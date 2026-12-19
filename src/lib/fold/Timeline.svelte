@@ -1,0 +1,412 @@
+<script lang="ts">
+  import { mentions } from '../mentions'
+  import ImageStrip from '../ImageStrip.svelte'
+  import { untrack, type Snippet } from 'svelte'
+  import { ChevronDown, Pencil } from 'lucide-svelte'
+  import Activity from './Activity.svelte'
+  import Tool from './Tool.svelte'
+  import Mark from '../Mark.svelte'
+  import ToolIcon from './ToolIcon.svelte'
+  import Copy from './Copy.svelte'
+  import Markdown from './Markdown.svelte'
+  import { Feed, liveGroupFor, type Lang, type Row } from './feed'
+  import { directTools, disclosureKeys, processLabel, type TimelineRow } from './turns'
+  import { timeDividers, timeLabel } from './time'
+
+  let {
+    events,
+    lang,
+    busy,
+    status,
+    retrying = false,
+    compacting = false,
+    embedded = false,
+    cwd = '',
+    oninspect,
+    onedit,
+    editing,
+    children,
+  }: {
+    events: any[]
+    lang: Lang
+    busy: boolean
+    status?: string
+    retrying?: boolean
+    compacting?: boolean
+    embedded?: boolean
+    cwd?: string
+    oninspect?: () => void
+    onedit?: (uuid: string) => void
+    editing?: string
+    children?: Snippet<[inGroup: boolean, reporting: boolean, statusIcon: Snippet]>
+  } = $props()
+  const feed = new Feed(untrack(() => embedded))
+  const rows = $derived(feed.display(events, busy))
+  // Anchor the closing preview above the answer, including when the final
+  // receipt and the answer arrive together. Disclosure keys stay independent.
+  function positionKey(row: TimelineRow) {
+    const tail = row.kind === 'process' ? row.rows.at(-1) : row
+    return tail?.kind === 'group' ? Math.abs(tail.key) : row.key
+  }
+  const zh = $derived(lang === 'zh')
+  function notice(text: string) {
+    if (text === 'compact_boundary') return zh ? '上下文已压缩' : 'Context compacted'
+    if (zh && text === 'History preview · skipped incomplete or oversized records') {
+      return '历史预览已跳过不完整或过大的记录。'
+    }
+    return text
+  }
+  let opened = $state.raw(new Set<number>())
+  // Avoid parsing an entire archived project's Markdown on resume.
+  // Freeze the cutoff as new events come in so reading older turns stays stable.
+  let omitted = $state<number | undefined>()
+  const start = $derived(omitted ?? Math.max(0, rows.length - 140))
+  $effect(() => {
+    if (omitted == null && rows.length) omitted = start
+    else if (omitted && omitted >= rows.length) omitted = Math.max(0, rows.length - 140)
+  })
+  // Reuse the original rows and expanded groups when the user cancels an edit.
+  const cut = $derived(
+    editing ? rows.findIndex((row) => row.kind === 'user' && row.uuid === editing) : -1,
+  )
+  const displayed = $derived(cut < 0 ? rows.slice(start) : rows.slice(start, cut))
+  // Switching back to a busy chat mounts an existing reply. Only a new row
+  // or its next copy-on-write update is incoming prose.
+  const initialTail = untrack(() => rows.at(-1))
+  // Prefer actual output over a CLI status that can still say requesting.
+  const liveReply = $derived.by(() => {
+    const tail = !embedded && busy && !editing ? displayed.at(-1) : undefined
+    if (tail?.kind === 'assistant' && !tail.error && !tail.completion) return tail
+  })
+  const liveGroup = $derived(liveGroupFor(displayed, busy))
+  const dividers = $derived(embedded ? undefined : timeDividers(rows, start))
+  let today = $state.raw(new Date())
+  $effect(() => {
+    if (embedded) return
+    let timer: number
+    function refreshDate() {
+      window.clearTimeout(timer)
+      const now = new Date()
+      today = now
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      timer = window.setTimeout(refreshDate, midnight.getTime() - now.getTime() + 50)
+    }
+    refreshDate()
+    window.addEventListener('focus', refreshDate)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', refreshDate)
+    }
+  })
+  function showEarlier() {
+    oninspect?.()
+    omitted = Math.max(0, start - 140)
+  }
+  function toggle(key: number) {
+    const next = new Set(opened)
+    if (next.has(key)) next.delete(key)
+    else {
+      oninspect?.()
+      next.add(key)
+    }
+    opened = next
+  }
+  function toggleAll(e: KeyboardEvent) {
+    if (embedded) return
+    if (
+      e.defaultPrevented ||
+      e.isComposing ||
+      e.key.toLowerCase() !== 'o' ||
+      !(e.ctrlKey || e.metaKey) ||
+      e.shiftKey ||
+      e.altKey
+    )
+      return
+    const keys = disclosureKeys(displayed)
+    if (!keys.length) return
+    e.preventDefault()
+    const close = keys.every((key) => opened.has(key))
+    if (!close) oninspect?.()
+    opened = close ? new Set() : new Set(keys)
+  }
+</script>
+
+<svelte:window onkeydown={toggleAll} />
+{#snippet statusIcon()}
+  {#if retrying}<ToolIcon name="Retry" active />{:else}<Mark size={18} active />{/if}
+{/snippet}
+{#snippet entry(row: Row)}
+  {#if row.kind === 'group'}
+    <Activity
+      group={row}
+      {embedded}
+      {cwd}
+      {lang}
+      {oninspect}
+      live={row === liveGroup}
+      status={row === liveGroup ? status : undefined}
+      retrying={row === liveGroup && retrying}
+      compacting={row === liveGroup && compacting}
+      open={opened.has(row.key)}
+      toggle={() => toggle(row.key)}
+    />
+  {:else if row.kind === 'notice'}
+    <div class="notice" class:error={row.error}>
+      {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
+    </div>
+  {:else}
+    <article class:user={row.kind === 'user'} class:error={row.error}>
+      {#if row.kind === 'user'}
+        {#if row.images?.length}
+          <ImageStrip files={row.images} {lang} />
+        {/if}
+        {#if row.text}<div class="prompt">
+            {#each mentions(row.text, true, row.images?.length, lang).parts as part}{#if part.image}<span
+                  class="mention"
+                  data-image={part.image}
+                >
+                  {part.label}
+                </span>{:else if part.path}<button
+                  class="file-link mention"
+                  type="button"
+                  data-file-path={part.path}
+                  title={part.path}
+                >
+                  {part.label}
+                </button>{:else}{part.label}{/if}{/each}
+          </div>{/if}
+      {:else}
+        <Markdown text={row.text} {lang} {cwd} streaming={row === liveReply && row !== initialTail} />
+      {/if}
+      {#if row.text || (onedit && row.kind === 'user' && row.uuid)}
+        <div class="actions">
+          {#if onedit && row.kind === 'user' && row.uuid && !busy && !editing}
+            <button
+              class="edit-message"
+              aria-label={zh ? '编辑消息' : 'Edit message'}
+              title={zh ? '编辑消息' : 'Edit message'}
+              onclick={() => onedit?.(row.uuid!)}
+            >
+              <Pencil size={14} />
+            </button>
+          {/if}
+          {#if row.text}<Copy {lang} text={row.text} />{/if}
+        </div>
+      {/if}
+    </article>
+  {/if}
+{/snippet}
+
+<div class="timeline" class:embedded>
+  {#if start}
+    <button type="button" class="earlier" onclick={showEarlier}>
+      {zh ? '加载更早的消息' : 'Show earlier messages'}
+    </button>
+  {/if}
+  {#each displayed as row (positionKey(row))}
+    {@const stamp = dividers?.get(row.key)}
+    {#if stamp != null}
+      {@const when = timeLabel(stamp, lang, today)}
+      <time class="time-divider" datetime={when.iso}><span>{when.day}</span> {when.clock}</time>
+    {/if}
+    {#if row.kind === 'process'}
+      {@const open = opened.has(row.key)}
+      {@const label = processLabel(row.duration, lang)}
+      <section class="process">
+        <button
+          type="button"
+          class="summary fold-toggle"
+          aria-expanded={open}
+          aria-keyshortcuts="Control+O"
+          title={label + ' · Ctrl+O'}
+          onclick={() => toggle(row.key)}
+        >
+          <span class="label ellipsis">{label}</span>
+          <span class="arrow"><ChevronDown size={13} /></span>
+        </button>
+        {#if open}
+          {@const tools = directTools(row)}
+          <div class="process-body" class:direct={!!tools}>
+            {#if tools}
+              {#each tools as item}
+                <Tool {lang} {cwd} {item} {oninspect} />
+              {/each}
+            {:else}
+              {#each row.rows as detail (detail.key)}
+                {@render entry(detail)}
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </section>
+    {:else}
+      {@render entry(row)}
+    {/if}
+  {/each}
+  {@render children?.(!!liveGroup, !!liveReply, statusIcon)}
+</div>
+
+<style>
+  .timeline {
+    display: flex;
+    flex-direction: column;
+    --turn-gap: 16px;
+    gap: var(--turn-gap);
+    width: 100%;
+    color: var(--ink);
+    min-width: 0;
+  }
+  .timeline.embedded {
+    --turn-gap: 12px;
+    padding-left: 12px;
+    --body: 400 13.5px/1.6 var(--sans);
+  }
+  .process {
+    min-width: 0;
+  }
+  /* Svelte marks the outgoing frame inert during its outro. Leave its
+     header in place until the final summary can occupy that same line. */
+  .timeline > :global(section:has(> .preview-frame[inert]) + .process) {
+    display: none;
+  }
+  .process:has(> .summary[aria-expanded='false']) + article:not(.user) {
+    margin-top: -4px;
+  }
+  .process-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin: 12px 0 4px 4px;
+    padding-left: 15px;
+    border-left: 1px solid var(--line);
+  }
+  .process-body.direct {
+    gap: 6px;
+    margin-block: 6px 2px;
+    padding-left: 9px;
+  }
+  .time-divider {
+    align-self: center;
+    margin: 9px 0 3px;
+    color: var(--activity);
+    font: 400 13px/20px var(--sans);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .time-divider:first-child {
+    margin-top: 0;
+  }
+  .time-divider span {
+    color: var(--muted);
+    font-weight: 500;
+    margin-inline-end: 2px;
+  }
+  .embedded .user {
+    max-width: 94%;
+    margin-right: 20px;
+  }
+  .embedded .prompt {
+    border-radius: 16px;
+    padding: 8px 12px;
+  }
+  article {
+    position: relative;
+    min-width: 0;
+    align-self: stretch;
+    user-select: text;
+  }
+  .user {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    align-self: flex-end;
+    max-width: min(78%, calc(100% - 30px));
+    margin-right: max(0px, 60px - max(var(--gutter), (100cqw - var(--width)) / 2));
+    gap: 8px;
+  }
+  /* Use the timeline gap for both tools and answers. Only prompts in a
+     stack sit closer together, independent of the main or side view. */
+  .user + .user {
+    margin-top: calc(8px - var(--turn-gap));
+  }
+  .prompt {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    font: var(--body);
+    border-radius: 22px;
+    background: var(--hover);
+    padding: 10px 16px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  span.mention {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+    border-radius: 5px;
+    padding: 1px 4px;
+    white-space: nowrap;
+    user-select: all;
+  }
+  .actions {
+    position: absolute;
+    z-index: 1;
+    top: -2px;
+    left: -30px;
+    padding-right: 4px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.13s;
+  }
+  .process-body .actions {
+    /* Keep the copy control outside the inset and its vertical rule. */
+    left: -50px;
+    padding-right: 24px;
+  }
+  .user .actions {
+    top: 8px;
+    left: 100%;
+    padding: 0 0 0 4px;
+    display: flex;
+    gap: 1px;
+  }
+  .edit-message {
+    width: 26px;
+    height: 26px;
+    color: var(--muted);
+    border-radius: 6px;
+  }
+  article:hover .actions,
+  article:has(.actions :global(:focus-visible)) .actions {
+    pointer-events: auto;
+    opacity: 1;
+  }
+  .notice {
+    font: 400 13.5px/22px var(--sans);
+    color: var(--muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .error {
+    color: var(--red);
+  }
+  .earlier {
+    align-self: center;
+    border: none;
+    color: var(--muted);
+    font: 13px/1.6 var(--sans);
+    background: none;
+    cursor: pointer;
+    border-radius: 8px;
+    padding: 5px 12px;
+  }
+  .earlier:hover {
+    color: var(--ink);
+    background: var(--hover);
+  }
+  @media (max-width: 620px) {
+    .user {
+      max-width: 80%;
+    }
+  }
+</style>

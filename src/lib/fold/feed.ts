@@ -1,0 +1,595 @@
+import { eventTime } from './time'
+import { destination, StreamPath, writeTool } from './streamPath'
+import { imageUrl, promptBlocks } from '../inlineImages'
+import { commandText, internalPrompt } from '../claude'
+import { TurnTimeline, type TimelineRow } from './turns'
+
+// The CLI emits partial blocks, a canonical message for each completed block,
+// and a final result. History files usually contain only the canonical blocks.
+export type Lang = 'zh' | 'en'
+export type TextRow = {
+  key: number
+  kind: 'assistant' | 'user' | 'notice'
+  text: string
+  images?: string[]
+  error?: boolean
+  interrupted?: boolean
+  manualCompact?: boolean
+  uuid?: string
+  steer?: boolean
+  timestamp?: number
+  through?: number
+}
+export type Action = {
+  name: string
+  toolUseId?: string
+  input?: unknown
+  partial?: string
+  writeTail?: { lines: string[]; dropped: number }
+  output?: unknown
+  summary?: string
+  progress?: string
+  error?: boolean
+  done?: boolean
+  depth: number
+  role: 'tool' | 'agentText' | 'thought' | 'activity'
+  duration?: number
+}
+export type Group = {
+  key: number
+  kind: 'group'
+  actions: Action[]
+  lastResult?: number
+  ended?: boolean
+  timestamp?: number
+  through?: number
+}
+export type Row = (Group | TextRow) & {
+  completion?: { duration?: number; more?: boolean }
+  backgroundTurn?: boolean
+}
+export function liveGroupFor(rows: TimelineRow[], busy: boolean): Group | undefined {
+  if (!busy) return
+  let i = rows.length - 1
+  // A local steer can arrive before the current tool returns.
+  while (i >= 0) {
+    const row = rows[i]
+    if (row.kind === 'group') {
+      if (row.ended) return
+      if (i === rows.length - 1 || row.actions.some((a) => !a.done && a.role === 'tool')) return row
+      return
+    }
+    if (row.kind !== 'user' || !row.steer) return
+    i--
+  }
+}
+type Ref = { row: number; action?: number }
+const previewLimit = 131072
+type Block = {
+  type: string
+  ref?: Ref
+  text?: string
+  finalized?: boolean
+  path?: StreamPath
+}
+type Stream = { id?: string; blocks: Map<number, Block> }
+
+// Generic parameters (e.g. MCP tools) need to remain readable at approval time.
+// Keep the original keys and literal strings, including source code and commands.
+export function formatValue(value: unknown, lang: Lang): string {
+  if (value == null) return '—'
+  if (typeof value === 'boolean') return lang === 'zh' ? (value ? '是' : '否') : value ? 'Yes' : 'No'
+  if (typeof value !== 'object') return String(value)
+  const list = Array.isArray(value)
+  return (
+    Object.entries(value)
+      .map(([key, child]) => {
+        const text = formatValue(child, lang).replaceAll('\n', '\n  ')
+        if (list) return '• ' + text
+        return key + (child && typeof child === 'object' ? '\n  ' : '  ') + text
+      })
+      .join('\n') || '—'
+  )
+}
+
+export function printable(value: unknown): string {
+  return value == null ? '' : formatValue(value, 'en')
+}
+
+export function outputText(value: unknown, lang: Lang, error = false): string {
+  const blocks = Array.isArray(value) ? value : [value]
+  const text = blocks
+    .map((v) => {
+      if (v == null) return ''
+      if (v.type === 'text' && typeof v.text === 'string') return v.text
+      if (v.type === 'image')
+        return imageUrl(v) ? '' : lang === 'zh' ? '图片无法预览' : 'Image unavailable'
+      if (v.type === 'document') return v.title || (lang === 'zh' ? '文档' : 'Document')
+      if (v.type === 'tool_reference') return v.tool_name
+      return formatValue(v, lang)
+    })
+    .filter(Boolean)
+    .join('\n')
+  if (!error) return text
+  const message = text.replace(/^\s*<tool_use_error>([\s\S]*?)<\/tool_use_error>\s*$/, '$1').trim()
+  if (/^failed[.!]?$/i.test(message)) return ''
+  if (/^The user doesn't want to proceed with this tool use\./.test(message)) {
+    const reason = message.match(/(?:user (?:said|provided|told you)|reason)\s*:\s*([\s\S]+)$/i)
+    return (
+      (lang === 'zh' ? '用户未授权此操作' : 'Permission declined') + (reason ? '\n' + reason[1] : '')
+    )
+  }
+  return message
+}
+
+export function outputImages(value: unknown): string[] {
+  const blocks = Array.isArray(value) ? value : [value]
+  return blocks.flatMap((b) => (b?.type === 'image' && imageUrl(b)) || [])
+}
+
+// Copy-on-write at the event batch boundary. A streaming update only invalidates
+// rows that changed, even when a result arrives after its group has collapsed.
+export class Feed {
+  constructor(private readonly standaloneAgent = false) {}
+  private rows: Row[] = []
+  private keys = 0
+  private touched = new Set<number>()
+  private count = 0
+  private first: unknown
+  private last: unknown
+  private seen = new Set<string>()
+  private prompts = new Map<string, number>()
+  private calls = new Map<string, Ref>()
+  private streams = new Map<string, Stream>()
+  private lastReply = ''
+  private turnEnded = false
+  private timestamp?: number
+  private timeline = new TurnTimeline()
+  private changed = 0
+
+  update(events: readonly any[]): Row[] {
+    this.read(events)
+    return this.rows.slice()
+  }
+
+  display(events: readonly any[], busy: boolean): TimelineRow[] {
+    this.read(events)
+    const rows = this.timeline.update(this.rows, this.changed, busy, this.standaloneAgent)
+    this.changed = this.rows.length
+    return rows
+  }
+
+  private read(events: readonly any[]) {
+    if (
+      this.count &&
+      (events.length < this.count || events[0] !== this.first || events[this.count - 1] !== this.last)
+    ) {
+      this.rows = []
+      this.changed = 0
+      this.count = 0
+      this.seen.clear()
+      this.prompts.clear()
+      this.calls.clear()
+      this.streams.clear()
+      this.lastReply = ''
+      this.turnEnded = false
+    }
+    this.touched.clear()
+    for (; this.count < events.length; this.count++) this.accept(events[this.count])
+    this.first = events[0]
+    this.last = events[events.length - 1]
+  }
+
+  private text(
+    kind: TextRow['kind'],
+    text: string,
+    images?: string[],
+    error = false,
+    steer = false,
+  ): Ref {
+    const timestamp = kind === 'notice' ? undefined : this.timestamp
+    this.rows.push({ kind, text, images, key: ++this.keys, error, steer, timestamp })
+    if (kind === 'user') {
+      if (!steer) this.lastReply = ''
+      this.turnEnded = false
+    } else if (kind === 'assistant') this.lastReply = text
+    return { row: this.rows.length - 1 }
+  }
+
+  // One stop can surface in the CLI transcript, the live client and a final
+  // result. A synthetic prompt must never turn into a second user bubble.
+  private interrupted() {
+    const previous = this.rows.at(-1)
+    if (!(previous?.kind === 'notice' && previous.interrupted)) {
+      this.rows.push({
+        kind: 'notice',
+        key: ++this.keys,
+        text: 'Interrupted',
+        interrupted: true,
+        through: this.timestamp,
+      })
+    }
+    this.turnEnded = true
+    this.streams.clear()
+  }
+
+  private action(ref?: Ref): Action | undefined {
+    if (!ref || ref.action == null) return
+    return (this.rows[ref.row] as Group).actions[ref.action]
+  }
+
+  private group(i: number, recordTime = true): Group {
+    const old = this.rows[i] as Group
+    if (!this.touched.has(i)) {
+      this.changed = Math.min(this.changed, i)
+      this.touched.add(i)
+      this.rows[i] = { ...old, actions: old.actions.slice() }
+    }
+    const group = this.rows[i] as Group
+    // A steer can land before the active tool finishes. Only a later reply
+    // or new turn cuts off updates to this fold's activity time.
+    if (recordTime && this.timestamp != null) {
+      for (let j = i + 1; j < this.rows.length; j++) {
+        const next = this.rows[j]
+        if (next.kind !== 'user' || !next.steer) return group
+      }
+      group.timestamp ??= this.timestamp
+      group.through = Math.max(group.through ?? group.timestamp, this.timestamp)
+    }
+    return group
+  }
+
+  private patch(ref: Ref, patch: Partial<Action>) {
+    if (ref.action == null) return
+    const group = this.group(ref.row)
+    const actions = group.actions
+    // Parallel calls can return in a different order from their starts.
+    if (patch.done && actions[ref.action].role === 'tool') group.lastResult = ref.action
+    actions[ref.action] = { ...actions[ref.action], ...patch }
+  }
+
+  private add(parent: string, action: Omit<Action, 'depth'>): Ref {
+    const upstream = this.calls.get(parent)
+    let row = upstream?.row ?? this.rows.length - 1
+    if (!upstream && (this.rows[row]?.kind !== 'group' || this.turnEnded)) {
+      row = this.rows.push({ key: ++this.keys, kind: 'group', actions: [] }) - 1
+      this.touched.add(row)
+    }
+    this.turnEnded = false
+    const depth = parent ? (this.action(upstream)?.depth ?? 0) + 1 : 0
+    const idx = this.group(row).actions.push({ ...action, depth }) - 1
+    return { row, action: idx }
+  }
+
+  private prose(parent: string, text: string, ref?: Ref, error = false): Ref | undefined {
+    if (!text.trim()) return ref
+    if (!ref) {
+      return parent
+        ? this.add(parent, { role: 'agentText', name: 'Agent', output: text, done: true })
+        : this.text('assistant', text, undefined, error)
+    }
+    if (ref.action != null) this.patch(ref, { output: text })
+    else {
+      const prior = this.rows[ref.row] as TextRow
+      this.changed = Math.min(this.changed, ref.row)
+      this.rows[ref.row] = {
+        ...prior,
+        text,
+        error,
+        timestamp: prior.timestamp ?? this.timestamp,
+        through: this.timestamp ?? prior.through,
+      }
+      this.lastReply = text
+    }
+    return ref
+  }
+
+  private tool(parent: string, b: any): Ref {
+    const existing = this.calls.get(b.id)
+    if (existing) {
+      const name = b.name || b.type
+      let input = b.input
+      // Some final blocks only supply the body. A complete CLI path takes precedence.
+      if ((writeTool(name) || name === 'Read') && !destination(input)) {
+        const known = destination(this.action(existing)?.input)
+        if (known) input = { ...input, [known.key]: known.path }
+      }
+      this.patch(existing, { input, partial: undefined, writeTail: undefined, name })
+      return existing
+    }
+    const ref = this.add(parent, {
+      role: 'tool',
+      name: b.name || b.type,
+      input: b.input,
+      toolUseId: b.id,
+    })
+    if (b.id) this.calls.set(b.id, ref)
+    return ref
+  }
+
+  private result(parent: string, b: any) {
+    const id = b.tool_use_id
+    const ref = this.calls.get(id) ?? this.add(parent, { name: b.name || 'Tool', role: 'tool' })
+    if (id) this.calls.set(id, ref)
+    this.patch(ref, { output: b.content, error: !!b.is_error, done: true })
+  }
+
+  private stream(parent: string, e: any) {
+    if (!e) return
+    if (e.type === 'message_start') {
+      this.streams.set(parent, { id: e.message?.id, blocks: new Map() })
+      return
+    }
+    const stream = this.streams.get(parent) ?? { blocks: new Map<number, Block>() }
+    this.streams.set(parent, stream)
+    if (e.type === 'content_block_start' && e.content_block) {
+      const b = e.content_block
+      const block: Block = { type: b.type }
+      if (b.type === 'text') {
+        block.text = b.text || ''
+        block.ref = this.prose(parent, b.text || '')
+      } else if (b.type === 'thinking' || b.type === 'redacted_thinking') {
+        block.ref = this.add(parent, { role: 'thought', name: 'Thinking' })
+      } else if (b.type?.endsWith('tool_use')) {
+        block.ref = this.tool(parent, b)
+        if (writeTool(b.name) || b.name === 'Read') block.path = new StreamPath(b.name === 'Write')
+      }
+      stream.blocks.set(e.index, block)
+      return
+    }
+    const block = stream.blocks.get(e.index)
+    if (!block || block.finalized) return
+    if (e.type === 'content_block_delta') {
+      if (e.delta?.type === 'text_delta') {
+        block.text = (block.text ?? '') + (e.delta.text ?? '')
+        block.ref = this.prose(parent, block.text!, block.ref)
+      } else if (e.delta?.type === 'input_json_delta' && block.ref) {
+        const action = this.action(block.ref)
+        const partial = action?.partial ?? ''
+        const chunk = e.delta.partial_json
+        if (typeof chunk !== 'string') return
+        const path = block.path?.push(chunk)
+        const patch: Partial<Action> = {}
+        if (path) {
+          if (action?.name !== 'Write') block.path = undefined
+          patch.input = { ...(action?.input as object), [path.key]: path.path }
+        }
+        // Limit the code preview independently of the destination field.
+        if (partial.length < previewLimit) patch.partial = (partial + chunk).slice(0, previewLimit)
+        if (block.path?.tail && partial.length + chunk.length > previewLimit)
+          patch.writeTail = block.path.tail.snapshot()
+        if (path || patch.partial != null || patch.writeTail) this.patch(block.ref, patch)
+      }
+    } else if (e.type === 'content_block_stop' && block.ref && block.type === 'thinking') {
+      this.patch(block.ref, { done: true })
+    }
+  }
+
+  private assistant(parent: string, event: any, content: any[]) {
+    const stream = this.streams.get(parent)
+    const matches = stream && (!stream.id || !event.message?.id || event.message.id === stream.id)
+    content.forEach((b, i) => {
+      if (typeof b?.type !== 'string') return
+      const explicit = event.apiBlockIndex ?? (content.length > 1 ? i : undefined)
+      const block = matches
+        ? explicit != null
+          ? stream.blocks.get(explicit)
+          : Array.from(stream.blocks.values()).find((v) => v.type === b.type && !v.finalized)
+        : undefined
+      if (block) {
+        block.finalized = true
+        block.path = undefined
+      }
+      if (b.type === 'text' && typeof b.text === 'string') {
+        this.prose(parent, b.text, block?.ref, !!event.isApiErrorMessage || !!event.error)
+      } else if (b.type.endsWith('tool_use')) this.tool(parent, b)
+      else if (b.type === 'thinking' || b.type === 'redacted_thinking') {
+        const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
+        this.patch(ref, { done: true, duration: event.thinkingDurationMs })
+      } else if (b.type.endsWith('tool_result')) this.result(parent, b)
+      else if (b.type !== 'text') {
+        this.add(parent, { role: 'activity', name: b.type, output: b, done: true })
+      }
+    })
+  }
+
+  private user(parent: string, e: any, content: any[]) {
+    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b)
+    const { images, text: raw } = promptBlocks(content, true)
+    let text = raw.trim()
+    if (!text && !images.length) return
+    if (!images.length && /^\[Request interrupted by user(?: for tool use)?\]$/.test(text)) {
+      if (!parent) this.interrupted()
+      return
+    }
+    if (internalPrompt(e) && !text.startsWith('<task-notification>')) return
+    if (parent || text.startsWith('<task-notification>')) {
+      const task = text.startsWith('<task-notification>')
+      const progress = task ? text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim() : undefined
+      const output = task ? text.match(/<result>([\s\S]*?)<\/result>/)?.[1]?.trim() : text
+      // An archived workflow has a launch receipt and a later notification.
+      // Update its original tool instead of inventing a second background job.
+      const callId = task ? text.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1]?.trim() : undefined
+      const ref = callId && this.calls.get(callId)
+      if (ref && this.action(ref)?.name === 'Workflow') {
+        this.patch(ref, { progress, done: true, error: /<status>failed<\/status>/.test(text) })
+        return
+      }
+      const activity = this.add(parent, {
+        role: 'activity',
+        name: parent ? 'Agent' : 'Task',
+        progress,
+        output,
+        done: true,
+      })
+      // A notification after a finished response can prompt an autonomous
+      // reply in archived logs, which lack live result envelopes.
+      if (!parent && task && this.rows[activity.row - 1]?.kind === 'assistant')
+        this.rows[activity.row].backgroundTurn = true
+      return
+    }
+    if (
+      text.startsWith('<local-command-caveat>') ||
+      text.startsWith('This session is being continued from a previous conversation')
+    )
+      return
+    const stdout = text.match(/^<local-command-std(out|err)>([\s\S]*)<\/local-command-std\1>$/)
+    if (stdout) {
+      if (stdout[2].trim()) this.text('notice', stdout[2], undefined, stdout[1] === 'err')
+      return
+    }
+    text = commandText(text)
+    if (e.isReplay && this.rows.some((r) => r.kind === 'user' && r.text === text)) return
+    const queued = e.type === 'attachment'
+    const inserted = this.text('user', text, images, false, queued || e.priority === 'next')
+    const id = e.attachment?.source_uuid || e.uuid
+    if (id) this.prompts.set(id, inserted.row)
+    // Only a canonical user message is a valid edit/rewind checkpoint.
+    if (!queued && e.uuid) (this.rows[inserted.row] as TextRow).uuid = e.uuid
+  }
+
+  private accept(e: any) {
+    if (!e || typeof e.type !== 'string') return
+    if (
+      e.type === 'attachment' &&
+      e.attachment?.type === 'queued_command' &&
+      e.attachment.commandMode === 'prompt'
+    ) {
+      const index = this.prompts.get(e.attachment.source_uuid || e.uuid)
+      if (index != null) {
+        this.changed = Math.min(this.changed, index)
+        this.rows[index] = { ...(this.rows[index] as TextRow), steer: true }
+        return
+      }
+    }
+    if (e.uuid && e.type !== 'stream_event') {
+      if (this.seen.has(e.uuid)) {
+        const index = e.type === 'user' ? this.prompts.get(e.uuid) : undefined
+        if (index != null && !(this.rows[index] as TextRow).uuid) {
+          this.changed = Math.min(this.changed, index)
+          this.rows[index] = { ...(this.rows[index] as TextRow), uuid: e.uuid }
+        }
+        return
+      }
+      this.seen.add(e.uuid)
+    }
+    const parent = this.standaloneAgent ? '' : e.parent_tool_use_id || ''
+    this.timestamp =
+      !parent && e.type !== 'system' && e.type !== 'tool_progress' ? eventTime(e.timestamp) : undefined
+    switch (e.type) {
+      case 'stream_event':
+        this.stream(parent, e.event)
+        break
+      case 'assistant':
+      case 'user': {
+        const body = e.message?.content
+        const content = typeof body === 'string' ? [{ type: 'text', text: body }] : body
+        if (!Array.isArray(content)) return
+        if (e.type === 'assistant') this.assistant(parent, e, content)
+        else this.user(parent, e, content)
+        break
+      }
+      case 'result': {
+        if (parent) return
+        // A tool_result ends one call. Only a turn result closes a trailing
+        // group without prose, even when the next turn is already queued.
+        const last = this.rows.at(-1)
+        if (last?.kind === 'group') {
+          // A result carrying prose timestamps its own reply, not the last tool.
+          this.group(this.rows.length - 1, !e.result).ended = true
+        }
+        // Some live streams stamp only the final result. Backfill its exact
+        // matching reply without duplicating it or timestamping earlier rows.
+        if (
+          !e.is_error &&
+          this.timestamp != null &&
+          last?.kind === 'assistant' &&
+          last.timestamp == null &&
+          typeof e.result === 'string' &&
+          last.text.trim() === e.result.trim()
+        ) {
+          this.rows[this.rows.length - 1] = { ...last, timestamp: this.timestamp }
+          this.changed = Math.min(this.changed, this.rows.length - 1)
+        }
+        if (
+          !e.is_error &&
+          typeof e.result === 'string' &&
+          e.result.trim() !== this.lastReply.trim() &&
+          !(
+            this.turnEnded &&
+            /^(?:Interrupted|已中断|\[Request interrupted by user(?: for tool use)?\])$/.test(
+              e.result.trim(),
+            )
+          )
+        ) {
+          this.prose('', e.result)
+        }
+        if (this.rows.length) {
+          const i = this.rows.length - 1
+          this.changed = Math.min(this.changed, i)
+          this.rows[i] = {
+            ...this.rows[i],
+            // A streamed reply may have started long before the turn finished.
+            through: this.timestamp ?? this.rows[i].through,
+            completion: { duration: e.duration_ms, more: e.ccgMoreSteers },
+          }
+        }
+        this.streams.clear()
+        this.turnEnded = true
+        break
+      }
+      case 'tool_use_summary': {
+        // Batch summaries describe the whole sequence, never a single arbitrary call.
+        const ids = e.preceding_tool_use_ids
+        const ref = Array.isArray(ids) && ids.length === 1 && this.calls.get(ids[0])
+        if (ref && typeof e.summary === 'string') this.patch(ref, { summary: e.summary })
+        break
+      }
+      case 'tool_progress': {
+        const ref = this.calls.get(e.tool_use_id)
+        if (ref && e.elapsed_time_seconds != null)
+          this.patch(ref, { progress: e.elapsed_time_seconds + 's' })
+        break
+      }
+      case 'attachment': {
+        const a = e.attachment
+        if (a?.type === 'queued_command' && a.commandMode === 'prompt') {
+          if (a.source_uuid && a.source_uuid !== e.uuid) {
+            if (this.seen.has(a.source_uuid)) return
+            this.seen.add(a.source_uuid)
+          }
+          const body = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : a.prompt
+          if (Array.isArray(body)) this.user(parent, e, body)
+        }
+        break
+      }
+      case 'ccg_notice': {
+        const text = printable(e.text || e.message)
+        if (/^(?:Interrupted|已中断)$/.test(text.trim())) this.interrupted()
+        else if (text) this.text('notice', text)
+        break
+      }
+      case 'system':
+        if (['task_started', 'task_progress', 'task_notification'].includes(e.subtype)) {
+          const ref =
+            this.calls.get(e.tool_use_id) ||
+            this.calls.get(e.task_id) ||
+            this.add(parent, { role: 'activity', name: e.task_type || 'Task' })
+          if (e.task_id) this.calls.set(e.task_id, ref)
+          const done = e.subtype === 'task_notification'
+          this.patch(ref, {
+            progress: e.summary || e.description || (e.status === 'failed' ? undefined : e.status),
+            done,
+            error: e.status === 'failed',
+          })
+        } else if (e.subtype === 'compact_boundary') {
+          const notice = this.text('notice', 'compact_boundary')
+          if ((e.compact_metadata ?? e.compactMetadata)?.trigger === 'manual') {
+            const row = this.rows[notice.row] as TextRow
+            row.manualCompact = true
+          }
+        }
+        break
+    }
+  }
+}

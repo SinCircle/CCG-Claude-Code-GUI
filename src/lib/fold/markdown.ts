@@ -1,0 +1,491 @@
+import { Marked, Renderer, type Token, type TokenizerAndRendererExtension } from 'marked'
+import DOMPurify from 'dompurify'
+import { highlightCode } from '../syntax'
+import { invoke } from '@tauri-apps/api/core'
+import type { Lang } from './feed'
+import { inlineImagePath, localFile, proseFiles } from './fileLinks'
+import { proseMotion } from './proseMotion'
+
+function escape(s: string) {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+// Tokenize before Markdown consumes backslashes and underscores inside TeX.
+function math(level: 'block' | 'inline'): TokenizerAndRendererExtension {
+  const name = 'tex-' + level
+  return {
+    name,
+    level,
+    start(src) {
+      const offset = src.search(level === 'block' ? /\n(?:\$\$|\\\[)/ : /(?:\$|\\[([])/)
+      return offset < 0 ? undefined : offset + (level === 'block' ? 1 : 0)
+    },
+    tokenizer(src) {
+      const block = src.startsWith('$$') || src.startsWith('\\[')
+      if (!block && (level === 'block' || (!src.startsWith('\\(') && !/^\$(?!\s)/.test(src)))) return
+      const n = block || src[0] === '\\' ? 2 : 1
+      const end = src[0] === '$' ? '$'.repeat(n) : block ? '\\]' : '\\)'
+      let pos = src.indexOf(end, n)
+      while (pos > 0 && src[pos - 1] === '\\' && src[pos - 2] !== '\\') pos = src.indexOf(end, pos + 1)
+      if (pos <= n) return
+      const value = src.slice(n, pos)
+      if (n === 1 && (/[\r\n]|\s$/.test(value) || /\d/.test(src[pos + n] || ''))) return
+      if (level === 'block' && !/^\s*(?:\n|$)/.test(src.slice(pos + n))) return
+      return { type: name, raw: src.slice(0, pos + n), text: value, block }
+    },
+    renderer(token) {
+      return (
+        '<span class="' +
+        (token.block ? 'tex-block' : 'tex-inline') +
+        '">' +
+        escape(token.text) +
+        '</span>'
+      )
+    },
+  }
+}
+
+function fileButton(path: string) {
+  const attr = escape(path)
+  const name = escape(path.split(/[\\/]/).at(-1)!)
+  return (
+    '<button type="button" class="file-link" data-file-path="' +
+    attr +
+    '" title="' +
+    attr +
+    '">' +
+    name +
+    '</button>'
+  )
+}
+
+// Markdown splits "\.config" and "\_notes" into escapes. Rejoin just the
+// tokens covered by a drive path; escapes elsewhere retain Markdown semantics.
+function preserveSeparators(tokens: Token[]) {
+  for (let i = 1; i < tokens.length; i++) {
+    const prev = tokens[i - 1]
+    if (
+      tokens[i].type !== 'escape' ||
+      prev.type !== 'text' ||
+      prev.escaped ||
+      prev.tokens ||
+      !/[a-z]:/i.test(prev.text)
+    )
+      continue
+    const start = prev.text.length
+    let raw = prev.text
+    for (let j = i; j < tokens.length && raw.length - start < 2048; j++) {
+      if (tokens[j].type !== 'escape' && tokens[j].type !== 'text') break
+      raw += tokens[j].raw
+    }
+    const match = proseFiles(raw).find(({ index, path }) => index < start && index + path.length > start)
+    if (!match) continue
+    while (tokens[i] && prev.text.length < match.index + match.path.length)
+      prev.text += tokens.splice(i, 1)[0].raw
+  }
+}
+
+// Parser output is untrusted until sanitized in formatMessage.
+export function createParser(zh: boolean) {
+  let insideLink = false
+  const plain = new Renderer()
+  return new Marked({
+    gfm: true,
+    extensions: [math('inline'), math('block')],
+    walkTokens(token) {
+      if ('tokens' in token && token.tokens && token.raw.includes('\\')) preserveSeparators(token.tokens)
+    },
+    renderer: {
+      html({ text }) {
+        return escape(text)
+      },
+      image({ href, text }) {
+        const path = !insideLink && localFile(href, true)
+        return path && inlineImagePath(path) ? fileButton(path) : escape(text || (zh ? '图片' : 'Image'))
+      },
+      codespan({ text }) {
+        const path = !insideLink && (localFile(text) || (inlineImagePath(text) && text))
+        return path ? fileButton(path) : false
+      },
+      text(token) {
+        if (insideLink || token.type !== 'text' || token.tokens || token.escaped) return false
+        const files = proseFiles(token.text)
+        if (!files.length) return false
+        const render = (text: string) => plain.text({ ...token, text })
+        let html = ''
+        let cursor = 0
+        for (const { index, path } of files) {
+          html += render(token.text.slice(cursor, index)) + fileButton(path)
+          cursor = index + path.length
+        }
+        return html + render(token.text.slice(cursor))
+      },
+      link({ tokens, href }) {
+        const path = localFile(href, true)
+        if (path) return fileButton(path)
+        insideLink = true
+        try {
+          const text = this.parser.parseInline(tokens)
+          if (!/^https?:\/\//i.test(href)) return text
+          return '<a href="' + escape(href) + '" rel="noreferrer noopener">' + text + '</a>'
+        } finally {
+          insideLink = false
+        }
+      },
+      code({ lang, text }) {
+        const label = escape(lang?.split(/\s+/)[0] || '')
+        const lines = (text.match(/\n/g)?.length ?? 0) + 1
+        const numbers = Array.from({ length: lines }, (_, i) => i + 1).join('\n')
+        return (
+          '<div class="snippet"><div class="snippet-title"><span>' +
+          label +
+          '</span>' +
+          '<button type="button">' +
+          (zh ? '复制' : 'Copy') +
+          '</button></div>' +
+          '<pre><span class="code-lines" aria-hidden="true">' +
+          numbers +
+          '</span><code class="syntax">' +
+          escape(text) +
+          '</code></pre></div>'
+        )
+      },
+    },
+  })
+}
+const parsers = { zh: createParser(true), en: createParser(false) }
+
+function formatMessage(text: string, lang: Lang): DocumentFragment {
+  try {
+    const html = parsers[lang].parse(text, { async: false })
+    const clean = DOMPurify.sanitize(html, {
+      RETURN_DOM_FRAGMENT: true,
+      ALLOWED_TAGS: [
+        'p',
+        'em',
+        'strong',
+        'h1',
+        'h2',
+        'h3',
+        'h4',
+        'h5',
+        'h6',
+        'a',
+        'blockquote',
+        'ul',
+        'ol',
+        'li',
+        'pre',
+        'code',
+        'br',
+        'del',
+        'hr',
+        'table',
+        'thead',
+        'tbody',
+        'tr',
+        'th',
+        'td',
+        'div',
+        'span',
+        'button',
+        'input',
+      ],
+      ALLOWED_ATTR: [
+        'type',
+        'disabled',
+        'checked',
+        'class',
+        'href',
+        'rel',
+        'start',
+        'align',
+        'title',
+        'data-file-path',
+      ],
+      // A drive letter looks like a URI scheme. Only this inert, renderer-owned
+      // attribute may contain one. Keep href and other attributes restricted.
+      ADD_URI_SAFE_ATTR: ['data-file-path'],
+      ALLOW_DATA_ATTR: false,
+    })
+    if (clean) return clean
+  } catch {
+    /* Fall back to text on malformed or excessively nested Markdown. */
+  }
+  const fragment = document.createDocumentFragment()
+  const pre = document.createElement('pre')
+  pre.textContent = text
+  fragment.append(pre)
+  return fragment
+}
+
+// A later token can change earlier Markdown (tables and reference links).
+// Parse the full message, but reconcile only the differences in its sanitized
+// DOM. In particular, a new paragraph must not tear down KaTeX or reset a
+// code block's scroll position, syntax highlighting or copy feedback.
+function sameElement(a: HTMLElement, b: HTMLElement) {
+  if (a.tagName !== b.tagName || a.attributes.length !== b.attributes.length) return false
+  for (const attr of b.attributes) if (a.getAttribute(attr.name) !== attr.value) return false
+  return true
+}
+
+function updateText(node: Text, text: string) {
+  const old = node.data
+  if (old === text) return
+  if (text.startsWith(old)) node.appendData(text.slice(old.length))
+  else {
+    let start = 0
+    while (start < old.length && old[start] === text[start]) start++
+    node.replaceData(start, old.length - start, text.slice(start))
+  }
+}
+
+type Message = { lang: Lang; text: string; streaming?: boolean; cwd?: string }
+
+// The Markdown parser never supplies an img src. Only after the reply has
+// settled and its file link is visible can a bounded project-local read start.
+function inlineImages(node: HTMLElement, { cwd, lang, streaming }: Message) {
+  if (streaming || !cwd) return
+  const slots = new Map<Element, ChildNode>()
+  for (const link of node.querySelectorAll<HTMLElement>('button.file-link[data-file-path]')) {
+    const path = link.dataset.filePath
+    if (!path || !inlineImagePath(path)) continue
+    // A zero-size slot keeps asynchronously decoded images in document order,
+    // after their paragraph (including any punctuation after the filename).
+    const slot = document.createComment('')
+    const block = link.closest('p,li,td,th,h1,h2,h3,h4,h5,h6')
+    if (block && node.contains(block)) block.append(slot)
+    else link.after(slot)
+    slots.set(link, slot)
+  }
+  if (!slots.size) return
+  async function load(link: HTMLElement, slot: ChildNode) {
+    const path = link.dataset.filePath!
+    const src = await invoke<string>('inline_image', { cwd, path })
+    if (!node.contains(slot) || !/^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,/i.test(src)) return
+    const img = new Image()
+    img.alt = link.textContent || ''
+    img.src = src
+    await img.decode()
+    if (!node.contains(slot)) return
+    const preview = document.createElement('button')
+    preview.type = 'button'
+    preview.className = 'inline-image'
+    preview.dataset.zoomable = ''
+    preview.dataset.filePath = path
+    preview.setAttribute('aria-label', (lang === 'zh' ? '放大图片 ' : 'Enlarge image ') + img.alt)
+    preview.append(img)
+    slot.replaceWith(preview)
+    slots.set(link, preview)
+  }
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      const slot = slots.get(target)
+      if (!isIntersecting || !slot || !node.contains(target)) continue
+      observer.unobserve(target)
+      void load(target as HTMLElement, slot).catch(() => slot.remove())
+    }
+  })
+  for (const link of slots.keys()) observer.observe(link)
+  return () => {
+    observer.disconnect()
+    slots.forEach((slot) => slot.remove())
+    slots.clear()
+  }
+}
+
+export function enhance(node: HTMLElement, options: Message) {
+  const timers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
+  const rendered = new WeakMap<HTMLElement, { source: string; language?: string }>()
+  let disposed = false
+
+  function patch(parent: HTMLElement, clean: HTMLElement | DocumentFragment, depth = 0) {
+    if (!parent.firstChild || depth > 96) {
+      if (clean.nodeType === Node.DOCUMENT_FRAGMENT_NODE) parent.replaceChildren(clean)
+      else {
+        parent.replaceChildren()
+        while (clean.firstChild) parent.appendChild(clean.firstChild)
+      }
+      return
+    }
+    const next = Array.from(clean.childNodes)
+    for (const [index, child] of next.entries()) {
+      const old = parent.childNodes[index]
+      if (!old) parent.appendChild(child)
+      else if (old instanceof Text && child instanceof Text) updateText(old, child.data)
+      else if (old instanceof HTMLElement && child instanceof HTMLElement && sameElement(old, child)) {
+        if (old instanceof HTMLButtonElement && timers.has(old)) continue
+        const enriched = rendered.get(old)
+        if (enriched) {
+          const text = child.textContent || ''
+          if (enriched.language === undefined) {
+            if (text === enriched.source) continue
+          } else {
+            // A code stream may pause long enough to highlight an incomplete
+            // block. Keep its colored prefix until the next highlight pass.
+            const previous = old.textContent || ''
+            const lang = old.closest('.snippet')?.querySelector('span')?.textContent
+            if (lang === enriched.language && text.startsWith(previous) && text.length <= 45000) {
+              if (text.length > previous.length) {
+                const suffix = text.slice(previous.length)
+                if (old.lastChild instanceof Text) old.lastChild.appendData(suffix)
+                else old.append(suffix)
+              }
+              continue
+            }
+          }
+          rendered.delete(old)
+        }
+        if (!old.isEqualNode(child)) patch(old, child, depth + 1)
+      } else old.replaceWith(child)
+    }
+    while (parent.childNodes.length > next.length) parent.lastChild!.remove()
+  }
+  async function activate(e: MouseEvent) {
+    if (!(e.target instanceof Element)) return
+    const link = e.target.closest('a')
+    if (link) {
+      e.preventDefault()
+      if (e.type === 'click' && /^https?:\/\//i.test(link.href)) {
+        try {
+          await invoke('open_link', { url: link.href })
+        } catch {
+          link.title = options.lang === 'zh' ? '无法打开链接' : 'Unable to open link'
+        }
+      }
+      return
+    }
+    const btn = e.target.closest('button')
+    const code = btn?.closest('.snippet')?.querySelector('code')
+    if (!btn || !code || e.type !== 'click') return
+    const zh = options.lang === 'zh'
+    try {
+      await navigator.clipboard.writeText(code.textContent || '')
+      btn.textContent = zh ? '已复制' : 'Copied'
+    } catch {
+      btn.textContent = zh ? '复制失败' : 'Copy failed'
+    }
+    if (disposed || !node.contains(btn)) return
+    clearTimeout(timers.get(btn))
+    timers.set(
+      btn,
+      setTimeout(() => {
+        btn.textContent = options.lang === 'zh' ? '复制' : 'Copy'
+        timers.delete(btn)
+      }, 1500),
+    )
+  }
+  async function typeset(formulas: HTMLElement[]) {
+    const [{ default: katex }] = await Promise.all([import('katex'), import('katex/dist/katex.min.css')])
+    if (disposed) return
+    for (const formula of formulas) {
+      if (!node.contains(formula) || rendered.has(formula)) continue
+      const source = formula.textContent || ''
+      if (source.length > 8000) continue
+      try {
+        katex.render(source, formula, {
+          displayMode: formula.classList.contains('tex-block'),
+          trust: false,
+          maxExpand: 500,
+          maxSize: 20,
+          strict: 'ignore',
+        })
+      } catch {
+        formula.textContent = source
+      }
+      rendered.set(formula, { source })
+    }
+  }
+  function pendingCode(block: HTMLElement) {
+    const language = block.querySelector('span')?.textContent
+    const code = block.querySelector('code')
+    if (!language || !code) return
+    const source = code.textContent || ''
+    const cached = rendered.get(code)
+    if (source.length > 45000 || (cached?.source === source && cached.language === language)) return
+    return { code, source, language }
+  }
+  async function highlight() {
+    for (const snippet of node.querySelectorAll<HTMLElement>('.snippet')) {
+      const pending = pendingCode(snippet)
+      if (!pending) continue
+      const { code, source, language } = pending
+      const clean = await highlightCode(source, language)
+      if (disposed) return
+      if (
+        !node.contains(code) ||
+        snippet.querySelector('span')?.textContent !== language ||
+        code.textContent !== source
+      )
+        continue
+      if (clean) patch(code, clean)
+      rendered.set(code, { source, language })
+    }
+  }
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  let motion: ReturnType<typeof proseMotion> | undefined
+  function render(append = false) {
+    const clean = formatMessage(options.text, options.lang)
+    const reveal = append ? (motion ??= proseMotion(node)).prepare(clean) : undefined
+    patch(node, clean)
+    reveal?.()
+    const formulas = Array.from(node.querySelectorAll<HTMLElement>('.tex-block,.tex-inline')).filter(
+      (formula) => !rendered.has(formula),
+    )
+    if (formulas.length) void typeset(formulas).catch(() => {})
+    // Throttle changed code only. Continuous prose after a closing fence
+    // should not indefinitely postpone highlighting the completed block.
+    if (
+      timeout === undefined &&
+      Array.from(node.querySelectorAll<HTMLElement>('.snippet')).some(pendingCode)
+    ) {
+      timeout = setTimeout(() => {
+        timeout = undefined
+        void highlight().catch(() => {})
+      }, 120)
+    }
+  }
+  node.addEventListener('click', activate)
+  node.addEventListener('auxclick', activate)
+  render(options.streaming)
+  let clearImages = inlineImages(node, options)
+  return {
+    update(next: typeof options) {
+      const prior = options
+      options = next
+      const unchanged = prior.text === next.text && prior.lang === next.lang
+      if (unchanged && prior.cwd === next.cwd && prior.streaming === next.streaming) return
+      clearImages?.()
+      if (unchanged) {
+        if (!next.streaming) motion?.finish()
+        clearImages = inlineImages(node, options)
+        return
+      }
+      const append =
+        (prior.streaming || next.streaming) &&
+        prior.lang === next.lang &&
+        next.text.startsWith(prior.text)
+      if (!append) {
+        motion?.destroy()
+        motion = undefined
+      }
+      render(append)
+      clearImages = inlineImages(node, options)
+      if (!next.streaming) motion?.finish()
+    },
+    destroy() {
+      disposed = true
+      clearImages?.()
+      motion?.destroy()
+      node.removeEventListener('click', activate)
+      node.removeEventListener('auxclick', activate)
+      clearTimeout(timeout)
+      timers.forEach((timer) => clearTimeout(timer))
+    },
+  }
+}

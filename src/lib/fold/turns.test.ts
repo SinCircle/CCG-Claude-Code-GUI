@@ -1,0 +1,392 @@
+import { expect, it } from 'vitest'
+import { Feed, liveGroupFor, type Group } from './feed'
+import { timeDividers } from './time'
+import { directTools, disclosureKeys, processLabel, type ProcessRow, type TimelineRow } from './turns'
+
+const user = (text: string, steer = false) => ({
+  type: 'user',
+  uuid: text,
+  message: { content: text },
+  priority: steer ? 'next' : undefined,
+})
+const queued = (prompt: string) => ({
+  type: 'attachment',
+  uuid: 'attachment-' + prompt,
+  attachment: { type: 'queued_command', commandMode: 'prompt', source_uuid: prompt, prompt },
+})
+const say = (content: string) => ({ type: 'assistant', message: { content } })
+const read = (id: string) => ({
+  type: 'assistant',
+  message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: id } }] },
+})
+const done = (id: string) => ({
+  type: 'user',
+  message: { content: [{ type: 'tool_result', tool_use_id: id, content: id + ' done' }] },
+})
+const result = (result: string, duration_ms?: number) => ({ type: 'result', result, duration_ms })
+const summary = (rows: TimelineRow[]) =>
+  rows.map((r) => (r.kind === 'group' || r.kind === 'process' ? r.kind : r.text))
+
+it('renders live rows in order until a result, then stacks the two steers above one process', () => {
+  const f = new Feed()
+  const events: any[] = [user('start'), say('looking'), read('a'), user('steer1', true)]
+  const live = f.display(events, true)
+  expect(summary(live)).toEqual(['start', 'looking', 'group', 'steer1'])
+  expect(liveGroupFor(live, true)).toBe(live[2])
+  events.push(done('a'), say('found'), read('b'), user('steer2', true), done('b'), say('answer'))
+  expect(summary(f.display(events, true))).toEqual([
+    'start',
+    'looking',
+    'group',
+    'steer1',
+    'found',
+    'group',
+    'steer2',
+    'answer',
+  ])
+  events.push(result('answer', 461000))
+  const final = f.display(events, false)
+  expect(summary(final)).toEqual(['start', 'steer1', 'steer2', 'process', 'answer'])
+  expect(final.slice(0, 3)).toMatchObject([{ uuid: 'start' }, { uuid: 'steer1' }, { uuid: 'steer2' }])
+  const work = final[3] as ProcessRow
+  expect(work.duration).toBe(461000)
+  expect(summary(work.rows)).toEqual(['looking', 'group', 'found', 'group'])
+  expect(work.rows[1].key).not.toBe(live[2].key)
+  expect(disclosureKeys(final)).toEqual([work.key, work.rows[1].key, work.rows[3].key])
+  expect(work.key).toBeLessThan(0)
+  expect((live[2] as Group).actions[0].done).toBeUndefined()
+  expect((work.rows[1] as Group).actions[0].output).toBe('a done')
+})
+
+it('keeps a split steer receipt live, hides its interim reply, and never uses only the last duration', () => {
+  const f = new Feed()
+  const events: any[] = [
+    { ...user('one'), timestamp: '2026-11-10T11:00:00Z' },
+    read('a'),
+    done('a'),
+    user('adjust', true),
+    say('interim'),
+    { ...result('interim', 4000), ccgMoreSteers: true },
+  ]
+  expect(summary(f.display(events, true))).toEqual(['one', 'group', 'adjust', 'interim'])
+  events.push(say('revised'), { ...result('revised', 3000), timestamp: '2026-11-10T11:00:08Z' })
+  const final = f.display(events, false)
+  expect(summary(final)).toEqual(['one', 'adjust', 'process', 'revised'])
+  expect(final[2]).toMatchObject({ duration: 8000 })
+  expect(summary((final[2] as ProcessRow).rows)).toEqual(['group', 'interim'])
+})
+
+it('does not merge a manually queued turn, even if the busy flag never goes low', () => {
+  const f = new Feed()
+  const events: any[] = [
+    user('first'),
+    say('checking'),
+    read('a'),
+    done('a'),
+    result('first answer'),
+    user('second'),
+    say('working'),
+    read('b'),
+  ]
+  const live = f.display(events, true)
+  expect(summary(live)).toEqual(['first', 'process', 'first answer', 'second', 'working', 'group'])
+  expect(liveGroupFor(live, true)).toBe(live.at(-1))
+  events.push(done('b'), result('second answer'))
+  const completed = f.display(events, false)
+  expect(summary(completed)).toEqual([
+    'first',
+    'process',
+    'first answer',
+    'second',
+    'process',
+    'second answer',
+  ])
+  expect(completed[1]).toBe(live[1])
+  expect(summary(f.display(events.slice(0, 5), false))).toEqual(['first', 'process', 'first answer'])
+})
+
+it('replays historical turns with queued commands, deduplicating canonical user rows in either order', () => {
+  for (const steer of [[queued('s')], [queued('s'), user('s')], [user('s'), queued('s')]]) {
+    const events = [
+      user('first'),
+      say('start'),
+      read('x'),
+      done('x'),
+      ...steer,
+      say('more'),
+      read('y'),
+      done('y'),
+      say('answer'),
+      user('new'),
+      say('next answer'),
+    ]
+    const f = new Feed()
+    const rows = f.display(events, false)
+    expect(summary(rows)).toEqual(['first', 's', 'process', 'answer', 'new', 'next answer'])
+    expect(rows[1]).toMatchObject({ kind: 'user', steer: true })
+    if (steer.length === 2) expect(rows[1]).toMatchObject({ uuid: 's' })
+    else expect(rows[1]).not.toHaveProperty('uuid')
+    expect(summary((rows[2] as ProcessRow).rows)).toEqual(['start', 'group', 'more', 'group'])
+    expect(summary(f.display(events, true))).toEqual(summary(rows))
+  }
+})
+
+it('revises a provisional boundary if a queued-command marker arrives late', () => {
+  const f = new Feed()
+  const events = [
+    user('first'),
+    read('x'),
+    done('x'),
+    user('extra'),
+    say('working'),
+    read('y'),
+    say('ok'),
+  ]
+  const before = f.display(events, false)
+  const after = f.display([...events, queued('extra')], false)
+  expect(summary(before)).toEqual(['first', 'group', 'extra', 'process', 'ok'])
+  expect(summary(after)).toEqual(['first', 'extra', 'process', 'ok'])
+  expect(after[1]).toMatchObject({ uuid: 'extra', steer: true })
+})
+
+it('uses one disclosure and the full turn duration for a single completed tool group', () => {
+  const history = [user('one'), read('a'), done('a'), read('b'), done('b'), say('answer')]
+  const feed = new Feed()
+  expect(summary(feed.display(history, true))).toEqual(['one', 'group', 'answer'])
+  const rows = feed.display([...history, result('answer', 12345)], false)
+  expect(summary(rows)).toEqual(['one', 'process', 'answer'])
+  const process = rows[1] as ProcessRow
+  expect(processLabel(process.duration, 'en')).toBe('Worked for 12s')
+  expect(disclosureKeys(rows)).toEqual([process.key])
+  expect(directTools(process)?.map((tool) => tool.toolUseId)).toEqual(['a', 'b'])
+})
+
+it('leaves plain replies and all final paragraphs directly readable', () => {
+  const history = [
+    user('one'),
+    say('first paragraph'),
+    say('second paragraph'),
+    user('two'),
+    read('a'),
+    done('a'),
+    user('steer', true),
+    say('part A'),
+    say('part B'),
+    user('three'),
+    say('before'),
+    read('b'),
+    done('b'),
+    say('part C'),
+    say('part D'),
+  ]
+  const rows = new Feed().display(history, false)
+  expect(summary(rows)).toEqual([
+    'one',
+    'first paragraph',
+    'second paragraph',
+    'two',
+    'steer',
+    'process',
+    'part A',
+    'part B',
+    'three',
+    'process',
+    'part C',
+    'part D',
+  ])
+  expect(disclosureKeys(rows)).toHaveLength(3)
+})
+
+it('keeps interruption notices, autonomous replies, and embedded agent timelines independent', () => {
+  const history = [
+    user('one'),
+    say('working'),
+    read('a'),
+    { type: 'ccg_notice', text: 'Interrupted' },
+    user('two'),
+    say('watching'),
+    read('b'),
+    done('b'),
+    say('ready'),
+    user('<task-notification><summary>update</summary></task-notification>'),
+    say('update received'),
+  ]
+  expect(summary(new Feed().display(history, false))).toEqual([
+    'one',
+    'working',
+    'group',
+    'Interrupted',
+    'two',
+    'process',
+    'ready',
+    'group',
+    'update received',
+  ])
+  expect(summary(new Feed(true).display(history, false))).toContain('watching')
+})
+
+it('reconciles late subagent events with the original process and preserves prior snapshots', () => {
+  const f = new Feed()
+  const history = [user('q'), say('opening'), read('z'), say('ok'), result('ok'), user('next')]
+  const prior = f.display(history, true)[1] as ProcessRow
+  const rows = f.display([...history, { ...say('agent'), parent_tool_use_id: 'z' }, done('z')], true)
+  expect(summary(rows)).toEqual(['q', 'process', 'ok', 'next'])
+  expect((prior.rows[1] as Group).actions).toHaveLength(1)
+  expect((rows[1] as ProcessRow).rows[1]).toMatchObject({
+    actions: [
+      { done: true, output: 'z done' },
+      { role: 'agentText', output: 'agent' },
+    ],
+  })
+})
+
+it('leaves the previous answer visible across manual compaction in live and archived turns', () => {
+  for (const key of ['compact_metadata', 'compactMetadata']) {
+    const feed = new Feed()
+    const events = [
+      user('old question'),
+      say('looking'),
+      read('a'),
+      done('a'),
+      say('old answer'),
+      { type: 'system', subtype: 'compact_boundary', [key]: { trigger: 'manual' } },
+      { ...user('private summary'), isCompactSummary: true },
+    ]
+    const before = ['old question', 'process', 'old answer', 'compact_boundary']
+    expect(summary(feed.display(events, true))).toEqual(before)
+    const replay = [...events, user('follow-up'), say('new answer')]
+    expect(summary(feed.display([...events, result('')], false))).toEqual(before)
+    expect(summary(new Feed().display(replay, false))).toEqual([...before, 'follow-up', 'new answer'])
+  }
+})
+
+it('keeps thinking and automatic compaction inside the same turn, even with a steer', () => {
+  const f = new Feed()
+  const events = [
+    user('begin'),
+    { type: 'assistant', thinkingDurationMs: 2600, message: { content: [{ type: 'thinking' }] } },
+    say('step'),
+    { type: 'system', subtype: 'compact_boundary' },
+    user('focus', true),
+    read('file'),
+    done('file'),
+    say('complete'),
+  ]
+  expect(summary(f.display(events, true))).toEqual([
+    'begin',
+    'group',
+    'step',
+    'compact_boundary',
+    'focus',
+    'group',
+    'complete',
+  ])
+  const rows = f.display(events, false)
+  expect(summary(rows)).toEqual(['begin', 'focus', 'process', 'complete'])
+  const work = rows[2] as ProcessRow
+  expect(summary(work.rows)).toEqual(['group', 'step', 'compact_boundary', 'group'])
+  expect(disclosureKeys(rows)).toEqual([work.key, work.rows[3].key])
+})
+
+it('folds interim prose between steers even if no tool was called', () => {
+  const rows = new Feed().display(
+    [
+      user('start'),
+      say('first plan'),
+      user('adjust', true),
+      say('revised plan'),
+      user('clarify', true),
+      say('final answer'),
+      result('final answer'),
+    ],
+    false,
+  )
+  expect(summary(rows)).toEqual(['start', 'adjust', 'clarify', 'process', 'final answer'])
+  expect(summary((rows[3] as ProcessRow).rows)).toEqual(['first plan', 'revised plan'])
+})
+
+it('does not swallow or duplicate the answer if a steer crosses the final receipt', () => {
+  const rows = new Feed().display(
+    [
+      user('q'),
+      say('looking'),
+      read('a'),
+      done('a'),
+      say('answer'),
+      user('late', true),
+      result('answer'),
+    ],
+    false,
+  )
+  expect(summary(rows)).toEqual(['q', 'late', 'process', 'answer'])
+  expect(summary((rows[2] as ProcessRow).rows)).toEqual(['looking', 'group'])
+})
+
+it.each([false, true])(
+  'retires only inspected live disclosures after completion (nested: %s)',
+  (nested) => {
+    const f = new Feed()
+    const events = [
+      user('prior'),
+      read('prior'),
+      done('prior'),
+      result('old'),
+      user('current'),
+      ...(nested ? [say('checking')] : []),
+      read('active'),
+    ]
+    const opened = new Set(disclosureKeys(f.display(events, true)))
+    expect(opened.size).toBe(2)
+    const answered = [...events, done('active')]
+    const during = f.display(answered, true)
+    expect(disclosureKeys(during).every((key) => opened.has(key))).toBe(true)
+    const finished = f.display([...answered, result('answer')], false)
+    const keys = disclosureKeys(finished)
+    expect(keys).toHaveLength(nested ? 3 : 2)
+    expect(keys.filter((key) => opened.has(key))).toEqual([finished[1].key])
+  },
+)
+
+it('reuses earlier processes in a long archive when the latest turn is streaming', () => {
+  const f = new Feed()
+  const history = Array.from({ length: 1000 }, (_, n) => [
+    user('query ' + n),
+    say('looking'),
+    read('read-' + n),
+    done('read-' + n),
+    say('done'),
+  ]).flat()
+  const before = f.display(history, false)
+  const current = [...history, user('new'), say('streaming'), read('new-tool')]
+  const after = f.display(current, true)
+  expect(before).toHaveLength(3000)
+  expect(after[1]).toBe(before[1])
+  expect(after[2902]).toBe(before[2902])
+  expect(liveGroupFor(after, true)).toMatchObject({ actions: [{ toolUseId: 'new-tool' }] })
+  expect(summary(f.display([user('replacement'), say('clean')], false))).toEqual([
+    'replacement',
+    'clean',
+  ])
+})
+
+it('uses real times across historical and steered turns without extra separators', () => {
+  const at = (event: any, clock: string) => ({ ...event, timestamp: '2026-11-10T' + clock + 'Z' })
+  const rows = new Feed().display(
+    [
+      at(user('project'), '09:00:00'),
+      at(say('starting'), '09:01:00'),
+      at(read('a'), '09:02:00'),
+      at(queued('adjust'), '09:40:00'),
+      at(done('a'), '09:41:00'),
+      at(say('finished'), '09:42:00'),
+      at(user('another'), '10:13:00'),
+    ],
+    false,
+  )
+  expect(rows[2]).toMatchObject({ kind: 'process', duration: 42 * 60000 })
+  expect([...timeDividers(rows).keys()]).toEqual([rows[0].key, rows[4].key])
+  expect(processLabel(461000, 'zh')).toBe('用时 7分 41秒')
+  expect(processLabel(461000, 'en')).toBe('Worked for 7m 41s')
+  expect(processLabel(0, 'zh')).toBe('工作过程')
+  expect(processLabel(undefined, 'en')).toBe('Work details')
+})

@@ -1,0 +1,450 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import { invoke } from '@tauri-apps/api/core'
+  import {
+    FileText,
+    ClipboardPaste,
+    CodeXml,
+    Copy,
+    FolderOpen,
+    Link2,
+    MessageSquare,
+    Pencil,
+    Redo2,
+    Scissors,
+    Search,
+    Settings2,
+    SquareDashed,
+    SquarePen,
+    TextQuote,
+    Undo2,
+  } from 'lucide-svelte'
+  import { ui, t } from './session.svelte'
+  import { editingActions, menuAxis, menuIndex, textField } from './context-menu'
+
+  type Item = {
+    id: string
+    icon: typeof Copy
+    label: string
+    run: () => unknown
+    shortcut?: string
+    disabled?: boolean
+    divider?: boolean
+  }
+  type Popup = {
+    items: Item[]
+    target: Element
+    x: number
+    y: number
+    keyboard: boolean
+    restore: () => void
+  }
+  let popup = $state.raw<Popup>()
+  let node: HTMLElement
+  let index = $state(-1)
+
+  function close(restore = false) {
+    const menu = popup
+    popup = undefined
+    if (restore) menu?.restore()
+  }
+
+  async function activate(item: Item) {
+    if (!popup || item.disabled) return
+    const { target } = popup
+    close(true)
+    if (!target.isConnected) return
+    try {
+      await item.run()
+    } catch (error) {
+      if (item.id === 'paste')
+        ui.app.fail(t('无法读取剪贴板，请按 Ctrl+V 粘贴。', 'Use Ctrl+V to paste from the clipboard.'))
+      else if (item.id === 'cut' || item.id.startsWith('copy'))
+        ui.app.fail(t('无法写入剪贴板。', 'Unable to copy to the clipboard.'))
+      else ui.app.fail(error)
+    }
+  }
+
+  async function searchChats() {
+    const app = ui.app
+    if (!app.historyOpen) app.history(app.view === 'history' ? app.scope : '')
+    await tick()
+    const search = document.querySelector<HTMLInputElement>('.history .searchbox input')
+    search?.focus()
+    search?.select()
+  }
+
+  function open(target: Element, x: number, y: number, keyboard = false) {
+    const app = ui.app
+    const items: Item[] = []
+    function add(
+      id: string,
+      icon: typeof Copy,
+      label: string,
+      run: Item['run'],
+      shortcut = '',
+      disabled = false,
+      divider = false,
+    ) {
+      items.push({ id, icon, label, run, shortcut, disabled, divider: divider && !!items.length })
+    }
+    const write = (text: string) => () => navigator.clipboard.writeText(text)
+    const previous = document.activeElement
+    let restore = () => {
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true })
+    }
+    // Listen in the bubble phase, after xterm has populated its copy buffer.
+    const terminal = target.closest('.xterm')
+    const field = terminal?.querySelector('textarea') || textField(target)
+    const path = target.closest<HTMLElement>('.file-link[data-file-path], .inline-image[data-file-path]')
+      ?.dataset.filePath
+    if (path) {
+      add('preview-file', FileText, t('在侧栏预览', 'Preview in side panel'), () =>
+        app.openDocument(path),
+      )
+      add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), async () => {
+        try {
+          await invoke('reveal_document', { path, cwd: app.cwd })
+        } catch {
+          app.fail(
+            t('无法定位文件，请确认路径仍然有效。', 'Could not locate this file. Check the path.'),
+          )
+        }
+      })
+      add('copy-path', Copy, t('复制路径', 'Copy path'), write(path), '', false, true)
+      add(
+        'copy-filename',
+        TextQuote,
+        t('复制文件名', 'Copy file name'),
+        write(path.split(/[\\/]/).pop() || path),
+      )
+    } else if (field) {
+      const actions = editingActions(field, !!terminal)
+      restore = actions.restore
+      const writable = !field.readOnly
+      if (writable && !terminal) {
+        add(
+          'undo',
+          Undo2,
+          t('撤销', 'Undo'),
+          () => document.execCommand('undo'),
+          'Ctrl+Z',
+          !document.queryCommandEnabled('undo'),
+        )
+        add(
+          'redo',
+          Redo2,
+          t('重做', 'Redo'),
+          () => document.execCommand('redo'),
+          'Ctrl+Y',
+          !document.queryCommandEnabled('redo'),
+        )
+        add('cut', Scissors, t('剪切', 'Cut'), actions.cut, 'Ctrl+X', !actions.selection, true)
+      }
+      add(
+        'copy',
+        Copy,
+        t('复制', 'Copy'),
+        write(actions.selection),
+        terminal ? '' : 'Ctrl+C',
+        !actions.selection,
+      )
+      if (writable) add('paste', ClipboardPaste, t('粘贴', 'Paste'), actions.paste, 'Ctrl+V')
+      if (!terminal)
+        add(
+          'select-all',
+          SquareDashed,
+          t('全选', 'Select all'),
+          () => field.select(),
+          'Ctrl+A',
+          !field.value,
+          true,
+        )
+    } else {
+      const selection = window.getSelection()
+      if (
+        selection &&
+        selection.rangeCount &&
+        !selection.isCollapsed &&
+        selection.getRangeAt(0).intersectsNode(target)
+      ) {
+        const range = selection.getRangeAt(0).cloneRange()
+        const text = selection.toString()
+        if (text) {
+          add('copy', Copy, t('复制', 'Copy'), write(text), 'Ctrl+C')
+          const focus = restore
+          restore = () => {
+            focus()
+            if (range.commonAncestorContainer.isConnected) {
+              selection.removeAllRanges()
+              selection.addRange(range)
+            }
+          }
+        }
+      }
+      const link = target.closest<HTMLAnchorElement>('.prose a[href]')
+      if (link) add('copy-link', Link2, t('复制链接', 'Copy link'), write(link.href))
+      const snippet = target
+        .closest('.snippet')
+        ?.querySelector<HTMLButtonElement>('.snippet-title button')
+      if (snippet) add('copy-code', CodeXml, t('复制代码', 'Copy code'), () => snippet.click())
+      const message = target.closest('.timeline article, .side-chat .answer, .side-chat .question')
+      const copy = message?.querySelector<HTMLButtonElement>(
+        ':scope > .actions button:not(.edit-message), :scope > .copy button',
+      )
+      const edit = message?.querySelector<HTMLButtonElement>(':scope > .actions .edit-message')
+      if (copy) add('copy-message', TextQuote, t('复制消息', 'Copy message'), () => copy.click())
+      else if (message?.matches('.question'))
+        add('copy-message', TextQuote, t('复制消息', 'Copy message'), write(message.textContent || ''))
+      if (edit && !edit.disabled)
+        add('edit-message', Pencil, t('编辑消息', 'Edit message'), () => edit.click())
+
+      const row = target.closest<HTMLButtonElement>('.history .session .main, .recent-item')
+      const project = target.closest('.history .project')
+      const folder =
+        project?.querySelector<HTMLButtonElement>('.folder') ||
+        target.closest<HTMLButtonElement>('.history .scope, .composer [data-menu=project]')
+      const session =
+        row &&
+        (app.sessions.find((s) => s.id === row.dataset.sessionId) ||
+          app.allSessions.find((s) => s.id === row.dataset.sessionId))
+      const cwd = session?.cwd || folder?.title || row?.title.split('\n').at(-1)
+      if (row) {
+        const title = session?.title || row.querySelector('.ellipsis')?.textContent || ''
+        add(
+          'resume',
+          MessageSquare,
+          t('恢复会话', 'Resume chat'),
+          () => row.click(),
+          '',
+          row.disabled || app.loading,
+        )
+        add('copy-title', Copy, t('复制标题', 'Copy title'), write(title), '', !title)
+      }
+      if (cwd) {
+        const create = project?.querySelector<HTMLButtonElement>('.create')
+        add(
+          'new-here',
+          SquarePen,
+          t('在此项目新建会话', 'New chat in project'),
+          () => (create ? create.click() : app.enter(cwd)),
+          '',
+          app.loading,
+          true,
+        )
+        add('explore', FolderOpen, t('在资源管理器中打开', 'Show in Explorer'), () =>
+          invoke('explore', { cwd }),
+        )
+        add('copy-path', Copy, t('复制项目路径', 'Copy project path'), write(cwd))
+      }
+      if (!items.length && !app.panel && app.view !== 'native') {
+        add('new', SquarePen, t('新会话', 'New chat'), () => app.newChat(), 'Ctrl+N', app.loading)
+        add('search', Search, t('搜索会话', 'Search chats'), searchChats, 'Ctrl+K')
+        add(
+          'settings',
+          Settings2,
+          t('设置', 'Settings'),
+          () => app.show('settings'),
+          'Ctrl+,',
+          false,
+          true,
+        )
+      }
+    }
+    index = -1
+    popup = items.length ? { items, target, x, y, keyboard, restore } : undefined
+  }
+
+  function highlight(next: number) {
+    index = next
+    const current = node?.querySelectorAll<HTMLButtonElement>('button')[index]
+    if (!current) return
+    current.focus({ preventScroll: true })
+    current.scrollIntoView({ block: 'nearest' })
+  }
+
+  function position(element: HTMLElement, menu: Popup) {
+    node = element
+    // A modal dialog makes its siblings inert. Put the menu inside the
+    // current modal and use the top layer to avoid its overflow clipping.
+    menu.target.closest('dialog[open]')?.append(element)
+    if (typeof element.showPopover === 'function') {
+      element.popover = 'manual'
+      element.showPopover()
+    }
+    element.style.left = menuAxis(menu.x, element.offsetWidth, innerWidth) + 'px'
+    element.style.top = menuAxis(menu.y, element.offsetHeight, innerHeight) + 'px'
+    if (menu.keyboard) highlight(menuIndex(menu.items, -1, 'Home'))
+    return { destroy: () => element.remove() }
+  }
+
+  function context(event: MouseEvent) {
+    if (event.defaultPrevented) return
+    event.preventDefault()
+    const target = event.target
+    if (!(target instanceof Element) || (popup && node?.contains(target))) return
+    open(target, event.clientX, event.clientY)
+  }
+
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+    const target = event.target
+    const { key } = event
+    if (!popup) {
+      if (
+        (key === 'ContextMenu' || (key === 'F10' && event.shiftKey)) &&
+        target instanceof Element &&
+        !target.closest('.xterm')
+      ) {
+        event.preventDefault()
+        const rect = target.getBoundingClientRect()
+        open(target, rect.left + 12, rect.bottom, true)
+      }
+      return
+    }
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (key === 'Escape' || key === 'Tab') close(true)
+    else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+      highlight(menuIndex(popup.items, index, key))
+    } else if ((key === 'Enter' || key === ' ') && popup.items[index]) {
+      void activate(popup.items[index])
+    } else if (event.ctrlKey && !event.altKey && !event.shiftKey) {
+      const item = popup.items.find((i) => i.shortcut === 'Ctrl+' + key.toUpperCase())
+      if (item) void activate(item)
+    }
+  }
+
+  function pointer(event: Event) {
+    if (!popup) return
+    if (node?.contains(event.target as Node)) {
+      if (event.type === 'pointerdown') event.stopPropagation()
+      return
+    }
+    close()
+  }
+
+  function preserve(event: MouseEvent) {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (popup && node?.contains(target)) {
+      if (target.closest('button')) event.preventDefault()
+    } else if (event.button === 2 && !target.closest('.xterm')) {
+      const field = textField(target)
+      if (field && field === document.activeElement && field.selectionStart !== field.selectionEnd)
+        event.preventDefault()
+    }
+  }
+
+  onMount(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    const capture = { capture: true, signal }
+    window.addEventListener('contextmenu', context, { signal })
+    window.addEventListener('keydown', keydown, capture)
+    window.addEventListener('pointerdown', pointer, capture)
+    window.addEventListener('focusin', pointer, capture)
+    window.addEventListener('mousedown', preserve, capture)
+    window.addEventListener('wheel', pointer, capture)
+    window.addEventListener('blur', () => close(), { signal })
+    window.addEventListener('resize', () => close(true), { signal })
+    return () => controller.abort()
+  })
+</script>
+
+{#if popup}
+  {#key popup}
+    <div
+      class="context-menu"
+      role="menu"
+      aria-label={t('快捷菜单', 'Context menu')}
+      use:position={popup}
+    >
+      {#each popup.items as item, i (item.id)}
+        {#if item.divider}<div class="divider" role="separator"></div>{/if}
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          data-action={item.id}
+          disabled={item.disabled}
+          class:current={index === i}
+          onpointermove={() => {
+            if (index !== i) index = item.disabled ? -1 : i
+          }}
+          onclick={() => activate(item)}
+        >
+          <item.icon size={15} /><span class="ellipsis">{item.label}</span>
+          {#if item.shortcut}<kbd>{item.shortcut}</kbd>{/if}
+        </button>
+      {/each}
+    </div>
+  {/key}
+{/if}
+
+<style>
+  .context-menu {
+    position: fixed;
+    inset: auto;
+    z-index: 1000;
+    margin: 0;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    color: var(--ink);
+    background: var(--panel);
+    box-shadow: var(--menu-shadow);
+    width: max-content;
+    min-width: min(184px, calc(100vw - 14px));
+    max-width: calc(100vw - 14px);
+    max-height: calc(100vh - 14px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    user-select: none;
+  }
+  button {
+    display: flex;
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    font-size: 13px;
+    text-align: left;
+    justify-content: flex-start;
+    gap: 9px;
+    transition: none;
+  }
+  button :global(svg) {
+    color: var(--muted);
+  }
+  button:hover {
+    background: transparent;
+  }
+  button.current {
+    background: var(--hover);
+  }
+  button:focus-visible {
+    outline: none;
+  }
+  button:disabled {
+    opacity: 0.43;
+  }
+  kbd {
+    font-size: 11.5px;
+    border: none;
+    padding: 0 0 0 15px;
+    margin-left: auto;
+  }
+  .divider {
+    height: 1px;
+    margin: 4px 7px;
+    background: var(--line);
+  }
+  @media (forced-colors: active) {
+    button.current {
+      outline: 1px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
+</style>

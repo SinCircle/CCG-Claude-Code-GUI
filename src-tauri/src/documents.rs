@@ -1,0 +1,438 @@
+//! Read-only previews of user-selected files. Never invoke their file associations.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Read},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+    ptr::null,
+};
+use windows_sys::Win32::{
+    Storage::FileSystem::{
+        GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    },
+    System::{
+        Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE},
+    },
+    UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+};
+
+const MAX_TEXT: u64 = 2 * 1024 * 1024;
+const MAX_MEDIA: u64 = 24 * 1024 * 1024;
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Serialize)]
+pub struct Document {
+    path: PathBuf,
+    kind: &'static str,
+    content: String,
+}
+
+fn io_error(error: io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => "not_found",
+        io::ErrorKind::PermissionDenied => "access_denied",
+        io::ErrorKind::InvalidInput => "invalid_path",
+        _ => "read_failed",
+    }
+}
+
+fn device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+}
+
+// Resolve from the conversation directory, never the process working directory.
+// Only a drive letter may introduce a colon. This excludes UNC, device, ADS,
+// URL, drive-relative and shell-namespace paths before filesystem access.
+fn resolve(cwd: &str, path: &str) -> Result<PathBuf> {
+    if path.trim().is_empty() || path.starts_with(['/', '\\']) {
+        return Err("invalid_path");
+    }
+    let joined = if path.as_bytes().get(1) == Some(&b':') {
+        path.to_owned()
+    } else {
+        if path.contains(':') || !Path::new(cwd).is_absolute() {
+            return Err("invalid_path");
+        }
+        format!(r"{cwd}\{path}")
+    };
+    let local = joined.replace('/', r"\");
+    if !matches!(
+        local.as_bytes(),
+        [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
+    ) || local.encode_utf16().count() >= 32767
+    {
+        return Err("invalid_path");
+    }
+    let mut out = PathBuf::from(&local[..3]);
+    for part in local[3..].split('\\') {
+        match part {
+            "" | "." => continue,
+            ".." if out.pop() => continue,
+            _ => {}
+        }
+        if part.ends_with([' ', '.'])
+            || part.contains([':', '*', '?', '"', '<', '>', '|'])
+            || part.chars().any(char::is_control)
+            || device(part)
+        {
+            return Err("invalid_path");
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+fn local_file(cwd: &str, path: &str) -> Result<(PathBuf, fs::Metadata)> {
+    let path = resolve(cwd, path)?;
+    let root = path.ancestors().last().ok_or("invalid_path")?;
+    // A local-looking drive can be mapped to a network share. Do not follow
+    // junctions or symlinks that could also redirect a local path elsewhere.
+    match unsafe { GetDriveTypeW(wide(root).as_ptr()) } {
+        DRIVE_CDROM | DRIVE_FIXED | DRIVE_RAMDISK | DRIVE_REMOVABLE => {}
+        _ => return Err("invalid_path"),
+    }
+    let mut meta = fs::symlink_metadata(root).map_err(io_error)?;
+    let mut current = root.to_owned();
+    for part in path.strip_prefix(root).unwrap().iter() {
+        current.push(part);
+        meta = fs::symlink_metadata(&current).map_err(io_error)?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("invalid_path");
+        }
+    }
+    Ok((path, meta))
+}
+
+fn decode(bytes: Vec<u8>) -> Option<String> {
+    let text = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let convert = if bytes[0] == 0xff {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        };
+        char::decode_utf16(bytes[2..].chunks_exact(2).map(|v| convert([v[0], v[1]])))
+            .collect::<std::result::Result<String, _>>()
+            .ok()?
+    } else {
+        let mut text = String::from_utf8(bytes).ok()?;
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
+        text
+    };
+    if text
+        .bytes()
+        .any(|b| b < 32 && !matches!(b, b'\t' | b'\r' | b'\n' | 12))
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn format(path: &Path, head: &[u8]) -> &'static str {
+    if head.starts_with(b"%PDF-") {
+        "pdf"
+    } else if head.starts_with(b"PK\x03\x04")
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+    {
+        "docx"
+    } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if head.starts_with(b"\xff\xd8\xff") {
+        "jpeg"
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        "gif"
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+        "webp"
+    } else if head.starts_with(b"BM") && head.get(6..10) == Some(&[0; 4]) {
+        "bmp"
+    } else if head.get(4..12) == Some(b"ftypavif") {
+        "avif"
+    } else {
+        "text"
+    }
+}
+
+fn preview(cwd: &str, value: &str) -> Result<Document> {
+    let (path, meta) = local_file(cwd, value)?;
+    let mut doc = Document {
+        path,
+        kind: "large",
+        content: String::new(),
+    };
+    if meta.is_dir() {
+        doc.kind = "directory";
+        return Ok(doc);
+    }
+    if meta.len() > MAX_MEDIA {
+        return Ok(doc);
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&doc.path)
+        .map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("invalid_path");
+    }
+    let mut bytes = vec![0; meta.len().min(16) as usize];
+    file.read_exact(&mut bytes).map_err(io_error)?;
+    let kind = format(&doc.path, &bytes);
+    let limit = if kind == "text" { MAX_TEXT } else { MAX_MEDIA };
+    if meta.len() > limit {
+        return Ok(doc);
+    }
+    // A file may grow while a write is in progress. Bound the actual read too.
+    file.take(limit + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() as u64 > limit {
+        return Ok(doc);
+    }
+    (doc.kind, doc.content) = match kind {
+        "text" => match decode(bytes) {
+            Some(text) => ("text", text),
+            None => ("binary", String::new()),
+        },
+        "pdf" | "docx" => (kind, STANDARD.encode(bytes)),
+        mime => {
+            let mut uri = format!("data:image/{mime};base64,");
+            STANDARD.encode_string(bytes, &mut uri);
+            ("image", uri)
+        }
+    };
+    Ok(doc)
+}
+
+#[tauri::command]
+pub async fn preview_document(cwd: String, path: String) -> Result<Document> {
+    tauri::async_runtime::spawn_blocking(move || preview(&cwd, &path))
+        .await
+        .map_err(|_| "read_failed")?
+}
+
+// Inline previews are automatic. Only read raster images in this project,
+// with the same local-drive, reparse-point and size checks as manual previews.
+fn project_image(cwd: &str, value: &str) -> Result<String> {
+    let project = resolve(cwd, ".")?;
+    let target = resolve(cwd, value)?;
+    if !target
+        .ancestors()
+        .skip(1)
+        .any(|p| p.as_os_str().eq_ignore_ascii_case(project.as_os_str()))
+        || !matches!(
+            target
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+        )
+    {
+        return Err("invalid_path");
+    }
+    let doc = preview(cwd, value)?;
+    if doc.kind != "image" {
+        return Err("invalid_image");
+    }
+    Ok(doc.content)
+}
+
+#[tauri::command]
+pub async fn inline_image(cwd: String, path: String) -> Result<String> {
+    tauri::async_runtime::spawn_blocking(move || project_image(&cwd, &path))
+        .await
+        .map_err(|_| "read_failed")?
+}
+
+#[tauri::command]
+pub async fn reveal_document(cwd: String, path: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (path, _) = local_file(&cwd, &path)?;
+        let target = wide(&path);
+        // An absolute PIDL with cidl=0 selects this item in its parent.
+        // There is no command line, verb, or file association to interpret.
+        unsafe {
+            if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+                return Err("reveal_failed");
+            }
+            let pidl = ILCreateFromPathW(target.as_ptr());
+            let selected = !pidl.is_null() && SHOpenFolderAndSelectItems(pidl, 0, null(), 0) >= 0;
+            if !pidl.is_null() {
+                ILFree(pidl);
+            }
+            CoUninitialize();
+            selected.then_some(()).ok_or("reveal_failed")
+        }
+    })
+    .await
+    .map_err(|_| "reveal_failed")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_local_paths_without_accepting_namespaces_or_devices() {
+        let cwd = r"D:\资料";
+        assert_eq!(
+            resolve(cwd, "./src/../文档 1.md").unwrap(),
+            Path::new(r"D:\资料\文档 1.md")
+        );
+        assert_eq!(
+            resolve("", "C:/work/A.txt").unwrap(),
+            Path::new(r"C:\work\A.txt")
+        );
+        for raw in [
+            "",
+            r"\\host\share\doc",
+            "//host/share",
+            r"\\?\C:\test",
+            r"\\.\NUL",
+            "C:relative",
+            "/rooted",
+            "file:///C:/test",
+            "https://example.org",
+            "a:ads",
+            "example.txt:stream",
+            r"C:\dir\file::$DATA",
+            "dir/con.txt",
+            "NUL .log",
+            "lpt¹.txt",
+            "COM9",
+            "CONOUT$",
+            "a\0b",
+            "dir./file",
+        ] {
+            assert_eq!(resolve(cwd, raw).unwrap_err(), "invalid_path", "{raw:?}");
+        }
+        assert!(resolve(r"\\host\share", "test.txt").is_err());
+    }
+
+    #[test]
+    fn handles_utf_boms_without_rendering_binary_as_source() {
+        let source = "中文🦀\r\n";
+        assert_eq!(
+            decode(format!("\u{feff}{source}").into_bytes()).unwrap(),
+            source
+        );
+        for order in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes = format!("\u{feff}{source}")
+                .encode_utf16()
+                .flat_map(order)
+                .collect();
+            assert_eq!(decode(bytes).unwrap(), source);
+        }
+        for bytes in [
+            b"\xFF\xFE\x00".as_slice(),
+            b"\xFF\xFE\x00\xD8",
+            b"abc\0def",
+            b"\xff",
+        ] {
+            assert_eq!(decode(bytes.to_vec()), None);
+        }
+    }
+
+    #[test]
+    fn automatic_images_stay_local_and_verify_content() {
+        let dir = std::env::temp_dir().join(format!("ccg-automatic-images-{}", std::process::id()));
+        let root = dir.join("project");
+        fs::create_dir_all(&root).unwrap();
+        let cwd = root.to_str().unwrap();
+        let image = root.join("1_masked.png");
+        fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(project_image(cwd, "1_masked.png")
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert!(project_image(cwd, image.to_str().unwrap()).is_ok());
+        for raw in [
+            "../file.png",
+            "../project2/cat.png",
+            "//server/share/a.png",
+            "doc.txt",
+            "http://site/cat.jpg",
+        ] {
+            assert_eq!(project_image(cwd, raw).unwrap_err(), "invalid_path");
+        }
+        fs::write(&image, b"not a picture").unwrap();
+        assert_eq!(
+            project_image(cwd, "1_masked.png").unwrap_err(),
+            "invalid_image"
+        );
+        fs::remove_file(image).unwrap();
+        fs::remove_dir(root).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn previews_inert_source_media_and_size_limits() {
+        let dir = std::env::temp_dir().join(format!("ccg-文档-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let cwd = dir.to_str().unwrap();
+        assert_eq!(preview(cwd, ".").unwrap().kind, "directory");
+        assert_eq!(preview(cwd, "missing").err(), Some("not_found"));
+        for (name, bytes, kind) in [
+            ("页面.html", b"<script>alert(1)</script>".as_slice(), "text"),
+            ("a.svg", b"<svg></svg>", "text"),
+            ("image.png", b"\x89PNG\r\n\x1a\n", "image"),
+            ("source.pdf", b"%PDF-1.7", "pdf"),
+            ("file.DOCX", b"PK\x03\x04hello", "docx"),
+            ("file.zip", b"PK\x03\x04hello", "binary"),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            let doc = preview(cwd, name).unwrap();
+            fs::remove_file(&path).unwrap();
+            assert_eq!(doc.path, path);
+            assert_eq!(doc.kind, kind);
+            match kind {
+                "text" => assert_eq!(doc.content.as_bytes(), bytes),
+                "image" => assert_eq!(
+                    doc.content,
+                    format!("data:image/png;base64,{}", STANDARD.encode(bytes))
+                ),
+                "binary" => assert!(doc.content.is_empty()),
+                _ => assert_eq!(doc.content, STANDARD.encode(bytes)),
+            }
+        }
+        let path = dir.join("large.txt");
+        for limit in [MAX_TEXT, MAX_MEDIA] {
+            fs::File::create(&path).unwrap().set_len(limit + 1).unwrap();
+            let doc = preview("", path.to_str().unwrap()).unwrap();
+            assert_eq!(doc.kind, "large");
+            assert!(doc.content.is_empty());
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+}
