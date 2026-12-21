@@ -14,6 +14,7 @@ vi.mock('lucide-svelte', async () => ({
   PanelRightOpen: (await import('lucide-svelte/icons/panel-right-open')).default,
   FileText: (await import('lucide-svelte/icons/file-text')).default,
   Terminal: (await import('lucide-svelte/icons/terminal')).default,
+  WrapText: (await import('lucide-svelte/icons/wrap-text')).default,
   Check: (await import('lucide-svelte/icons/check')).default,
   Copy: (await import('lucide-svelte/icons/copy')).default,
   X: (await import('lucide-svelte/icons/x')).default,

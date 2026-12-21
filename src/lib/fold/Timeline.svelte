@@ -4,7 +4,8 @@
   import { disclose } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
   import { untrack, type Snippet } from 'svelte'
-  import { ChevronDown, Pencil } from 'lucide-svelte'
+  import { ChevronDown, CircleAlert, Pencil } from 'lucide-svelte'
+  import { failureLabel } from '../turnFailure'
   import Activity from './Activity.svelte'
   import Tool from './Tool.svelte'
   import Mark from '../Mark.svelte'
@@ -163,9 +164,18 @@
       toggle={() => toggle(row.key)}
     />
   {:else if row.kind === 'notice'}
-    <div class="notice" class:error={row.error}>
-      {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
-    </div>
+    {#if row.error}
+      {@const text = row.text || failureLabel(row.failure || '', lang)}
+      <div class="notice error">
+        <CircleAlert size={15} aria-hidden="true" />
+        <span>{text}</span>
+        <div class="actions"><Copy {lang} {text} /></div>
+      </div>
+    {:else}
+      <div class="notice">
+        {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
+      </div>
+    {/if}
   {:else}
     {@const userText =
       row.kind === 'user' ? mentions(row.text, true, row.images?.length, lang) : undefined}
@@ -390,8 +400,8 @@
     color: var(--muted);
     border-radius: 6px;
   }
-  article:hover .actions,
-  article:has(.actions :global(:focus-visible)) .actions {
+  :is(article, .notice):hover .actions,
+  .actions:has(:global(:focus-visible)) {
     pointer-events: auto;
     opacity: 1;
   }
@@ -403,6 +413,17 @@
     user-select: text;
   }
   .error {
+    color: var(--red);
+  }
+  .notice.error {
+    position: relative;
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr);
+    column-gap: 8px;
+    color: var(--ink);
+  }
+  .notice.error > :global(svg) {
+    margin-top: calc((1lh - 15px) / 2);
     color: var(--red);
   }
   .earlier {

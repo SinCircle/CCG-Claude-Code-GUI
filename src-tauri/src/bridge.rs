@@ -10,7 +10,6 @@ use std::{
     collections::{hash_map::Entry, HashMap},
     env,
     io::{self, BufRead, BufReader, Read, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -20,7 +19,6 @@ use std::{
     thread,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[derive(Default)]
 pub struct Bridge(Arc<Mutex<HashMap<u32, Session>>>);
@@ -126,24 +124,16 @@ pub(crate) fn claude_path() -> Result<PathBuf, String> {
         .into_iter()
         .chain(env::split_paths(&path).map(|dir| dir.join("claude.exe")))
         .find(|p| p.is_absolute() && p.is_file())
-        .ok_or_else(|| "Claude Code not found. Install claude.exe or add it to PATH.".into())
+        .ok_or_else(|| "missing".into())
 }
 
 #[tauri::command(async)]
 pub fn cli_info() -> Result<Value, String> {
     let path = claude_path()?;
-    let output = Command::new(&path)
-        .arg("--version")
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
+    let version = update::version(&path)?;
     Ok(json!({
         "path": path,
-        "version": String::from_utf8_lossy(&output.stdout).trim(),
+        "version": version,
         "channel": update::channel(),
     }))
 }

@@ -1,5 +1,7 @@
 use super::*;
+use std::os::windows::process::CommandExt;
 use std::{cell::RefCell, process::Child, sync::mpsc::Receiver, time::Duration};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[test]
 fn only_explicit_trust_and_applied_preferences_cross_the_bridge() {

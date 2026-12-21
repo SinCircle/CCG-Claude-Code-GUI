@@ -1,10 +1,10 @@
 <script module lang="ts">
   import { invoke } from '@tauri-apps/api/core'
 
-  // Fresh installs enable the menu. Share the saved preference and any pending
+  // Explorer integration is opt-in. Share the saved preference and any pending
   // write across dialog mounts without launching PowerShell to open Settings.
   const menuKey = 'cf:explorerMenu'
-  let menuEnabled = $state(localStorage.getItem(menuKey) !== '0')
+  let menuEnabled = $state(localStorage.getItem(menuKey) === '1')
   let menuTarget = $state<boolean>()
   const menuBusy = $derived(menuTarget !== undefined)
   let menuFailed = $state(false)
@@ -48,6 +48,12 @@
   const app = $derived(ui.app)
   import { builtin } from './actions'
   let dialog: HTMLDialogElement
+  let notices = $state<Promise<string>>()
+  async function loadNotices() {
+    const response = await fetch('/THIRD-PARTY-NOTICES.txt')
+    if (!response.ok) throw Error()
+    return response.text()
+  }
   const names = $derived({
     settings: t('设置', 'Settings'),
     bypass: t('允许跳过权限检查？', 'Bypass permission checks?'),
@@ -87,16 +93,23 @@
   const updateHint = $derived(
     kernel.message && (kernel.retry || kernel.result === 'updated')
       ? t(kernel.message[0], kernel.message[1])
-      : kernel.release?.available
-        ? t('更新到 ', 'Update to ') + kernel.release.latest
-        : '',
+      : kernel.missing
+        ? t(
+            '从 Anthropic 下载并为当前用户安装 Claude Code。',
+            'Download Claude Code from Anthropic and install it for this user.',
+          )
+        : kernel.release?.available
+          ? t('更新到 ', 'Update to ') + kernel.release.latest
+          : '',
   )
   const checkHint = $derived(
-    kernel.checkFailed
-      ? t('检查失败，单击重试', 'Check failed. Click to retry.')
-      : kernel.checking
-        ? t('正在检查更新', 'Checking for updates')
-        : t('检查更新', 'Check for updates'),
+    !kernel.info
+      ? t('重新检测 Claude Code', 'Detect Claude Code again')
+      : kernel.checkFailed
+        ? t('检查失败，单击重试', 'Check failed. Click to retry.')
+        : kernel.checking
+          ? t('正在检查更新', 'Checking for updates')
+          : t('检查更新', 'Check for updates'),
   )
   const usage = $derived(app.modelWindow)
   const ctx = $derived(app.context ?? app.summary)
@@ -305,7 +318,8 @@
           <div class="kernel-name">
             Claude Code
             <span class="kernel-version ellipsis" title={kernel.info?.path}>
-              {kernel.info?.version.replace(/\s*\(Claude Code\)$/i, '') || (kernel.reading ? '…' : '')}
+              {kernel.info?.version.replace(/\s*\(Claude Code\)$/i, '') ||
+                (kernel.missing ? t('未检测到', 'Not found') : kernel.reading ? '…' : '')}
             </span>
           </div>
           <button
@@ -314,7 +328,7 @@
             aria-label={checkHint}
             aria-busy={kernel.checking}
             title={checkHint}
-            onclick={() => void kernel.refresh('force')}
+            onclick={() => void app.manageCli('check')}
           >
             {#if kernel.checking}
               <RunIcon state="running" label={checkHint} />
@@ -330,19 +344,34 @@
             disabled={kernel.reading || kernel.updating || kernel.current}
             aria-busy={kernel.updating}
             aria-describedby={updateHint ? 'kernel-detail' : undefined}
-            onclick={() => void kernel.update()}
+            onclick={() => void app.manageCli(kernel.missing ? 'install' : 'update')}
           >
             <span class="kernel-status" aria-live="polite" aria-atomic="true">
               {#if kernel.updating}
-                <RunIcon state="running" label={t('正在更新内核', 'Updating Claude Code')} />
+                <RunIcon
+                  state="running"
+                  label={kernel.installing
+                    ? t('正在安装 Claude Code', 'Installing Claude Code')
+                    : t('正在更新内核', 'Updating Claude Code')}
+                />
+              {:else if kernel.missing}
+                {#if kernel.retry}
+                  <RotateCw size={14} />{t('重试安装', 'Retry install')}
+                {:else}
+                  <Download size={14} />{t('一键安装', 'Install CLI')}
+                {/if}
               {:else if kernel.retry}
                 <RotateCw size={14} />{t('重试', 'Retry')}
               {:else if kernel.result}
-                <Check size={15} />{kernel.result === 'updated'
-                  ? t('已更新', 'Updated')
-                  : kernel.result === 'current'
-                    ? t('已是最新', 'Up to date')
-                    : t('未变更', 'No change')}
+                <Check size={15} />{kernel.result === 'installed'
+                  ? t('已安装', 'Installed')
+                  : kernel.result === 'updated'
+                    ? t('已更新', 'Updated')
+                    : kernel.result === 'current'
+                      ? t('已是最新', 'Up to date')
+                      : t('未变更', 'No change')}
+              {:else if kernel.reading && !kernel.info}
+                <RunIcon state="running" label={t('正在检测', 'Checking')} />
               {:else if kernel.release?.available}
                 <span class="ellipsis">{t('更新至 ', 'Update ')}{kernel.release.latest}</span>
               {:else if kernel.release}
@@ -366,6 +395,26 @@
           {t('打开侧聊或收起右栏', 'Open side chat or close panel')}<kbd>Ctrl B</kbd>
         </div>
         <div class="line">{t('新会话', 'New chat')}<kbd>Ctrl N</kbd></div>
+        {#if import.meta.env.PROD}
+          <hr />
+          <details
+            class="notices"
+            ontoggle={(e) => {
+              if (e.currentTarget.open) notices ??= loadNotices()
+            }}
+          >
+            <summary><ChevronRight size={14} />{t('第三方许可', 'Third-party licenses')}</summary>
+            {#if notices}
+              {#await notices}
+                <RunIcon state="running" label={t('正在读取', 'Loading')} />
+              {:then text}
+                <pre>{text}</pre>
+              {:catch}
+                <p>{t('无法读取第三方许可。', 'Unable to load third-party licenses.')}</p>
+              {/await}
+            {/if}
+          </details>
+        {/if}
       {:else if app.panel === 'trust'}
         <div class="callout"><ShieldCheck size={17} />{app.cwd}</div>
         <p>
@@ -622,6 +671,31 @@
   }
   .settings .line:has(.seg) {
     min-height: 40px;
+  }
+  .notices summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .notices summary:hover {
+    color: var(--ink);
+  }
+  .notices summary :global(svg) {
+    transition: rotate 180ms var(--ease-out);
+  }
+  .notices[open] summary :global(svg) {
+    rotate: 90deg;
+  }
+  .notices pre {
+    font: 12px/1.65 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    margin: 8px 0 0;
   }
   .explorer-menu,
   .notifications {

@@ -81,7 +81,10 @@ pub fn native_start(
     let pair = NativePtySystem::default()
         .openpty(size(cols, rows))
         .map_err(|e| e.to_string())?;
-    let mut cmd = CommandBuilder::new(crate::bridge::claude_path()?);
+    let mut cmd = CommandBuilder::new(
+        crate::bridge::claude_path()
+            .map_err(|_| "Claude Code not found. Install it in Settings.")?,
+    );
     cmd.cwd(cwd);
     cmd.env_remove("CLAUDECODE");
     cmd.env("TERM", "xterm-256color");

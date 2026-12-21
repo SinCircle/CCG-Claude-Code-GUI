@@ -2,38 +2,35 @@
 
 CCG 是独立开发的 Windows x64 桌面客户端，通过本机 Claude Code 命令行程序（CLI）管理项目、会话和任务。
 
-## 安装与启动
+## 便携运行
 
-### 运行环境
+### 首次启动
 
-需要 WebView2 运行时及已配置的 Windows 原生 `claude.exe`。CCG 先查找 `%USERPROFILE%\.local\bin\claude.exe`，再搜索 `PATH`。账户、可用模型和用量规则由本机 CLI 和服务提供商决定。
+下载 [ccg.exe（Windows x64）](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest/download/ccg.exe)，双击运行。CCG 无需安装，运行需要 Microsoft Edge WebView2 Runtime。首次双击打开全局历史，再次双击将原窗口切换到前台。
 
-### 便携运行与安装
+如需校验文件，在下载目录打开 PowerShell，执行 `Get-FileHash .\ccg.exe -Algorithm SHA256`，将结果与[发布说明](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest)中的 SHA-256 校验值核对。
 
-解压 [Windows x64 发行包](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest)。直接运行 `ccg.exe` 即可使用便携版。首次双击打开全局历史，再次双击将原窗口切换到前台。
+CCG 先查找 `%USERPROFILE%\.local\bin\claude.exe`，再搜索 `PATH`。未检测到 Claude Code 时，按 `Ctrl+,` 打开设置，在「Claude Code」一行选择「一键安装」。安装完成后 CCG 自动连接。账户、可用模型和用量规则由本机 CLI 和服务提供商决定。
 
-如需安装、更新或卸载，请先按 `Ctrl+Q` 完全退出 CCG，再从完整解压目录运行相应脚本。
+### 更新、移动与移除
 
-| 操作 | 双击运行 | PowerShell 命令 |
-| --- | --- | --- |
-| 安装或更新 CCG | `Install.cmd` | `.\install.ps1` |
-| 卸载 CCG | `Uninstall.cmd` | `.\uninstall.ps1` |
+更新 CCG 时，按 `Ctrl+Q` 完全退出，用新版 `ccg.exe` 替换原文件。移动或删除程序前，若已启用资源管理器右键菜单，请先在设置中关闭，移动后可在新位置重新启用。
 
-安装脚本将 CCG 复制到 `%LOCALAPPDATA%\Programs\CCG`，将该目录加入用户 `PATH`，并为当前用户添加开始菜单快捷方式和资源管理器右键菜单。卸载保留 Claude Code、项目文件和会话历史。可在 PowerShell 命令后加 `-WhatIf` 预览操作。
+便携版不会将 CCG 加入用户 `PATH` 或创建开始菜单快捷方式。界面偏好和 Claude Code 会话仍保存在本机，复制程序到另一台电脑不会带走这些数据。完全退出后可直接删除程序，保留 Claude Code、项目文件和会话历史。
 
 ### 从终端启动
 
-安装后新开终端即可使用 `ccg`。运行便携版时，在解压目录中用 `.\ccg.exe` 替代 `ccg`。
+在 `ccg.exe` 所在目录打开 PowerShell。若已在项目目录中，可将下表中的 `.\ccg.exe` 替换为程序的完整路径，例如 `& "D:\Tools\CCG\ccg.exe" -c`。
 
 | 命令 | 功能 |
 | --- | --- |
-| `ccg` | 从 PowerShell、cmd 等终端首次启动时打开当前目录 |
-| `ccg --new` | 切回当前目录已打开的会话，若无则新建会话 |
-| `ccg --cwd "D:\Project"` | 打开指定目录 |
-| `ccg -c` | 继续当前目录最近一次会话 |
-| `ccg -r` | 浏览当前目录的会话 |
-| `ccg -r <id>` | 恢复指定会话 |
-| `ccg --global` | 查看所有项目的历史 |
+| `.\ccg.exe` | 从 PowerShell、cmd 等终端首次启动时打开当前目录 |
+| `.\ccg.exe --new` | 切回当前目录已打开的会话，若无则新建会话 |
+| `.\ccg.exe --cwd "D:\Project"` | 打开指定目录 |
+| `.\ccg.exe -c` | 继续当前目录最近一次会话 |
+| `.\ccg.exe -r` | 浏览当前目录的会话 |
+| `.\ccg.exe -r <id>` | 恢复指定会话 |
+| `.\ccg.exe --global` | 查看所有项目的历史 |
 
 CCG 在同一窗口处理后续启动请求。程序已运行时，无参数启动只唤回窗口。若要切换目录，或启动脚本会立即退出，请用 `--cwd` 指定目录。
 
@@ -41,9 +38,9 @@ CCG 在同一窗口处理后续启动请求。程序已运行时，无参数启�
 
 在「设置 → 资源管理器右键菜单」中启用后，右击文件夹或文件夹内的空白处，选择「在此文件夹打开 CCG」。在 Windows 11 上，该入口可能位于「显示更多选项」中。
 
-开关显示上次成功保存的选择，首次默认为开启。打开设置时不会读取系统菜单状态。若从外部修改了菜单，可在此重新切换。
+首次运行时，右键菜单默认关闭。此后开关显示上次成功保存的选择。若从外部修改了菜单，可在此重新切换。
 
-若旧版「在此文件夹打开 Claude Code」菜单使用匹配的 Windows Terminal 启动命令，CCG 会暂时隐藏该项，保留原命令和图标。关闭此设置或卸载时恢复原菜单。移动便携版前请先关闭此设置。
+若旧版「在此文件夹打开 Claude Code」菜单使用匹配的 Windows Terminal 启动命令，CCG 会暂时隐藏该项，保留原命令和图标。关闭此设置即可恢复原菜单。
 
 ## 项目与会话
 
@@ -136,7 +133,7 @@ CCG 从 Claude Code 本地 JSONL 日志读取历史。长会话先显示末尾 1
 
 输入 `@` 搜索项目文件，也可通过加号菜单或拖放插入文件。文件名和图片编号以带下划线的行内引用显示。缩略图右上角显示图片编号，悬停时可在原位删除。删除图片后自动重新编号。其他文件以文件名插入，悬停可查看路径。发送和编辑时保留图文顺序。
 
-单击消息内的图片编号或缩略图可放大查看，按 `Esc` 返回原位置。
+多张图片按编号在同一行显示。图片较多时，可在缩略图上左右滑动、拖动或使用滚轮浏览。单击消息内的图片编号或缩略图可放大查看，按 `Esc` 返回原位置。
 
 单击文件引用或带下划线的文件名，代码、Markdown、PDF 和常见图片在右栏预览。Office 文档、HTML、SVG、CSV、音视频及压缩包等文件直接使用 Windows 默认应用打开。右击可复制名称或路径、在资源管理器中定位文件，或为可预览的文档选择默认应用。无法预览且不支持直接打开的文件，单击后会在资源管理器中选中。程序、脚本和快捷方式不提供直接打开选项。仅支持本地磁盘上的常规文件。
 
@@ -154,7 +151,7 @@ CCG 从 Claude Code 本地 JSONL 日志读取历史。长会话先显示末尾 1
 
 CCG 连接本机 CLI 时读取模型、命令、权限和推理强度，窗口重新获得焦点时刷新设置。新会话沿用 Claude Code 的用户设置、项目设置、环境变量、自定义模型列表及各模型的推理强度。
 
-- **模型与推理强度**　在输入栏右下角选择，或使用 `/model`、`/effort`。在面板内可连续选择模型和推理强度，选好后移出鼠标、单击面板外或按 `Esc` 收起。手动选择仅对当前进程生效。重连期间先显示本项目上次的模型与推理强度，连接后以 CLI 返回的设置为准。外部修改的默认值适用于新会话，已有会话以 CLI 返回值为准。终端临时选项能否恢复取决于 CLI。
+- **模型与推理强度**　在输入栏右下角选择，或使用 `/model`、`/effort`。在面板内可连续选择模型和推理强度，选好后移出鼠标、单击面板外或按 `Esc` 收起。本次运行期间，跨项目切换时按目录保留已生效的模型与推理强度。切回仍在运行的会话时保留其独立选择。首次打开项目、完全退出 CCG 后重新进入时，使用本机 Claude Code 配置。终端临时选项能否恢复取决于 CLI。
 - **权限**　打开权限菜单或输入 `/permissions`。按 `Shift+Tab` 或 `Alt+M` 在默认、接受编辑和计划模式之间切换。首次连接使用 CLI 的权限配置。手动切换成功后，CCG 全局记住这次选择。已信任项目中新建或重新连接的会话沿用此模式。已连接的其他会话保持原有权限。
 - **绕过权限**　启用并确认后，所有已信任项目的新连接都将跳过逐次权限确认，直到手动切换到其他模式。旧版仅限单个目录的确认仍只在该目录有效，重新选择并确认后才全局生效。项目首次信任检查、CLI 和组织策略仍然适用。
 - **上下文**　将指针移至模型左侧的圆环，查看主对话的已用比例、剩余比例和词元数。统计不含子代理和累计费用，估算值会标明。单击圆环或输入 `/context` 查看分类，输入 `/cost` 查看用量。
@@ -210,13 +207,17 @@ CCG 连接本机 CLI 时读取模型、命令、权限和推理强度，窗口�
 
 按 `Ctrl+,` 打开设置。界面语言可选简体中文或 English，主题可选浅色、深色或跟随系统。CLI 输出、命令名、路径和代码保留原文。界面偏好、侧栏状态和目录信任记录保存在本机 WebView 配置中。Markdown、代码、公式和终端均在本机渲染。
 
-### 更新 Claude Code
+设置底部的「第三方许可」列出程序所用依赖及许可声明，可离线查看。
+
+### 安装与更新 Claude Code
+
+未检测到 Claude Code 时，选择「一键安装」。CCG 从 Anthropic 下载 Windows 版安装程序，核对校验值和发布者签名后为当前用户安装。若已从其他途径安装，单击「重新检测 Claude Code」即可。
 
 在设置中查看 Claude Code 版本，悬停于版本号可查看程序路径。打开设置时自动检查更新，一小时内再次打开会显示缓存结果。单击「检查更新」可立即刷新。检查不会安装新版本。
 
 「更新内核」对该路径下的 `claude.exe` 执行 `claude update`，终端使用同一安装时也会使用新版本。正在运行的会话保留原进程。
 
-关闭设置不会取消更新。完成后，CCG 重新读取版本并在按钮中显示结果。若显示「重试」，可悬停或用键盘聚焦查看原因。CCG 自身通过发行包更新。
+关闭设置不会取消安装或更新。完成后，CCG 重新读取版本并在按钮中显示结果。若显示「重试」，可悬停或用键盘聚焦查看原因。更新 CCG 本身时，请[替换程序文件](#更新移动与移除)。
 
 ### 通知与退出
 
@@ -230,6 +231,6 @@ CCG 连接本机 CLI 时读取模型、命令、权限和推理强度，窗口�
 
 ## 项目与资源
 
-[CCG 项目主页](https://github.com/SinCircle/CCG-Claude-Code-GUI) · [下载更新](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest)
+[CCG 项目主页](https://github.com/SinCircle/CCG-Claude-Code-GUI) · [下载最新版 ccg.exe](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest/download/ccg.exe)
 
 Claude 标识来自 [Claude 官方文档](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行状态动图来自 [Anthropic 的 Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。两项资源均可离线显示。CCG 未获 Anthropic 官方背书。

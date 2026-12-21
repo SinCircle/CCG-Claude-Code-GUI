@@ -56,3 +56,43 @@ it('never applies the requested effort to the previous model if the CLI rejects 
   expect(app.actualEffort).toBe('')
   expect(app.error).toBeTruthy()
 })
+
+it('keeps the raw model with an effort-only change when returning to the project', async () => {
+  const first = await picker()
+  const { ui } = await import('./session.svelte')
+  first.status = 'off'
+  await first.enter('D:/Work/Alpha')
+  const alpha = ui.app
+  const applied = { model: 'provider/alpha[1m]', effort: 'low' }
+  vi.spyOn(alpha, 'control').mockImplementation(async (request) => {
+    if (request.subtype === 'apply_flag_settings') applied.effort = request.settings.effortLevel
+    return { applied: { ...applied } }
+  })
+  alpha.status = 'ready'
+  await alpha.syncSettings()
+  await alpha.configure('effort', 'xhigh')
+  alpha.status = 'off'
+  await alpha.enter('E:/Work/Alpha')
+  expect([ui.app.model, ui.app.effort]).toEqual(['', ''])
+  await ui.app.enter('d:/work/ALPHA/')
+  expect([ui.app.model, ui.app.effort]).toEqual(['provider/alpha[1m]', 'xhigh'])
+})
+
+it('never restores an unsupported effort or a rejected pending model', async () => {
+  const first = await picker()
+  const { ui } = await import('./session.svelte')
+  first.status = 'off'
+  await first.enter('D:/Alpha')
+  const alpha = ui.app
+  alpha.status = 'ready'
+  alpha.models = [{ value: 'alpha', displayName: 'Alpha', supportsEffort: false }]
+  vi.spyOn(alpha, 'control')
+    .mockResolvedValueOnce({ applied: { model: 'alpha', effort: 'medium' } })
+    .mockRejectedValueOnce(new Error('unavailable'))
+  await alpha.syncSettings()
+  await alpha.configure('model', 'unavailable')
+  alpha.status = 'off'
+  await alpha.enter('D:/Beta')
+  await ui.app.enter('D:/Alpha')
+  expect([ui.app.model, ui.app.effort]).toEqual(['alpha', ''])
+})

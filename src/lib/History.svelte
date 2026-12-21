@@ -254,7 +254,6 @@
   {/if}
   <button
     class="more"
-    class:overall={key === 'projects'}
     data-older={key}
     aria-expanded={!!expandedRows[key]}
     onclick={async (event) => {
@@ -516,6 +515,7 @@
     font-size: 12px;
   }
   .items {
+    --row-height: 32px;
     --status-width: 24px;
     --status-inset: 9px;
     flex: 1 1 0;
@@ -524,9 +524,6 @@
     overflow-y: auto;
     padding: 0 9px 22px;
     overscroll-behavior: contain;
-  }
-  .load-more {
-    height: 1px;
   }
   .pinned:not(:last-child) {
     margin-bottom: 7px;
@@ -578,12 +575,9 @@
       var(--markers) * var(--status-width) + max(0, var(--markers) - 1) * var(--marker-gap)
     );
     position: relative;
-    height: 32px;
+    height: var(--row-height);
     gap: 0;
     padding-right: var(--status-inset);
-  }
-  .project-rows {
-    padding-bottom: 7px;
   }
   .folder {
     flex: 1;
@@ -674,20 +668,16 @@
     justify-content: flex-start;
     gap: 10px;
     padding: 0 var(--status-inset) 0 34px;
-    height: 32px;
+    height: var(--row-height);
     text-align: left;
     font: var(--ui-font);
-  }
-  .more.overall {
-    padding-left: 10px;
-    margin-top: 5px;
   }
   .main:hover {
     background: none;
   }
   .flat .main,
   .pinned .main,
-  .flat .more {
+  .items > .more {
     padding-left: 10px;
   }
   time,

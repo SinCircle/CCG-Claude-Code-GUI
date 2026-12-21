@@ -151,6 +151,7 @@ fn main() {
             bridge::send_cli,
             bridge::stop_cli,
             bridge::cli_info,
+            bridge::update::install_cli,
             bridge::update::check_cli_update,
             bridge::update::update_cli,
             tray::tray_status,

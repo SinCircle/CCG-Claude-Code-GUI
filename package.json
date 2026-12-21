@@ -1,11 +1,11 @@
 {
   "name": "ccg",
   "private": true,
-  "version": "0.4.25",
+  "version": "0.4.30",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/notices.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "tauri": "tauri",

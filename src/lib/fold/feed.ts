@@ -2,6 +2,7 @@ import { eventTime } from './time'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
 import { commandText, internalPrompt } from '../claude'
+import { failureDetail, turnFailed } from '../turnFailure'
 import { TurnTimeline, type TimelineRow } from './turns'
 
 // The CLI emits partial blocks, a canonical message for each completed block,
@@ -13,6 +14,7 @@ export type TextRow = {
   text: string
   images?: string[]
   error?: boolean
+  failure?: string
   interrupted?: boolean
   manualCompact?: boolean
   uuid?: string
@@ -209,6 +211,35 @@ export class Feed {
         through: this.timestamp,
       })
     }
+    this.turnEnded = true
+    this.streams.clear()
+  }
+
+  // The API error, the closing result and sometimes the last streamed
+  // block describe the same failure. Keep one stable, non-folding row.
+  private failure(event: any) {
+    const i = this.rows.length - 1
+    const last = this.rows[i]
+    const text = failureDetail(event)
+    if (last?.kind === 'notice' && last.interrupted && event.type === 'result') return
+    const receipt = last?.kind === 'notice' && last.failure && event.type !== 'assistant'
+    const echo = last?.kind === 'assistant' && !!text && failureDetail({ result: last.text }) === text
+    const row: TextRow = {
+      kind: 'notice',
+      key: receipt || echo ? last.key : ++this.keys,
+      text,
+      error: true,
+      failure: event.subtype || event.type,
+      through: this.timestamp,
+    }
+    if (receipt || echo) {
+      if (receipt && last.text) {
+        if (!text || last.text.includes(text) || text === event.ccgRetryCause) row.text = last.text
+        else if (!text.includes(last.text)) row.text = last.text + '\n' + text
+      }
+      this.rows[i] = row
+      this.changed = Math.min(this.changed, i)
+    } else this.rows.push(row)
     this.turnEnded = true
     this.streams.clear()
   }
@@ -490,6 +521,10 @@ export class Feed {
     const parent = this.standaloneAgent ? '' : e.parent_tool_use_id || ''
     this.timestamp =
       !parent && e.type !== 'system' && e.type !== 'tool_progress' ? eventTime(e.timestamp) : undefined
+    if (!parent && (turnFailed(e) || e.type === 'ccg_error' || e.type === 'ccg_exit')) {
+      this.failure(e)
+      return
+    }
     switch (e.type) {
       case 'stream_event':
         this.stream(parent, e.event)
@@ -508,6 +543,7 @@ export class Feed {
         // A tool_result ends one call. Only a turn result closes a trailing
         // group without prose, even when the next turn is already queued.
         const last = this.rows.at(-1)
+        if (last?.kind === 'notice' && last.failure && last.text === failureDetail(e)) return
         if (last?.kind === 'group') {
           // A result carrying prose timestamps its own reply, not the last tool.
           this.group(this.rows.length - 1, !e.result).ended = true
@@ -515,7 +551,6 @@ export class Feed {
         // Some live streams stamp only the final result. Backfill its exact
         // matching reply without duplicating it or timestamping earlier rows.
         if (
-          !e.is_error &&
           this.timestamp != null &&
           last?.kind === 'assistant' &&
           last.timestamp == null &&
@@ -526,7 +561,6 @@ export class Feed {
           this.changed = Math.min(this.changed, this.rows.length - 1)
         }
         if (
-          !e.is_error &&
           typeof e.result === 'string' &&
           e.result.trim() !== this.lastReply.trim() &&
           !(

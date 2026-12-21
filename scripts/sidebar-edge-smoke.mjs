@@ -1,5 +1,6 @@
 // Test the final row at the actual WebView scroll boundary, including 150% scaling.
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { desktopSmoke } from './desktop-smoke.mjs'
@@ -20,6 +21,15 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
     row.timestamp = date.toISOString()
     writeFileSync(path, JSON.stringify(row) + '\n')
     utimesSync(path, date, date)
+    // Give the first recent project a session disclosure before the next project.
+    if (count === 1) {
+      const old = new Date(Date.now() - 5 * 86400000)
+      const sessionId = randomUUID()
+      const other = join(dir, sessionId + '.jsonl')
+      const chat = { ...row, sessionId, uuid: randomUUID(), timestamp: old.toISOString() }
+      writeFileSync(other, JSON.stringify(chat) + '\n', { flag: 'wx' })
+      utimesSync(other, old, old)
+    }
   }
   await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.keyboard.press('Control+,')
@@ -32,6 +42,8 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
   await more.waitFor()
   const projects = list.locator('.folder')
   assert.equal(await projects.count(), 5)
+  const chats = list.locator('[data-older^="old/"]')
+  await chats.waitFor()
   const gaps = []
   async function check(name) {
     await page.waitForFunction(() =>
@@ -53,7 +65,14 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
       const range = document.createRange()
       range.selectNodeContents(el)
       const t = range.getBoundingClientRect()
+      const rows = Array.from(list.querySelectorAll('.project, .session, .more'))
+      const steps = rows.slice(1).flatMap((row, i) => {
+        const prev = rows[i]
+        if (!row.matches('.more') && !prev.matches('.more')) return []
+        return [row.getBoundingClientRect().top - prev.getBoundingClientRect().top]
+      })
       return {
+        steps,
         height: b.height,
         gap: nav.getBoundingClientRect().bottom - visible.bottom,
         inset: visible.bottom - b.bottom,
@@ -74,9 +93,17 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
       bounds.height >= 31 && bounds.hit && bounds.textBottom < bounds.edge && bounds.inset >= 18,
       name,
     )
+    assert.equal(bounds.steps.length, 3, name)
+    assert.ok(
+      bounds.steps.every((step) => Math.abs(step - 32) < 1),
+      name + ' row steps ' + bounds.steps,
+    )
     gaps.push(bounds.gap)
   }
   await check('initial')
+  await chats.click()
+  await check('more chats')
+  await chats.click()
   for (let i = 3; i <= 4; i++) await projects.nth(i).click()
   await check('short')
   await page.setViewportSize({ width: 1040, height: 464 })

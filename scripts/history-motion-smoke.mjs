@@ -127,10 +127,17 @@ await desktopSmoke(async ({ page }) => {
       measure()
       toggle.click()
       const start = performance.now()
+      // A cold WebView can spend part of the sampling window loading
+      // the panel. Don't reverse it while the first slide is still playing.
+      const settled = () => {
+        const panel = document.querySelector('aside')
+        return opening ? panel && !panel.getAnimations().some((a) => a.playState === 'running') : !panel
+      }
       do {
         await frame()
         measure()
-      } while (performance.now() - start < 360)
+        if (performance.now() - start >= 1500) throw new Error('Panel motion did not settle')
+      } while (performance.now() - start < 360 || !settled())
       if (toggle.getAttribute('aria-expanded') !== String(opening))
         throw new Error('Panel did not toggle')
       result.push({

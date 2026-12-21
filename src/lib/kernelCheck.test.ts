@@ -66,6 +66,45 @@ async function fixture() {
   return { kernel, invoke }
 }
 
+it('only installs on explicit request after a missing launcher, with a single retryable operation', async () => {
+  const { kernel, invoke } = await fixture()
+  invoke.mockRejectedValueOnce('missing').mockRejectedValueOnce('missing')
+  await kernel.refresh('cached')
+  expect(kernel.missing).toBe(true)
+  await kernel.update()
+  expect(invoke.mock.calls).toEqual([['cli_info'], ['cli_info']])
+  invoke.mockRejectedValueOnce('integrity')
+  await kernel.update(true)
+  expect(kernel.result).toBe('integrity')
+  expect(kernel.missing && kernel.retry).toBe(true)
+  invoke.mockResolvedValueOnce({ info, result: 'installed' })
+  const request = kernel.update(true)
+  expect(kernel.installing).toBe(true)
+  await Promise.all([request, kernel.update(true)])
+  expect(invoke.mock.calls.slice(2)).toEqual([['install_cli'], ['install_cli']])
+  expect(kernel.info).toEqual(info)
+  expect(kernel.missing || kernel.installing).toBe(false)
+  expect(kernel.current).toBe(true)
+})
+
+it('rechecks a launcher installed elsewhere and never overwrites an unreadable installation', async () => {
+  const { kernel, invoke } = await fixture()
+  kernel.markMissing()
+  invoke.mockRejectedValueOnce('changed').mockRejectedValueOnce('verify')
+  await kernel.update(true)
+  expect(kernel.missing).toBe(false)
+  expect(kernel.result).toBe('verify')
+  invoke.mockResolvedValueOnce(info).mockResolvedValueOnce('2.1.10')
+  await kernel.update(true)
+  expect(kernel.info).toEqual(info)
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    'install_cli',
+    'cli_info',
+    'cli_info',
+    'check_cli_update',
+  ])
+})
+
 it('does not present an old successful check as current after a failed refresh', async () => {
   const { kernel, invoke } = await fixture()
   saveRelease(info, releaseFor(info, '2.1.9'))

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/download/v0.4.25/CCG-0.4.25-Windows-x64.zip"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest/download/ccg.exe"><strong>下载 Windows x64 版</strong></a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#功能说明">功能说明</a> ·
   <a href="docs/CHANGELOG.md">更新记录</a> ·
@@ -21,38 +21,34 @@
 
 ## 快速开始
 
-CCG 直接调用本机的 Claude Code，沿用现有账户、模型配置和会话历史。支持 Windows x64，需安装 Microsoft Edge WebView2 Runtime。
+CCG 是免安装的 Windows x64 客户端，运行需要 Microsoft Edge WebView2 Runtime。程序直接调用本机的 Claude Code，沿用现有账户、模型配置和会话历史。
 
-1. 在终端运行 `claude`，确认本机已安装并配置 Windows 原生版 Claude Code。
-2. 下载 [CCG-0.4.25-Windows-x64.zip](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/download/v0.4.25/CCG-0.4.25-Windows-x64.zip)，解压后双击 `ccg.exe`。
-3. 从历史记录恢复会话，或选择项目目录并新建会话。按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 可设置界面语言和主题。
+1. 下载 [ccg.exe](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest/download/ccg.exe)，双击运行。SHA-256 校验值见[发布说明](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest)。
+2. CCG 自动连接本机 Claude Code。未检测到时，按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 打开设置，在「Claude Code」一行选择「一键安装」。
+3. 从历史记录恢复会话，或选择项目目录并新建会话。
 
 > 关闭窗口后，后台任务继续运行。按 <kbd>Ctrl</kbd> + <kbd>Q</kbd> 可完全退出程序。
 
 <details>
-<summary><strong>安装到当前用户目录</strong></summary>
+<summary><strong>从终端启动</strong></summary>
 
-双击 `Install.cmd` 将程序安装至 `%LOCALAPPDATA%\Programs\CCG`，同时添加开始菜单快捷方式、终端命令和资源管理器右键菜单。安装后请重新打开终端。
+在 `ccg.exe` 所在目录打开 PowerShell，或将下表中的 `.\ccg.exe` 替换为程序的完整路径。
 
 | 命令 | 说明 |
 | --- | --- |
-| `ccg` | 首次启动时打开当前目录，已运行时唤回窗口 |
-| `ccg -c` | 继续当前目录最近一次会话 |
-| `ccg -r` | 查看当前目录的会话历史 |
-| `ccg --global` | 查看所有项目的会话历史 |
-
-更新或卸载前请完全退出 CCG。双击 `Uninstall.cmd` 卸载程序，保留 Claude Code、项目文件和会话历史。
+| `.\ccg.exe` | 首次启动时打开当前目录，已运行时唤回窗口 |
+| `.\ccg.exe -c` | 继续当前目录最近一次会话 |
+| `.\ccg.exe -r` | 查看当前目录的会话历史 |
+| `.\ccg.exe --global` | 查看所有项目的会话历史 |
 
 </details>
 
-## 0.4.25 会话管理、后台通知与文件预览
+## 0.4.30 单文件发布与跨项目切换
 
-- 左栏支持置顶会话。「项目」和「最近」共用置顶列表。
-- 后台活动在消息末尾按类别汇总。展开后可查看子代理名称、当前操作、耗时和 token 用量。
-- Windows 完成通知显示会话名和回复摘要。托盘菜单可直接切换到待操作或已完成的会话。
-- PDF、图片、Markdown 和源码可在右栏预览。Office 文档由默认应用打开，无法预览且不支持直接打开的文件在资源管理器中定位。
-- 设置中可检查和更新本机 Claude Code，检查结果保留一小时。
-- 已信任项目的新会话沿用上次手动选择的权限模式。确认启用「绕过权限」后，该选择也会跨项目生效。
+- Windows 版仅需下载 `ccg.exe`。设置中可安装或更新本机 Claude Code。
+- 同一次运行期间，切回已打开的项目时保留该项目的模型和推理强度。
+- Claude Code 执行出错或意外退出时，对话中保留可复制的错误原因。
+- 命令默认保留原始换行，支持逐条开启自动换行。多张图片按原比例单行排列，可横向浏览。
 
 [完整更新记录](docs/CHANGELOG.md)
 

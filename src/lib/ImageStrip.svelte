@@ -9,9 +9,78 @@
   }: { files: (Attachment | string)[]; lang: Lang; onremove?: (n: number) => void } = $props()
   const zh = $derived(lang === 'zh')
   let touchIndex = $state<number>()
+  let strip: HTMLDivElement
+
+  $effect(() => {
+    if (files.length < 2) return
+    const row = strip
+    const listeners = new AbortController()
+    const { signal } = listeners
+    function edges() {
+      const remaining = row.scrollWidth - row.clientWidth - row.scrollLeft
+      row.classList.toggle('before', row.scrollLeft > 1)
+      row.classList.toggle('after', remaining > 1)
+    }
+    const resize = new ResizeObserver(edges)
+    resize.observe(row)
+    row.addEventListener('load', edges, { capture: true, signal })
+    row.addEventListener('scroll', edges, { signal })
+
+    // Let touchpads and touchscreens pan natively. A regular mouse wheel
+    // scrolls the strip only while there is room in that direction.
+    row.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.deltaX || !e.deltaY || e.ctrlKey || e.shiftKey || !e.cancelable) return
+        const end = row.scrollWidth - row.clientWidth
+        if (e.deltaY > 0 ? row.scrollLeft >= end - 1 : row.scrollLeft <= 1) return
+        e.preventDefault()
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? row.clientWidth : 1
+        row.scrollLeft += e.deltaY * unit
+      },
+      { passive: false, signal },
+    )
+
+    return () => {
+      listeners.abort()
+      resize.disconnect()
+      row.classList.remove('before', 'after')
+    }
+  })
+
+  function drag(e: PointerEvent) {
+    if (e.button !== 0 || e.pointerType !== 'mouse' || strip.scrollWidth <= strip.clientWidth) return
+    const row = strip
+    const origin = row.scrollLeft
+    const listeners = new AbortController()
+    const { signal } = listeners
+    // Capture on the strip only after the drag threshold. A click still
+    // targets the thumbnail, but releasing a drag cannot open the viewer.
+    window.addEventListener(
+      'pointermove',
+      (move) => {
+        if (move.pointerId !== e.pointerId) return
+        const dx = move.clientX - e.clientX
+        if (!row.hasPointerCapture(e.pointerId)) {
+          if (Math.abs(dx) < 5 || !row.isConnected || !move.buttons) return
+          row.setPointerCapture(e.pointerId)
+          row.classList.add('dragging')
+        }
+        row.scrollLeft = origin - dx
+      },
+      { signal },
+    )
+    function finish() {
+      listeners.abort()
+      row.classList.remove('dragging')
+    }
+    window.addEventListener('pointerup', finish, { signal })
+    window.addEventListener('pointercancel', finish, { signal })
+    window.addEventListener('blur', finish, { signal })
+  }
 </script>
 
-<div class:previews={!!onremove} class:images={!onremove}>
+<div bind:this={strip} class="strip" class:previews={!!onremove} class:images={!onremove}>
   {#each files as file, i}
     {@const label = (zh ? '图片 ' : 'Image ') + (i + 1)}
     <div class="file" class:armed={touchIndex === i} data-image={i + 1}>
@@ -19,12 +88,14 @@
         class="thumb"
         type="button"
         data-zoomable
+        onpointerdown={drag}
         aria-label={(zh ? '放大图片 ' : 'Enlarge image ') + (i + 1)}
         title={typeof file === 'string' ? label : file.path || file.name}
       >
         <img
           src={typeof file === 'string' ? file : file.data}
           loading={onremove ? 'eager' : 'lazy'}
+          draggable="false"
           alt={label}
         />
       </button>
@@ -56,30 +127,59 @@
 </div>
 
 <style>
-  .previews,
-  .images {
+  .strip {
     display: flex;
     gap: 8px;
+    min-width: 0;
     max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .strip:global(.before) {
+    --left: 22px;
+  }
+  .strip:global(.after) {
+    --right: 22px;
+  }
+  .strip:global(.before),
+  .strip:global(.after) {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black var(--left, 0px),
+      black calc(100% - var(--right, 0px)),
+      transparent
+    );
+  }
+  .strip:global(.dragging),
+  .strip:global(.dragging) .thumb {
+    cursor: grabbing;
   }
   .previews {
+    --thumb-height: clamp(64px, 11vh, 84px);
     margin: 0 5px 11px;
-    overflow-x: auto;
   }
   .images {
-    flex-wrap: wrap;
-    justify-content: flex-end;
+    --thumb-height: clamp(80px, 14vh, 110px);
+  }
+  .images .file:first-child {
+    /* Right-align short rows without pushing the first image off-screen. */
+    margin-inline-start: auto;
   }
   .file {
     flex: none;
     position: relative;
-    max-width: 100%;
+    /* Constrain the frame, so the bitmap and its controls share the same bounds. */
+    min-width: min(68px, 100%);
+    max-width: min(100%, 3 * var(--thumb-height));
   }
   .thumb {
     display: block;
     position: relative;
     overflow: hidden;
-    max-width: 100%;
+    width: 100%;
     background: var(--hover);
     border-radius: 10px;
     cursor: zoom-in;
@@ -94,15 +194,9 @@
   }
   img {
     display: block;
-    height: clamp(64px, 11vh, 84px);
-    width: auto;
-    min-width: 68px;
-    max-width: min(144px, 100%);
-    object-fit: cover;
-  }
-  .images img {
-    height: clamp(80px, 14vh, 110px);
-    max-width: min(184px, 100%);
+    width: 100%;
+    height: var(--thumb-height);
+    object-fit: contain;
   }
   .corner {
     position: absolute;

@@ -1,6 +1,6 @@
 // After npm run build: node scripts/explorer-switch-smoke.mjs
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { chromium } from 'playwright-core'
 import { preview } from 'vite'
 
@@ -29,7 +29,7 @@ async function check(page, zh) {
   page.setDefaultTimeout(5000)
   await page.goto(server.resolvedUrls.local[0])
   if (!zh) {
-    await page.evaluate(() => localStorage.setItem('cf:explorerMenu', '0'))
+    await page.evaluate(() => localStorage.setItem('cf:explorerMenu', '1'))
     await page.reload()
   }
   await page.evaluate(mockMenu)
@@ -42,11 +42,11 @@ async function check(page, zh) {
   const bounds = async () => [await toggle.boundingBox(), await track.boundingBox()]
   await track.waitFor()
   assert.ok(await toggle.isEnabled())
-  assert.equal(await toggle.isChecked(), zh)
+  assert.equal(await toggle.isChecked(), !zh)
   assert.deepEqual(await page.evaluate(() => window.menuCalls), [])
   await page
     .locator('dialog[open]')
-    .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
   const original = await bounds()
   const [button, pill] = original
   assert.deepEqual([button.width, button.height, pill.width, pill.height], [36, 32, 32, 18])
@@ -83,27 +83,27 @@ async function check(page, zh) {
   await page.keyboard.press('Tab')
   assert.ok(await toggle.evaluate((el) => el.matches(':focus-visible')))
   await page.keyboard.press('Space')
-  await finish(zh, false)
-  assert.equal(await page.evaluate(() => localStorage.getItem('cf:explorerMenu')), zh ? null : '0')
+  await finish(!zh, false)
+  assert.equal(await page.evaluate(() => localStorage.getItem('cf:explorerMenu')), zh ? null : '1')
   const status = explorer.locator('#explorer-status')
   assert.ok((await status.textContent()).trim())
   await page.waitForTimeout(260) // Respect the switch's double-click guard.
   await toggle.press('Enter')
-  await finish(!zh)
+  await finish(zh)
   assert.equal((await status.textContent()).trim(), '')
-  const write = { command: 'set_explorer_menu', args: { enabled: !zh, chinese: zh } }
+  const write = { command: 'set_explorer_menu', args: { enabled: zh, chinese: zh } }
   assert.deepEqual(await page.evaluate(() => window.menuCalls), [write, write])
-  assert.equal(await page.evaluate(() => localStorage.getItem('cf:explorerMenu')), zh ? '0' : '1')
+  assert.equal(await page.evaluate(() => localStorage.getItem('cf:explorerMenu')), zh ? '1' : '0')
   await page.reload()
   await page.evaluate(mockMenu)
   await page.keyboard.press('Control+,')
   await track.waitFor()
   assert.ok(await toggle.isEnabled())
-  assert.equal(await toggle.isChecked(), !zh)
+  assert.equal(await toggle.isChecked(), zh)
   assert.deepEqual(await page.evaluate(() => window.menuCalls), [])
   await page
     .locator('dialog[open]')
-    .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
   console.log(zh ? 'zh light' : 'en dark', 'Explorer switch passed')
 
   const notices = page.locator('.notifications')
@@ -121,6 +121,18 @@ async function check(page, zh) {
   assert.deepEqual([await notices.boundingBox(), await notify.boundingBox()], baseline)
   assert.deepEqual(await bounds(), original)
   console.log(zh ? 'zh light' : 'en dark', 'Notification switch passed')
+
+  const licenses = page.locator('.settings details.notices')
+  const summary = licenses.locator('summary')
+  assert.equal((await summary.textContent()).trim(), zh ? '第三方许可' : 'Third-party licenses')
+  assert.equal(await licenses.locator('pre').count(), 0)
+  await summary.click()
+  const text = await licenses.locator('pre').textContent()
+  assert.ok(text.startsWith('CCG | Third-party software notices'))
+  assert.ok(text === readFileSync('dist/THIRD-PARTY-NOTICES.txt', 'utf8'))
+  await summary.click()
+  await licenses.locator('pre').waitFor({ state: 'hidden' })
+  console.log(zh ? 'zh light' : 'en dark', 'Third-party notices passed')
 }
 
 mkdirSync('.qa', { recursive: true })

@@ -19,6 +19,7 @@
     PanelRight,
   } from 'lucide-svelte'
   import { ui, t, desktop } from './lib/session.svelte'
+  import { kernel } from './lib/kernel.svelte'
   const app = $derived(ui.app)
   import { basename, normalize } from './lib/claude'
   import History from './lib/History.svelte'
@@ -334,6 +335,16 @@
       <X size={16} />
     </button>
   </div>
+{:else if app.setupHint && kernel.missing && !kernel.updating && !app.panel}
+  <div class="toast setup" role="status" transition:surface={'toast'}>
+    <div>{t('未检测到 Claude Code', 'Claude Code not found')}</div>
+    <button class="setup-link" onclick={() => app.show('settings')}>
+      {t('前往设置', 'Open settings')}
+    </button>
+    <button class="icon" aria-label={t('关闭', 'Close')} onclick={() => (app.setupHint = false)}>
+      <X size={16} />
+    </button>
+  </div>
 {/if}
 
 <style>
@@ -509,5 +520,13 @@
     max-height: 30vh;
     overflow: auto;
     white-space: pre-line;
+  }
+  .toast.setup {
+    color: var(--muted);
+  }
+  .setup-link {
+    padding: 5px 8px;
+    color: var(--ink);
+    font-weight: var(--heading-weight);
   }
 </style>

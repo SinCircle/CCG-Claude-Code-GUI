@@ -17,6 +17,7 @@
   import { projectImage } from './fileLinks'
   import ToolInput from './ToolInput.svelte'
   import Copy from './Copy.svelte'
+  import WrapToggle from './WrapToggle.svelte'
   import { ui } from '../session.svelte'
   const app = $derived(ui.app)
   import { agentAnswer, agentReceipt } from '../agents'
@@ -41,6 +42,7 @@
     oninspect?: () => void
   } = $props()
   let open = $state(false)
+  let wrap = $state(false)
   let full = $state(false)
   const zh = $derived(lang === 'zh')
   const input = $derived(toolInput(item))
@@ -79,6 +81,7 @@
   })
   const path = $derived(['file_path', 'notebook_path', 'path'].includes(heading.field))
   const mono = $derived(open && heading.field === 'command')
+  const terminal = $derived(['Bash', 'PowerShell', 'Monitor'].includes(item.name))
   const writeLabel = $derived(
     writing
       ? [zh ? '写入' : name, open ? heading.text : heading.summary].filter(Boolean).join(' ')
@@ -163,7 +166,7 @@
   {#if text}
     <div class="data">
       <header><span>{label}</span><Copy {lang} {text} /></header>
-      <pre>{full ? text : text.slice(0, 16000)}</pre>
+      <pre class:terminal={terminal && !item.error}>{full ? text : text.slice(0, 16000)}</pre>
       {#if text.length > 16000 && !full}
         <button type="button" class="more" onclick={() => (full = true)}>
           {zh ? '显示全部内容' : 'Show full content'}
@@ -191,7 +194,12 @@
         <span class="arrow"><ChevronDown size={13} /></span>
         <span class="icon"><ToolIcon name={glyph} {active} /></span>
         {#if !writing}<span class="name">{name}</span>{/if}
-        <span class="detail" class:mono class:destination={!open && path && writeTool(item.name)}>
+        <span
+          class="detail"
+          class:mono
+          class:wrap={mono && wrap}
+          class:destination={!open && path && writeTool(item.name)}
+        >
           {#if writing && !heading.text}
             {item.done || item.error
               ? zh
@@ -211,6 +219,9 @@
           {/if}
         </span>
       </button>
+      {#if mono}
+        <span class="wrap-control"><WrapToggle {lang} bind:wrap /></span>
+      {/if}
       {#if open && copyHeading}
         <span class="copy"><Copy {lang} text={heading.text} /></span>
       {/if}
@@ -317,6 +328,7 @@
     align-items: flex-start;
   }
   .copy,
+  .wrap-control,
   .inspect {
     display: grid;
     place-items: center;
@@ -385,6 +397,12 @@
   }
   .line[aria-expanded='true'] .detail {
     user-select: text;
+  }
+  .line[aria-expanded='true'] .mono:not(.wrap),
+  pre.terminal {
+    white-space: pre;
+    overflow-wrap: normal;
+    overflow: auto;
   }
   /* Prefer directory boundaries to hyphens in IDs. A single component
      wider than the row can still wrap, without inserting copyable spaces. */

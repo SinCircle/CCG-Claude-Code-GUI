@@ -30,7 +30,7 @@ function collect(folder, label, license, source) {
 const cargo = (...args) =>
   execFileSync(
     'cargo',
-    [...args, '--locked', '--offline', '--manifest-path', join(root, 'src-tauri', 'Cargo.toml')],
+    [...args, '--locked', '--manifest-path', join(root, 'src-tauri', 'Cargo.toml')],
     { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   )
 const target = 'x86_64-pc-windows-msvc'
@@ -88,7 +88,7 @@ const result = [
   entries.sort().join('\n'),
   ...[...texts].map(([body, id]) => '[' + id + ']\n' + body),
 ]
-writeFileSync(resolve(root, 'artifacts', 'THIRD-PARTY-NOTICES.txt'), result.join('\n\n') + '\n')
+writeFileSync(resolve(root, 'dist', 'THIRD-PARTY-NOTICES.txt'), result.join('\n\n') + '\n')
 console.log(
   'Collected',
   texts.size,

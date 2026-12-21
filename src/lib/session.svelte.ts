@@ -15,7 +15,8 @@ import { sessionActivity } from './activity'
 import { JobIndex } from './jobs'
 import { contextUsage } from './context'
 import { StreamProgress } from './streamProgress'
-import { retryReason } from './retry'
+import { retryCause, retryReason } from './retry'
+import { failureDetail, failureLabel, turnFailed } from './turnFailure'
 import {
   globalBypassConfirmed,
   projectPermission,
@@ -62,6 +63,10 @@ let historySeq = 0
 let sequence = 0
 let viewKey = 0
 const connections = new Map<number, Workspace>()
+// Keep only launchable CLI values for this run of CCG. A toolbar label can
+// omit a provider or be localized, and must never be passed to --model.
+type ModelSelection = { model: string; effort: string }
+const projectModels = new Map<string, ModelSelection>()
 let parked = $state.raw<Workspace[]>([])
 let exiting = false
 class Workspace {
@@ -118,7 +123,10 @@ class Workspace {
       prompt: this.checkpoints.at(-1)?.title,
       request,
       answer,
-      error: event === 'action' && !request && (this.usage?.is_error || !!this.error),
+      error:
+        event === 'action' &&
+        !request &&
+        (this.status === 'off' || turnFailed(this.usage) || !!this.error),
     })
     const key = String(this.key)
     const version = this.noticeVersion
@@ -163,15 +171,20 @@ class Workspace {
         await win.setFocus()
         if (
           !(await confirm(
-            kernel.updating
+            kernel.installing
               ? t(
-                  'Claude Code 正在更新。退出将中断更新和当前任务，并丢弃草稿。仍要退出吗？',
-                  'Quitting will interrupt the Claude Code update and active tasks and discard drafts. Quit CCG?',
+                  'Claude Code 正在安装。退出会中断安装和当前任务，并丢弃草稿。仍要退出吗？',
+                  'Quitting will interrupt installation and active tasks and discard drafts. Quit CCG?',
                 )
-              : t(
-                  '完全退出将停止运行中的任务并丢弃未发送的草稿。仍要退出吗？',
-                  'Quitting stops active tasks and discards unsent drafts. Quit CCG?',
-                ),
+              : kernel.updating
+                ? t(
+                    'Claude Code 正在更新。退出将中断更新和当前任务，并丢弃草稿。仍要退出吗？',
+                    'Quitting will interrupt the Claude Code update and active tasks and discard drafts. Quit CCG?',
+                  )
+                : t(
+                    '完全退出将停止运行中的任务并丢弃未发送的草稿。仍要退出吗？',
+                    'Quitting stops active tasks and discards unsent drafts. Quit CCG?',
+                  ),
             { title: 'CCG' },
           ))
         )
@@ -336,6 +349,7 @@ class Workspace {
   loading = $state(false)
   panel = $state<Panel>('')
   error = $state('')
+  setupHint = $state(false)
   key = $state(0)
   generation = 0
   checkingTrust = $state(false)
@@ -400,6 +414,7 @@ class Workspace {
   context = $state.raw<any>(null)
   summary = $state.raw<any>(null)
   contextBusy = $state(false)
+  private readonly confirmedModel: ModelSelection = { model: '', effort: '' }
   actualModel = $state('')
   configuredModel = $state('')
   private savedLevels: Record<string, string> = {}
@@ -753,6 +768,8 @@ class Workspace {
     this.loading = true
     let opening: Workspace | undefined
     try {
+      const project = normalize(cwd)
+      const same = normalize(this.cwd) === project
       const resume = s && parked.find((w) => w.rowId === s.id)
       const next = resume || new Workspace()
       if (!resume) {
@@ -760,6 +777,7 @@ class Workspace {
         next.booting = false
         next.cwd = cwd
         next.restorePermission()
+        if (!same) next.restoreModel(projectModels.get(project))
         next.id = next.initialId = s?.id || ''
         next.updated = s?.updated ?? Date.now()
         next.title = s?.title || ''
@@ -778,7 +796,10 @@ class Workspace {
           next.checkpoints = next.checkpointList(next.events)
         }
       }
-      const same = normalize(this.cwd) === normalize(cwd)
+      // Store the leaving workspace's own record. A pending choice can still
+      // finish in the background without writing to the new project's record.
+      if (!same && this.view === 'chat' && this.confirmedModel.model)
+        projectModels.set(normalize(this.cwd), this.confirmedModel)
       if (same && this.folderTab) {
         next.folderTab = true
         this.folderTab = false
@@ -809,8 +830,10 @@ class Workspace {
       if (innerWidth < 800 || (next.side && innerWidth < 1160)) this.historyOpen = false
       if (resume && next.status === 'off') {
         next.restorePermission()
+        next.restoreModel(next.confirmedModel)
         next.prepare()
-      } else if (resume && next.status === 'ready' && !next.initialSettings) void next.syncSettings(true)
+      } else if (resume && next.status === 'ready' && !next.initialSettings && !next.configuring)
+        void next.syncSettings(true)
     } catch (e) {
       if (seq === this.launchSeq && active === this) this.fail(e)
     } finally {
@@ -819,10 +842,25 @@ class Workspace {
     }
   }
   toolbar = $state.raw<Toolbar>()
+  private recordModel(effort: string) {
+    if (this.view !== 'chat' || !this.actualModel) return
+    const model = this.model || this.actualModel
+    const option =
+      this.models.find((m) => m.value === model) ||
+      this.models.find((m) => m.resolvedModel === this.actualModel)
+    this.confirmedModel.model = model
+    // Ultracode is a separate CLI setting, not an --effort value.
+    this.confirmedModel.effort = option?.supportsEffort === false || effort === 'ultracode' ? '' : effort
+  }
+  private restoreModel(selection?: ModelSelection) {
+    if (!selection?.model) return
+    this.model = selection.model
+    this.effort = selection.effort
+  }
   private restorePermission() {
     this.modeOverride = projectPermission(this.cwd, load)
     this.permission = this.modeOverride || 'default'
-    this.toolbar = readToolbar(this.cwd, load)
+    this.toolbar ??= readToolbar(this.cwd, load)
   }
   get globalBypassConfirmed() {
     return globalBypassConfirmed(load)
@@ -962,7 +1000,23 @@ class Workspace {
   private recordLandingVersion() {
     const version = this.caps.claude_code_version
     if (this.landingPath && typeof version === 'string' && version && !kernel.updating)
-      kernel.info = { path: this.landingPath, version }
+      kernel.info = { ...kernel.info, path: this.landingPath, version }
+  }
+  async manageCli(action: 'open' | 'check' | 'install' | 'update') {
+    const reconnect = kernel.missing || this.setupHint
+    if (action === 'open' || action === 'check')
+      await kernel.refresh(action === 'check' ? 'force' : 'cached')
+    else await kernel.update(action === 'install')
+    if (!reconnect || !kernel.info || kernel.missing || exiting) return
+    // The settings panel may have closed or the current workspace changed.
+    // Never restart a running CLI or load a project before trust is granted.
+    for (const tab of [active, ...parked]) tab.setupHint = false
+    if (
+      active.status === 'off' &&
+      (active.view === 'history' ||
+        (active.view === 'chat' && active.trusted() && !active.fork && !active.rewindPending))
+    )
+      active.prepare()
   }
   async connect(next?: () => void) {
     if (this.view === 'native' || exiting) return
@@ -1024,7 +1078,10 @@ class Workspace {
       })
     } catch (e) {
       if (generation === this.generation) {
-        this.fail(e)
+        if (e === 'missing') {
+          kernel.markMissing()
+          this.setupHint = true
+        } else this.fail(e)
         await this.disconnect()
       }
     }
@@ -1061,6 +1118,7 @@ class Workspace {
       if (generation !== this.generation || seq !== this.prefSeq) return
       this.actualModel = r?.applied?.model || this.actualModel
       this.actualEffort = r?.applied?.ultracode ? 'ultracode' : r?.applied?.effort || ''
+      if (r?.applied?.model) this.recordModel(r.applied.effort || '')
       this.configuredModel = r?.configuredModel || ''
       this.savedLevels = r?.levels || {}
       if (!this.effort && this.actualModel && !this.initialLevels.has(this.actualModel))
@@ -1136,6 +1194,7 @@ class Workspace {
           this.model = model === 'default' ? '' : model
           this.actualModel =
             r?.model || this.models.find((m) => m.value === model)?.resolvedModel || model
+          this.recordModel('')
           changedModel = true
           this.context = null
           this.summary = null
@@ -1156,6 +1215,7 @@ class Workspace {
           if (generation !== this.generation) return
           this.effort = level
           this.actualEffort = level
+          this.recordModel(level)
         }
         await this.syncSettings()
         if (generation !== this.generation) return
@@ -1415,25 +1475,33 @@ class Workspace {
     }
     if (!this.busy) return
     this.stopping = true
+    const generation = this.generation
     this.approvals = []
     try {
       await this.control({ subtype: 'interrupt' })
     } catch (e) {
-      if (this.busy) this.fail(e)
+      if (this.busy && this.stopping && generation === this.generation) {
+        this.stopping = false
+        this.fail(e)
+      }
     }
   }
   consume(m: any) {
+    // Only a top-level receipt can end the user's turn or recover its prompt.
+    if (m.type === 'result' && m.parent_tool_use_id) return
     if (m.type === 'stream_event' && !m.parent_tool_use_id) {
       if (!this.busy) {
         this.progress.reset(Date.now())
         this.busy = true
       }
     }
+    if (this.retryEvent && !m.parent_tool_use_id && turnFailed(m))
+      m = { ...m, ccgRetryCause: retryCause(this.retryEvent, this.lang) }
     if (
       this.retryEvent &&
       !m.parent_tool_use_id &&
       (m.type === 'result' ||
-        (m.type === 'assistant' && !m.error) ||
+        (m.type === 'assistant' && !turnFailed(m)) ||
         m.event?.type === 'content_block_delta' ||
         m.event?.type === 'content_block_start')
     )
@@ -1453,6 +1521,8 @@ class Workspace {
           return
         }
         this.caps = r.response || {}
+        this.setupHint = false
+        kernel.missing = false
         if (this.caps.current_permission_mode) this.permission = this.caps.current_permission_mode
         this.models = this.caps.models || []
         // The model catalogue default may differ from this project's applied model.
@@ -1513,9 +1583,16 @@ class Workspace {
         return
       }
       const interrupted = !this.stopping && (this.running || this.connectingSend)
-      if (m.error || interrupted || this.status === 'starting')
-        this.fail(m.error || t('Claude Code 已退出', 'Claude Code exited'))
-      this.recover()
+      if (this.stopping) this.note(t('已中断', 'Interrupted'))
+      else {
+        const last = this.buf.at(-1) ?? this.events.at(-1)
+        const afterFailure = m.error && last?.type === 'result' && turnFailed(last)
+        if ((interrupted || afterFailure) && this.view === 'chat')
+          this.append({ ...m, ccgRetryCause: this.retryEvent && retryCause(this.retryEvent, this.lang) })
+        else if (m.error || interrupted || this.status === 'starting')
+          this.fail(failureDetail(m) || failureLabel(m.type, this.lang))
+        this.recover()
+      }
       void this.disconnect()
       if (interrupted) this.report('action')
       return
@@ -1538,6 +1615,7 @@ class Workspace {
         this.meta = m
         this.actualModel = m.model || this.actualModel
         if ('effort' in m) this.actualEffort = m.effort || ''
+        if (m.model && !this.confirmedModel.model) this.recordModel(this.actualEffort)
         this.id = m.session_id || this.id
         if (!m.parent_tool_use_id) void this.nameFirstTurn()
         this.fork = false
@@ -1582,6 +1660,15 @@ class Workspace {
         return
     }
     if (m.type === 'result') {
+      const last = this.buf.at(-1) ?? this.events.at(-1)
+      if (
+        !turnFailed(m) &&
+        last?.type === 'assistant' &&
+        !last.parent_tool_use_id &&
+        turnFailed(last) &&
+        (!m.result || failureDetail(m) === failureDetail(last))
+      )
+        m = { ...m, is_error: true }
       this.id = m.session_id || this.id
       this.usage = m
       void this.syncSettings()
@@ -1590,20 +1677,18 @@ class Workspace {
       this.approvals = []
       const wasBusy = this.busy
       const stopped = this.stopping
+      const failed = turnFailed(m)
       const answered = takeAnswered(this.outgoing, m)
       this.busy = this.outgoing.size > 0
       this.stopping = false
-      if (m.is_error && !stopped) {
-        this.fail(m.result || m.errors?.join('\n') || m.subtype)
-        this.recover(answered)
-      }
+      if (failed && !stopped) this.recover(answered)
       if (stopped) this.acknowledge()
       else if (wasBusy) {
-        if (m.is_error) this.report('action')
+        if (failed) this.report('action')
         else this.completeIfIdle()
       }
       if (stopped) this.note(t('已中断', 'Interrupted'))
-      if (!m.is_error)
+      else
         this.append({
           ...m,
           ccgMoreSteers: this.outgoing.size > 0,
@@ -1612,7 +1697,7 @@ class Workspace {
       if (this.historyOpen && !this.busy) void this.refresh()
       if (this !== active) this.releaseIdle()
       this.flush()
-      if (!this.busy && !stopped && !m.is_error && this.queue.length) {
+      if (!this.busy && !stopped && !failed && this.queue.length) {
         const [prompt, ...rest] = this.queue
         this.queue = rest
         void this.turn(prompt)
@@ -1620,10 +1705,7 @@ class Workspace {
       return
     }
     if (m.type === 'user' && m.isReplay) return
-    if (m.type === 'assistant' && m.error) {
-      this.fail(this.promptText(m) || m.error)
-      return
-    }
+    if (this.stopping && turnFailed(m)) return
     if (
       ['user', 'assistant', 'stream_event', 'system', 'tool_progress', 'tool_use_summary'].includes(
         m.type,
@@ -1745,7 +1827,7 @@ class Workspace {
   }
   show(p: Panel | 'tasks' | 'status' | 'mcp') {
     if (p === 'rewind') return this.openRewind()
-    if (p === 'settings') void kernel.refresh('cached')
+    if (p === 'settings') void this.manageCli('open')
     else if (p === 'status' && !this.info) void kernel.refresh()
     if (p === 'tasks' || p === 'status') {
       this.panel = ''

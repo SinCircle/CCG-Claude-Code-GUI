@@ -20,7 +20,16 @@ try {
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
 }
+$exe = Get-Item -LiteralPath 'src-tauri\target\release\ccg.exe'
+$version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+if ($exe.VersionInfo.ProductVersion -ne $version) { throw 'Build version does not match package.json' }
 $dir = New-Item -ItemType Directory -Force (Join-Path (Get-Location) 'release')
-Copy-Item -LiteralPath src-tauri\target\release\ccg.exe -Destination $dir
-Get-ChildItem -LiteralPath $dir | Format-Table Name,Length
-& "$PSScriptRoot\package.ps1"
+$target = Join-Path $dir.FullName 'ccg.exe'
+Copy-Item -LiteralPath $exe.FullName -Destination $target
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $digest = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($target))).Replace('-', '').ToLowerInvariant()
+    Write-Output "SHA-256 $digest  $target"
+} finally {
+    $sha.Dispose()
+}

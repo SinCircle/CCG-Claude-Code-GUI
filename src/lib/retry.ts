@@ -11,7 +11,7 @@ const explanations: Record<string, [string, string]> = {
   '403': ['访问被拒绝', 'Access denied'],
   '400': ['请求无效', 'Invalid request'],
 }
-export function retryReason(event: any, lang: Lang) {
+export function retryCause(event: any, lang: Lang) {
   const zh = lang === 'zh'
   const code = String(event.error_status ?? event.status_code ?? event.error?.status ?? '')
   const raw = String(
@@ -36,7 +36,10 @@ export function retryReason(event: any, lang: Lang) {
     known?.[zh ? 0 : 1] ||
     (/^[\w-]{2,36}$/.test(raw) && !/unknown/i.test(raw) ? raw.replaceAll('_', ' ') : '')
   const status = /^\d{3}$/.test(code) ? code : ''
-  return [zh ? '正在重试' : 'Retrying', event.attempt, [status, detail].filter(Boolean).join(' ')]
+  return [status, detail].filter(Boolean).join(' ')
+}
+export function retryReason(event: any, lang: Lang) {
+  return [lang === 'zh' ? '正在重试' : 'Retrying', event.attempt, retryCause(event, lang)]
     .filter(Boolean)
     .join(' · ')
 }

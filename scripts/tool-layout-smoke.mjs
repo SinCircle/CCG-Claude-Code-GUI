@@ -20,10 +20,18 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   const command =
     'npm run test -- --reporter=verbose ' +
     'src/lib/conversation/scrolling/session-restore.test.ts ' +
-    'src/lib/conversation/markdown-incremental-render.test.ts'
+    'src/lib/conversation/markdown-incremental-render.test.ts\n  echo done'
+  const powershell = 'Get-Content -LiteralPath "' + path + '"\n  Write-Output done'
   const source = readFileSync(file, 'utf8')
     .replace('"src/Timeline.svelte"', JSON.stringify(path))
-    .replace('"npm run test"', JSON.stringify(command))
+    .replace(
+      '"command":"npm run test"',
+      '"description":"Run the tests","command":' + JSON.stringify(command),
+    )
+    .replace(
+      '"name":"Grep","input":{"pattern":"scrollTop"}',
+      '"name":"PowerShell","input":' + JSON.stringify({ command: powershell }),
+    )
   writeFileSync(file, source)
   const model = page.locator('.bar .model .effort')
   await model.waitFor({ timeout: 25000 })
@@ -131,10 +139,49 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   const shellText = await bash.innerText()
   assert.equal(shellText.split('npm run test').length - 1, 1, 'Shell command should appear once')
   assert.ok(shellText.includes('render.test.ts') && shellText.includes('14 tests passed'))
+  async function verifyCommand(tool, selector, expected) {
+    const code = tool.locator(selector)
+    const wrap = tool.locator('.wrap-toggle')
+    assert.equal(await code.textContent(), expected)
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'false')
+    const layout = () =>
+      code.evaluate((el) => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top)))
+        const thread = el.closest('.scroll')
+        return {
+          lines: lines.size,
+          excess: el.scrollWidth - el.clientWidth,
+          page: thread.scrollWidth - thread.clientWidth,
+        }
+      })
+    const original = await layout()
+    assert.equal(original.lines, 2)
+    assert.ok(original.excess > 0 && original.page <= 1)
+    assert.ok(
+      await code.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth
+        return el.scrollLeft > 0
+      }),
+    )
+    await wrap.click()
+    const wrapped = await layout()
+    assert.ok(wrapped.lines > 2 && wrapped.excess <= 1 && wrapped.page <= 1)
+    await wrap.click()
+    assert.equal(await code.textContent(), expected)
+    assert.deepEqual(await layout(), original)
+  }
+  await verifyCommand(bash, '.command pre', command)
   await bash.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await screenshot('shell-expanded')
   await line.click()
   await page.setViewportSize({ width: 584, height: 720 })
+  const ps = tools.filter({ hasText: 'PowerShell' }).first()
+  await ps.locator('button.line').click()
+  await verifyDisclosure(ps)
+  await verifyCommand(ps, '.detail.mono', powershell)
+  await ps.locator('button.line').click()
   await row.focus()
   await row.press('Enter')
   await read.locator('.data pre').first().waitFor()

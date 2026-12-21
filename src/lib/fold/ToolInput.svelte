@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { ChevronRight, FileText, Terminal } from 'lucide-svelte'
+  import { ChevronRight, FileText } from 'lucide-svelte'
   import { workflowMeta } from '../workflowMeta'
   import { formatValue, printable, type Action, type Lang } from './feed'
   import { toolInput, writeTool } from './detail'
   import Copy from './Copy.svelte'
+  import CommandBlock from './CommandBlock.svelte'
   import Changes from './Changes.svelte'
   import type { writePreview } from './preview'
   import Markdown from './Markdown.svelte'
@@ -173,11 +174,7 @@
   <div class="path"><FileText size={14} /><code>{file}</code><Copy {lang} text={file} /></div>
 {/if}
 {#if command && shown !== 'command'}
-  <div class="command" class:review>
-    {#if review}<Terminal size={15} />{/if}
-    <pre dir="ltr">{command}</pre>
-    <Copy {lang} text={command} />
-  </div>
+  <CommandBlock {command} {lang} {review} />
 {:else if edit}
   {#if item.name === 'Write' && input.content === ''}
     <p class="alert">
@@ -287,16 +284,15 @@
     transform: rotate(90deg);
   }
   .source pre {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    white-space: pre;
+    overflow-wrap: normal;
     tab-size: 2;
     max-height: min(34vh, 310px);
     overflow: auto;
     font: 12.5px/1.55 var(--mono);
     margin: 4px 0 8px 6px;
   }
-  .path,
-  .command {
+  .path {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -304,8 +300,8 @@
     min-width: 0;
     user-select: text;
   }
-  .path code,
-  .command pre {
+  .path code {
+    flex: 1;
     font: 12.5px/1.55 var(--mono);
     tab-size: 4;
     white-space: pre-wrap;
@@ -314,36 +310,8 @@
     min-width: 0;
     margin: 0;
   }
-  .path code {
-    flex: 1;
-  }
-  .path :global(svg),
-  .command :global(svg) {
+  .path :global(svg) {
     flex: none;
-  }
-  .command {
-    background: color-mix(in srgb, var(--hover) 70%, transparent);
-    padding: 4px 6px 4px 11px;
-    border-radius: 9px;
-    align-items: flex-start;
-    gap: 9px;
-    margin: 4px 0;
-  }
-  .command.review {
-    background: var(--bg);
-    padding: 8px 9px 8px 12px;
-    border-radius: 10px;
-    border: 1px solid var(--line);
-    margin: 5px 0;
-  }
-  .command :global(> svg) {
-    margin-top: 5px;
-  }
-  .command pre {
-    flex: 1;
-    color: var(--ink);
-    padding: 3px 0;
-    font-size: 13px;
   }
   .plan {
     margin: 7px 0 11px;

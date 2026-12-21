@@ -10,7 +10,7 @@
 - Visual Studio C++ 构建工具及 Windows SDK
 - Microsoft Edge WebView2 Runtime
 
-## 编译与打包
+## 编译与发布
 
 在项目根目录打开 PowerShell，依次执行以下命令。
 
@@ -19,11 +19,9 @@ npm ci
 npm run desktop
 ```
 
-| 输出 | 内容 |
-| --- | --- |
-| `release/ccg.exe` | 独立可执行文件 |
-| `artifacts/CCG-<版本号>-Windows-x64.zip` | Windows 发行包 |
-| `artifacts/SHA256SUMS.txt` | 发行包校验值 |
+构建完成后，PowerShell 输出 `release/ccg.exe` 的 SHA-256 校验值。发布时仅上传 `ccg.exe`，将校验值写入对应版本的发布说明。
+
+界面资源、资源管理器菜单脚本和第三方许可声明均嵌入 `ccg.exe`。下载后可直接运行。未检测到本机 Claude Code 时，可从设置中安装。
 
 开发时可运行 `.\scripts\msvc.cmd npm.cmd run tauri dev`。测试实际会话前，需先在本机配置 Claude Code。
 
@@ -33,6 +31,9 @@ npm run desktop
 - `npm test -- src/lib/activity.test.ts src/lib/fold/fileLinks.test.ts` 单独检查活动归类、短任务过滤及中英文文件名识别。
 - `.\scripts\msvc.cmd cargo test --release --manifest-path src-tauri/Cargo.toml` 测试历史与通信适配。
 - `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-explorer-menu.ps1` 在内存中模拟资源管理器菜单注册和恢复。
+- `powershell.exe -NoProfile -File scripts/test-cli-install.ps1` 离线验证安装流程、发布者签名和校验失败处理。
+- `node scripts/project-model-smoke.mjs` 验证跨项目切换、历史会话及空闲重连时实际生效的模型和推理强度。
+- `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。
 
 ## 桌面与集成测试
 
@@ -74,6 +75,6 @@ npm run desktop
 
 ## 来源与许可
 
-CCG 由 SinCircle 独立开发。发行包不包含 Claude Code。界面标识取自 [Claude 官方资源](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行指示动画取自 [Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。
+CCG 由 SinCircle 独立开发，程序不包含 Claude Code。界面标识取自 [Claude 官方资源](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行指示动画取自 [Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。
 
-第三方依赖的版本及许可信息见发行包内的 `THIRD-PARTY-NOTICES.txt`。构建时由 `scripts/notices.mjs` 从本地依赖中汇总。
+构建时，`scripts/notices.mjs` 将本地依赖的版本和许可信息汇总到 `dist/THIRD-PARTY-NOTICES.txt`。该文件随界面资源一同嵌入程序，可在设置底部的「第三方许可」中离线查看。

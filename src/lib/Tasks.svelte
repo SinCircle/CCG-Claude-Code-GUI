@@ -7,7 +7,7 @@
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import StopAction from './StopAction.svelte'
   import RunIcon from './RunIcon.svelte'
-  import Copy from './fold/Copy.svelte'
+  import CommandBlock from './fold/CommandBlock.svelte'
   import { ui, t } from './session.svelte'
   import type { Job } from './jobs'
   import PreviewFrame from './fold/PreviewFrame.svelte'
@@ -190,8 +190,7 @@
           </div>
           {#if commandView && job.command}
             <div class="source">
-              <pre>{job.command}</pre>
-              <span class="copy"><Copy text={job.command} lang={app.lang} /></span>
+              <CommandBlock command={job.command} lang={app.lang} />
             </div>
           {/if}
           {#if hasOutput}
@@ -475,16 +474,7 @@
     background: var(--hover);
   }
   .source {
-    position: relative;
-  }
-  .copy {
-    position: absolute;
-    right: 4px;
-    top: 4px;
-    opacity: 0;
-  }
-  .source:is(:hover, :focus-within) .copy {
-    opacity: 1;
+    --command-max-height: 42vh;
   }
   .source,
   .output:not([hidden]) {
@@ -505,17 +495,5 @@
       height: auto;
       opacity: 1;
     }
-  }
-  pre {
-    font: 12px/1.6 var(--mono);
-    user-select: text;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    overflow: auto;
-    max-height: 42vh;
-    background: color-mix(in srgb, var(--hover) 68%, transparent);
-    padding: 9px 32px 9px 11px;
-    border-radius: 8px;
-    margin: 3px 0;
   }
 </style>

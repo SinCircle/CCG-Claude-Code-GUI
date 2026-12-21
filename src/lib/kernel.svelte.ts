@@ -8,18 +8,15 @@ import {
   type Release,
 } from './kernelCheck'
 
-type Update = { info: CliInfo; result: 'updated' | 'current' | 'unchanged' }
+type Update = { info: CliInfo; result: 'installed' | 'updated' | 'current' | 'unchanged' }
 
 const messages = {
+  installed: ['已安装 Claude Code。', 'Claude Code installed.'],
   updated: ['新会话将使用新版本。', 'New sessions will use the updated version.'],
   current: ['已是最新版本', 'Up to date'],
   unchanged: ['当前版本未变', 'Version unchanged'],
-  missing: [
-    '无法读取本机 Claude Code，请检查安装。',
-    'Could not find a working Claude Code installation.',
-  ],
-  network: ['无法连接更新服务，请检查网络后重试。', 'Check your connection and try again.'],
-  busy: ['已有更新在进行，请稍后重试。', 'Another update is in progress. Try again later.'],
+  network: ['无法连接下载服务，请检查网络后重试。', 'Check your connection and try again.'],
+  busy: ['正在安装或更新，请稍后重试。', 'An installation or update is in progress.'],
   access: [
     '文件被占用或无写入权限。请结束相关任务后重试。',
     'File locked or access denied. Finish active tasks and retry.',
@@ -28,8 +25,16 @@ const messages = {
     '请通过原安装工具更新 Claude Code。',
     'Update Claude Code with the package manager used to install it.',
   ],
-  timeout: ['更新超时，请稍后重试。', 'Update timed out. Try again later.'],
-  verify: ['无法确认更新后的版本，请重新检查。', 'Could not verify the installed version. Check again.'],
+  timeout: ['操作超时，请稍后重试。', 'The operation timed out. Try again later.'],
+  verify: [
+    '无法读取 Claude Code 版本，请重新检查。',
+    'Could not verify the installed version. Check again.',
+  ],
+  integrity: [
+    '安装文件校验未通过，已停止安装。',
+    'Installer verification failed. Installation stopped.',
+  ],
+  installFailed: ['安装未完成，请重试。', 'Installation failed. Try again.'],
   changed: ['安装位置已变化，请重新检查。', 'Installation changed. Check again.'],
   failed: ['更新未完成，请重试。', 'Update failed. Try again.'],
 } as const
@@ -37,6 +42,7 @@ const messages = {
 // Shared by all workspaces. Closing settings never cancels an in-flight update.
 class Kernel {
   info = $state.raw<CliInfo>()
+  missing = $state(false)
   reading = $state(false)
   updating = $state(false)
   checking = $state(false)
@@ -49,10 +55,26 @@ class Kernel {
     return this.result ? messages[this.result] : undefined
   }
   get retry() {
-    return !!this.result && !['updated', 'current', 'unchanged'].includes(this.result)
+    return !!this.result && !['installed', 'updated', 'current', 'unchanged'].includes(this.result)
+  }
+  get installing() {
+    return this.updating && this.missing
   }
   get current() {
-    return this.result === 'updated' || this.result === 'current' || this.release?.available === false
+    return (
+      this.result === 'installed' ||
+      this.result === 'updated' ||
+      this.result === 'current' ||
+      this.release?.available === false
+    )
+  }
+  markMissing() {
+    if (this.updating) return
+    this.generation++
+    this.checking = this.checkFailed = false
+    this.info = this.release = undefined
+    this.missing = true
+    this.result = ''
   }
   async refresh(check: 'none' | 'cached' | 'force' = 'none') {
     if (this.reading || this.updating || this.checking) return
@@ -60,13 +82,9 @@ class Kernel {
     try {
       const info = await invoke<CliInfo>('cli_info')
       if (!info.version || !info.path) throw Error()
-      if (
-        info.version !== this.info?.version ||
-        info.path !== this.info?.path ||
-        check === 'force' ||
-        this.result === 'missing'
-      )
+      if (info.version !== this.info?.version || info.path !== this.info?.path || check === 'force')
         this.result = ''
+      this.missing = false
       this.info = info
       this.release = cachedRelease(info)
       this.checkFailed = false
@@ -74,11 +92,15 @@ class Kernel {
         this.result = ''
         void this.check(info)
       }
-    } catch {
-      this.info = undefined
-      this.release = undefined
-      this.checkFailed = false
-      this.result = 'missing'
+    } catch (e) {
+      if (e === 'missing') this.markMissing()
+      else {
+        // An existing but unreadable installation must never be overwritten.
+        this.missing = false
+        this.info = this.release = undefined
+        this.checkFailed = false
+        this.result = e === 'timeout' ? 'timeout' : 'verify'
+      }
     } finally {
       this.reading = false
     }
@@ -103,20 +125,25 @@ class Kernel {
       if (request === this.generation) this.checking = false
     }
   }
-  async update() {
+  async update(install = false) {
     if (this.updating || this.reading || this.current) return
-    if (!this.info) return this.refresh('cached')
+    const path = this.info?.path
+    if (install ? !this.missing : !path) return this.refresh('cached')
     // Updating never waits for a network probe. An older response must not
     // overwrite the CLI's verified post-update version or its cache.
     this.generation++
     this.checking = this.checkFailed = false
     this.release = undefined
-    saveRelease(this.info)
+    if (this.info) saveRelease(this.info)
     window.clearTimeout(this.resetFeedback)
     this.updating = true
     this.result = ''
     try {
-      const { info, result } = await invoke<Update>('update_cli', { expectedPath: this.info.path })
+      const { info, result } = install
+        ? await invoke<Update>('install_cli')
+        : await invoke<Update>('update_cli', { expectedPath: path })
+      if (!info?.version || !info.path) throw 'verify'
+      this.missing = false
       this.info = info
       this.result = result
       if (result !== 'unchanged') {
@@ -128,8 +155,20 @@ class Kernel {
       }, 3200)
     } catch (e) {
       const code = String(e)
-      this.result = Object.hasOwn(messages, code) ? (code as keyof typeof messages) : 'failed'
-      if (['missing', 'verify', 'changed'].includes(code)) this.info = undefined
+      if (code === 'missing' || code === 'changed') {
+        this.updating = false
+        return this.refresh('cached')
+      }
+      if (code === 'verify') {
+        this.info = undefined
+        this.missing = false
+      }
+      this.result =
+        install && !['access', 'busy', 'network', 'timeout', 'integrity', 'verify'].includes(code)
+          ? 'installFailed'
+          : Object.hasOwn(messages, code)
+            ? (code as keyof typeof messages)
+            : 'failed'
     } finally {
       this.updating = false
     }

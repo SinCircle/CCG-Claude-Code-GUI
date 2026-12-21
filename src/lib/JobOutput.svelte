@@ -62,8 +62,8 @@
   pre {
     max-height: 48vh;
     overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    white-space: pre;
+    overflow-wrap: normal;
     font: 12.5px/1.6 var(--mono);
     padding: 10px 12px;
     background: color-mix(in srgb, var(--hover) 68%, transparent);
