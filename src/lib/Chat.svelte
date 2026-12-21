@@ -5,7 +5,16 @@
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   import ActivityBar from './ActivityBar.svelte'
+  import type { CaptionReader } from './activity'
+  let readCaption = $state.raw<CaptionReader>()
+  function followCaption(read: CaptionReader) {
+    readCaption = read
+    return () => {
+      if (readCaption === read) readCaption = undefined
+    }
+  }
   import Composer from './Composer.svelte'
+  import { dockSwap, disclose, surface } from './motion'
   let Approval = $state.raw<typeof import('./Approval.svelte').default>()
   let approvalError = $state('')
   const awaitingApproval = $derived(!!app.approvals.length)
@@ -36,8 +45,9 @@
       })
   })
   import Progress from './Progress.svelte'
-  let feed: HTMLElement, content: HTMLElement
+  let feed: HTMLElement, content: HTMLElement, dock: HTMLElement
   let pinned = $state(true)
+  let lastTop = 0
   let fadedTop = $state(false)
   let fadedBottom = $state(false)
   function edges() {
@@ -46,7 +56,10 @@
     const gap = feed.scrollHeight - feed.clientHeight - feed.scrollTop
     fadedTop = feed.scrollTop > 2
     fadedBottom = gap > 3
-    pinned = gap < 36
+    // A queued scroll from bottom() can arrive after the next reflow.
+    // Leave follow mode only if the reader actually moved up.
+    if (!pinned || feed.scrollTop < lastTop) pinned = gap < 36
+    lastTop = feed.scrollTop
   }
   const compacting = $derived(!awaitingApproval && !app.stopping && app.activity === 'compacting')
   const override = $derived(
@@ -86,6 +99,30 @@
     if (status === 'tool_use' || status === 'tool_running') return ''
     return t('正在等待回复…', 'Waiting for a reply…')
   }
+  // Only resize for swaps between composer and approval. Avoid
+  // replaying an animation on each keystroke or question selection.
+  const approvalId = $derived(Approval && app.approvals[0]?.request_id)
+  let resizing: Animation | undefined
+  $effect.pre(() => {
+    void approvalId
+    if (!dock?.isConnected) return
+    const from = dock.getBoundingClientRect().height
+    resizing?.cancel()
+    if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    let stale = false
+    void tick().then(() => {
+      if (stale || !dock?.isConnected) return
+      const height = dock.getBoundingClientRect().height
+      if (Math.abs(from - height) < 1) return
+      resizing = dock.animate([{ height: from + 'px' }, { height: height + 'px' }], {
+        duration: 210,
+        easing: 'cubic-bezier(.22,.72,.2,1)',
+      })
+    })
+    return () => {
+      stale = true
+    }
+  })
   function bottom() {
     if (!feed) return
     pinned = true
@@ -136,12 +173,14 @@
 </script>
 
 <div class="surface" inert={!!app.side && app.sideExpanded}>
-  <div bind:this={feed} class="scroll" class:fadedTop class:fadedBottom onscroll={edges}>
+  <div bind:this={feed} class="scroll" class:pinned class:fadedTop class:fadedBottom onscroll={edges}>
     <div class="content" bind:this={content}>
       {#if app.events.length > 0}
         <div class="thread">
           {#await getTimeline() then component}{@const Timeline = component.default}<Timeline
               cwd={app.cwd}
+              {followCaption}
+              shortcuts={!app.panel && !app.sideExpanded}
               oninspect={() => {
                 pinned = false
                 void tick().then(edges)
@@ -177,41 +216,46 @@
           {:catch e}<p>{String(e)}</p>{/await}
         </div>
       {:else}<Recent />{/if}
+      <ActivityBar current={readCaption?.()} />
     </div>
   </div>
-  <div class="dock">
+  <div class="dock" bind:this={dock}>
     {#if !pinned}<button
         class="jump secondary"
+        transition:surface={'hint'}
         aria-label={t('回到底部', 'Scroll to bottom')}
         onclick={bottom}
       >
         <ArrowDown size={16} />
       </button>{/if}
     {#if app.queue.length}
-      <div class="queue">
-        {#each app.queue as p, i}<div class="row">
-            <button class="edit" onclick={() => editQueued(i)}>
-              <span class="ellipsis">{promptLabel(p.text, app.lang) || p.files[0]?.name}</span>
-            </button><button
-              class="icon"
-              aria-label={t('移除', 'Remove')}
-              onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
-            >
-              <X size={14} />
-            </button>
-          </div>{/each}
+      <div class="queue-slot" transition:disclose>
+        <div class="queue">
+          {#each app.queue as p, i (p)}<div class="row" transition:disclose>
+              <button class="edit" onclick={() => editQueued(i)}>
+                <span class="ellipsis">{promptLabel(p.text, app.lang) || p.files[0]?.name}</span>
+              </button><button
+                class="icon"
+                aria-label={t('移除', 'Remove')}
+                onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
+              >
+                <X size={14} />
+              </button>
+            </div>{/each}
+        </div>
       </div>
     {/if}
     {#if awaitingApproval && Approval}
-      <div class="review-activity"><ActivityBar /></div>
-      {#key app.approvals[0].request_id}
+      {#key approvalId}
         <Approval req={app.approvals[0]} />
       {/key}
     {:else if awaitingApproval && approvalError}
-      <p>{approvalError}</p>
-      <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
+      <div class="input-slot" transition:dockSwap>
+        <p>{approvalError}</p>
+        <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
+      </div>
     {:else}
-      <div inert={awaitingApproval}><Composer oncancel={cancelEdit} /></div>
+      <div class="input-slot" transition:dockSwap><Composer oncancel={cancelEdit} /></div>
     {/if}
   </div>
 </div>
@@ -226,7 +270,8 @@
   }
   .scroll {
     container-type: inline-size;
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
     flex: 1;
     min-height: 0;
     overscroll-behavior: contain;
@@ -245,6 +290,9 @@
       transparent 100%
     );
   }
+  .scroll.pinned {
+    overflow-anchor: none;
+  }
   .scroll.fadedTop {
     --fade-start: min(44px, 8vh);
   }
@@ -261,8 +309,18 @@
     display: flex;
     flex-direction: column;
   }
+  /* Reserve the same trailing space with or without background activity.
+     Only the disclosed rows change the height of a pinned transcript. */
+  .content:has(> .thread) {
+    --activity-inset: 4px;
+    padding-bottom: 24px;
+  }
   .thread {
-    padding: 20px 0 36px;
+    padding: 20px 0 12px;
+  }
+  .content:has(.status.reporting) {
+    --activity-inset: 28px;
+    padding-bottom: 0;
   }
   /* Fit the transient final status into the existing bottom space. Its
      removal should not move a pinned answer by a whole line. */
@@ -273,15 +331,23 @@
     margin-top: -8px;
   }
   .dock {
+    /* Keep the lower edge fixed throughout interrupted height changes. Only
+       the queue and the scrollable review body need to reveal more content. */
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
     --shelf-inset: 13px;
     container-type: inline-size;
     position: relative;
-    padding: 5px 0 clamp(9px, 2vh, 21px);
+    --dock-bottom: clamp(9px, 2vh, 21px);
+    padding: 5px 0 var(--dock-bottom);
     flex-shrink: 0;
   }
-  .review-activity:has(:global(.activity-bar)) {
-    display: flex;
-    margin: 0 var(--shelf-inset) 4px;
+  .dock > :global(.input-slot[inert]),
+  .dock > :global(section[inert]) {
+    position: absolute;
+    inset: auto 0 var(--dock-bottom);
+    pointer-events: none;
   }
   .status-icon {
     display: grid;
@@ -291,13 +357,24 @@
     height: 18px;
   }
   .status {
-    font: 400 13.5px/22px var(--sans);
+    font: var(--fold-font);
     white-space: nowrap;
     color: var(--muted);
     min-height: 22px;
     display: flex;
     gap: 7px;
     align-items: center;
+  }
+  .input-slot {
+    flex: none;
+  }
+  .queue-slot {
+    min-height: 0;
+    overflow: clip;
+  }
+  /* While the review grows, leave any existing queued rows fully visible. */
+  .queue-slot:has(+ :global(section)) {
+    flex: none;
   }
   .queue {
     max-height: 13vh;

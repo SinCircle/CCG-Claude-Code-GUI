@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
+import {
+  cachedRelease,
+  installedVersion,
+  releaseFor,
+  saveRelease,
+  type CliInfo,
+  type Release,
+} from './kernelCheck'
 
-type CliInfo = { path: string; version: string }
 type Update = { info: CliInfo; result: 'updated' | 'current' | 'unchanged' }
 
 const messages = {
@@ -32,6 +39,10 @@ class Kernel {
   info = $state.raw<CliInfo>()
   reading = $state(false)
   updating = $state(false)
+  checking = $state(false)
+  checkFailed = $state(false)
+  release = $state.raw<Release>()
+  private generation = 0
   private resetFeedback?: number
   result = $state<keyof typeof messages | ''>('')
   get message() {
@@ -40,24 +51,67 @@ class Kernel {
   get retry() {
     return !!this.result && !['updated', 'current', 'unchanged'].includes(this.result)
   }
-  async refresh() {
-    if (this.reading || this.updating) return
+  get current() {
+    return this.result === 'updated' || this.result === 'current' || this.release?.available === false
+  }
+  async refresh(check: 'none' | 'cached' | 'force' = 'none') {
+    if (this.reading || this.updating || this.checking) return
     this.reading = true
     try {
       const info = await invoke<CliInfo>('cli_info')
       if (!info.version || !info.path) throw Error()
-      if (info.version !== this.info?.version || info.path !== this.info?.path) this.result = ''
+      if (
+        info.version !== this.info?.version ||
+        info.path !== this.info?.path ||
+        check === 'force' ||
+        this.result === 'missing'
+      )
+        this.result = ''
       this.info = info
+      this.release = cachedRelease(info)
+      this.checkFailed = false
+      if (check === 'force' || (check === 'cached' && !this.release)) {
+        this.result = ''
+        void this.check(info)
+      }
     } catch {
       this.info = undefined
+      this.release = undefined
+      this.checkFailed = false
       this.result = 'missing'
     } finally {
       this.reading = false
     }
   }
+  private async check(info: CliInfo) {
+    const request = ++this.generation
+    this.checking = true
+    try {
+      if (!info.channel) throw Error()
+      const latest = await invoke<string>('check_cli_update', { channel: info.channel })
+      if (request !== this.generation) return
+      const release = releaseFor(info, latest)
+      if (!release) throw Error()
+      this.release = release
+      saveRelease(info, release)
+    } catch {
+      if (request !== this.generation) return
+      this.release = undefined
+      this.checkFailed = true
+      saveRelease(info)
+    } finally {
+      if (request === this.generation) this.checking = false
+    }
+  }
   async update() {
-    if (this.updating || this.reading) return
-    if (!this.info) return this.refresh()
+    if (this.updating || this.reading || this.current) return
+    if (!this.info) return this.refresh('cached')
+    // Updating never waits for a network probe. An older response must not
+    // overwrite the CLI's verified post-update version or its cache.
+    this.generation++
+    this.checking = this.checkFailed = false
+    this.release = undefined
+    saveRelease(this.info)
     window.clearTimeout(this.resetFeedback)
     this.updating = true
     this.result = ''
@@ -65,6 +119,10 @@ class Kernel {
       const { info, result } = await invoke<Update>('update_cli', { expectedPath: this.info.path })
       this.info = info
       this.result = result
+      if (result !== 'unchanged') {
+        this.release = releaseFor(info, installedVersion(info))
+        saveRelease(info, this.release)
+      }
       this.resetFeedback = window.setTimeout(() => {
         if (this.result === result) this.result = ''
       }, 3200)

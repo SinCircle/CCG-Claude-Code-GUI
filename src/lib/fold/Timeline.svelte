@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { mainShortcut } from '../composer-keys'
   import { mentions } from '../mentions'
+  import { disclose } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
   import { untrack, type Snippet } from 'svelte'
   import { ChevronDown, Pencil } from 'lucide-svelte'
@@ -12,6 +14,7 @@
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
   import { directTools, disclosureKeys, processLabel, type TimelineRow } from './turns'
   import { timeDividers, timeLabel } from './time'
+  import type { FollowCaption } from '../activity'
 
   let {
     events,
@@ -21,10 +24,12 @@
     retrying = false,
     compacting = false,
     embedded = false,
+    shortcuts = true,
     cwd = '',
     oninspect,
     onedit,
     editing,
+    followCaption,
     children,
   }: {
     events: any[]
@@ -34,10 +39,12 @@
     retrying?: boolean
     compacting?: boolean
     embedded?: boolean
+    shortcuts?: boolean
     cwd?: string
     oninspect?: () => void
     onedit?: (uuid: string) => void
     editing?: string
+    followCaption?: FollowCaption
     children?: Snippet<[inGroup: boolean, reporting: boolean, statusIcon: Snippet]>
   } = $props()
   const feed = new Feed(untrack(() => embedded))
@@ -122,6 +129,10 @@
       e.altKey
     )
       return
+    if (!shortcuts || !mainShortcut(e)) {
+      e.preventDefault()
+      return
+    }
     const keys = disclosureKeys(displayed)
     if (!keys.length) return
     e.preventDefault()
@@ -143,6 +154,7 @@
       {cwd}
       {lang}
       {oninspect}
+      {followCaption}
       live={row === liveGroup}
       status={row === liveGroup ? status : undefined}
       retrying={row === liveGroup && retrying}
@@ -155,18 +167,23 @@
       {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
     </div>
   {:else}
+    {@const userText =
+      row.kind === 'user' ? mentions(row.text, true, row.images?.length, lang) : undefined}
     <article class:user={row.kind === 'user'} class:error={row.error}>
       {#if row.kind === 'user'}
         {#if row.images?.length}
           <ImageStrip files={row.images} {lang} />
         {/if}
         {#if row.text}<div class="prompt">
-            {#each mentions(row.text, true, row.images?.length, lang).parts as part}{#if part.image}<span
-                  class="mention"
+            {#each userText?.parts || [] as part}{#if part.image}<button
+                  type="button"
+                  class="file-link mention"
+                  data-image-ref
+                  title={zh ? '查看图片' : 'View image'}
                   data-image={part.image}
                 >
                   {part.label}
-                </span>{:else if part.path}<button
+                </button>{:else if part.path}<button
                   class="file-link mention"
                   type="button"
                   data-file-path={part.path}
@@ -190,7 +207,7 @@
               <Pencil size={14} />
             </button>
           {/if}
-          {#if row.text}<Copy {lang} text={row.text} />{/if}
+          {#if row.text}<Copy {lang} text={userText?.value ?? row.text} />{/if}
         </div>
       {/if}
     </article>
@@ -226,7 +243,7 @@
         </button>
         {#if open}
           {@const tools = directTools(row)}
-          <div class="process-body" class:direct={!!tools}>
+          <div class="process-body" class:direct={!!tools} transition:disclose>
             {#if tools}
               {#each tools as item}
                 <Tool {lang} {cwd} {item} {oninspect} />
@@ -289,7 +306,7 @@
     align-self: center;
     margin: 9px 0 3px;
     color: var(--activity);
-    font: 400 13px/20px var(--sans);
+    font: var(--ui-font);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     user-select: none;
@@ -340,10 +357,8 @@
     max-width: 100%;
     box-sizing: border-box;
   }
-  span.mention {
-    background: color-mix(in srgb, var(--ink) 6%, transparent);
-    border-radius: 5px;
-    padding: 1px 4px;
+  button[data-image-ref] {
+    cursor: zoom-in;
     white-space: nowrap;
     user-select: all;
   }
@@ -381,7 +396,7 @@
     opacity: 1;
   }
   .notice {
-    font: 400 13.5px/22px var(--sans);
+    font: var(--fold-font);
     color: var(--muted);
     white-space: pre-wrap;
     overflow-wrap: anywhere;

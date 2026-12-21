@@ -7,6 +7,7 @@
     Plus,
     ArrowUp,
     ChevronDown,
+    ChevronRight,
     Folder,
     Shield,
     FilePenLine,
@@ -28,8 +29,8 @@
   import { ui, t, desktop } from './session.svelte'
   const app = $derived(ui.app)
   let { oncancel }: { oncancel: () => void } = $props()
-  import ActivityBar from './ActivityBar.svelte'
   import ContextMeter from './ContextMeter.svelte'
+  import { disclose, surface } from './motion'
   import { basename, modelName, type Attachment, type Model, type Prompt } from './claude'
   import { imageRef, orderImages } from './inlineImages'
   import ImageStrip from './ImageStrip.svelte'
@@ -45,11 +46,13 @@
     dontAsk: CircleSlash,
     bypassPermissions: ShieldOff,
   }
-  const CurrentModeIcon = $derived(permissionIcons[app.permission] ?? Shield)
+  const CurrentModeIcon = $derived(permissionIcons[app.permissionLabel] ?? Shield)
   let area: HTMLTextAreaElement, root: HTMLElement
   let menu = $state(''),
     cursor = $state(0),
     dragging = $state(false)
+  const nestedProject = $derived(app.started && menu === 'project')
+  const menuAnchor = $derived(nestedProject ? 'more' : menu)
   let files = $state.raw<string[]>([])
   let filesPending = $state(false)
   let models = $derived(
@@ -83,10 +86,11 @@
       models.find((m) => m.resolvedModel === app.actualModel) ||
       models.find((m) => m.value === app.model),
   )
+  const picking = $derived(models.find((m) => m.value === app.choice.model) ?? active)
   const efforts = $derived(
-    active?.supportsEffort === false
+    picking?.supportsEffort === false
       ? []
-      : active?.supportedEffortLevels || ['low', 'medium', 'high', 'xhigh', 'max'],
+      : picking?.supportedEffortLevels || ['low', 'medium', 'high', 'xhigh', 'max'],
   )
   function resolvedName(value: string) {
     return modelName(value).replace(
@@ -112,16 +116,24 @@
       return resolvedName(resolvedModel)
     return displayName ? modelName(displayName) : resolvedName(resolvedModel || value)
   }
-  const modelLabel = $derived(
-    app.settingUp
-      ? t('正在初始化…', 'Setting up...')
-      : app.status !== 'ready' && !app.actualModel
-        ? t('选择模型', 'Model')
-        : active && active.value !== 'default'
-          ? named(active)
-          : resolvedName(app.actualModel || app.meta.model || app.model || 'Claude Code'),
+  const readyLabel = $derived(
+    active && active.value !== 'default'
+      ? named(active)
+      : resolvedName(app.actualModel || app.meta.model || app.model || 'Claude Code'),
   )
-  const effortLabel = $derived(app.settingUp ? '' : levels()[app.actualEffort] || app.actualEffort || '')
+  const readyEffort = $derived(active?.supportsEffort === false ? '' : app.actualEffort)
+  const loading = $derived(app.settingUp || app.status !== 'ready')
+  const modelLabel = $derived(
+    loading
+      ? app.toolbar?.model ||
+          (app.settingUp ? t('正在初始化…', 'Setting up...') : t('选择模型', 'Model'))
+      : readyLabel,
+  )
+  const effort = $derived(loading ? app.toolbar?.effort || '' : readyEffort)
+  const effortLabel = $derived(levels()[effort] || effort || '')
+  $effect(() => {
+    app.rememberToolbar(readyLabel, readyEffort)
+  })
   let canSend = $derived(!!(app.draft.text.trim() || app.draft.files.length))
   let word = $state(''),
     position = $state(0)
@@ -131,12 +143,66 @@
   function cyclePermission() {
     const order = ['default', 'acceptEdits', 'plan']
     word = ''
-    void action('permission', order[(order.indexOf(app.permission) + 1) % order.length])
+    changePermission(order[(order.indexOf(app.permissionLabel) + 1) % order.length])
   }
   function handleShortcut(e: KeyboardEvent) {
+    if (app.approvals.length || !root || root.closest('[inert]')) return
     const escape = plainEscape(e)
     const cycle = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'm'
     if (!escape) escapeAt = -Infinity
+    if (
+      menu &&
+      !e.isComposing &&
+      !e.defaultPrevented &&
+      !app.panel &&
+      e.target instanceof HTMLElement &&
+      root.contains(e.target) &&
+      e.target.closest('[data-menu], .floating')
+    ) {
+      const trigger = root.querySelector<HTMLButtonElement>('[data-menu="' + menuAnchor + '"]')
+      if (
+        (nestedProject && (escape || e.key === 'ArrowLeft')) ||
+        (menu === 'more' && e.key === 'ArrowRight' && e.target.matches('.project-entry'))
+      ) {
+        e.preventDefault()
+        switchProjectMenu()
+        return
+      }
+      const items = Array.from(
+        root.querySelectorAll<HTMLButtonElement>('.floating:not([inert]) button:enabled'),
+      )
+      const at = items.indexOf(e.target as HTMLButtonElement)
+      if (e.key === 'Tab' && (e.shiftKey ? at <= 0 : at === items.length - 1)) {
+        menu = ''
+        trigger?.focus({ preventScroll: true })
+        return
+      }
+      if (escape && at >= 0) {
+        e.preventDefault()
+        menu = ''
+        trigger?.focus({ preventScroll: true })
+        return
+      }
+      if (
+        items.length &&
+        (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) ||
+          (at < 0 && e.key === 'Tab' && !e.shiftKey))
+      ) {
+        e.preventDefault()
+        const index =
+          e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? items.length - 1
+              : e.key === 'ArrowUp'
+                ? at < 0
+                  ? items.length - 1
+                  : (at - 1 + items.length) % items.length
+                : (at + 1) % items.length
+        items[index].focus()
+        return
+      }
+    }
     if (!escape && !cycle && !interruptKey(e)) return
     if (app.panel || app.sideExpanded || app.view !== 'chat' || !mainShortcut(e)) {
       escapeAt = -Infinity
@@ -205,23 +271,23 @@
     if (word.startsWith('@')) return files.map((f) => ({ label: f, desc: '', hint: '' }))
     return []
   })
-  // Preserve the list while refining a filename, but never offer a match from
-  // another directory or let an older request replace the current results.
-  let directory = ''
+  // Keep the list mounted, but disabled, while resolving another path in this
+  // project. Clearing it during the debounce replays the whole popup animation.
+  let fileProject = ''
   $effect(() => {
     if (!word.startsWith('@')) {
-      directory = ''
+      fileProject = ''
       files = []
       filesPending = false
       return
     }
     const cwd = app.cwd
     const query = word.slice(1).replaceAll('\\', '/')
-    const folder = cwd + '/' + query.slice(0, query.lastIndexOf('/') + 1)
-    if (directory !== folder) files = []
-    directory = folder
+    if (fileProject !== cwd) files = []
+    fileProject = cwd
     filesPending = true
     let canceled = false
+    const delay = query.endsWith('/') ? 0 : 70
     const timer = window.setTimeout(async () => {
       try {
         const result = await invoke<string[]>('project_files', { cwd, query })
@@ -234,12 +300,17 @@
       } finally {
         if (!canceled) filesPending = false
       }
-    }, 70)
+    }, delay)
     return () => {
       canceled = true
       clearTimeout(timer)
     }
   })
+  // On exit the next query may already be active. Use the departing panel's
+  // own geometry so a full-width suggestion list never switches to menu zoom.
+  function menuSurface(node: HTMLElement) {
+    return surface(node, node.classList.contains('wide') ? 'hint' : 'menu')
+  }
   // Keep the popup against the control that opened it, including when a
   // textarea grows, a side panel opens, or the window is resized.
   function positionMenu(node: HTMLElement, key: string) {
@@ -258,7 +329,9 @@
           : key === 'model'
             ? rect.right - host.left - node.offsetWidth
             : rect.left - host.left
-      node.style.left = Math.max(0, Math.min(host.width - node.offsetWidth, left)) + 'px'
+      const x = Math.max(0, Math.min(host.width - node.offsetWidth, left))
+      node.style.left = x + 'px'
+      node.style.transformOrigin = rect.left + rect.width / 2 - host.left - x + 'px bottom'
       node.style.bottom = host.bottom - rect.top + 6 + 'px'
       node.style.maxHeight = Math.max(100, Math.min(key === 'hint' ? 320 : 480, rect.top - 61)) + 'px'
     }
@@ -268,24 +341,91 @@
     window.addEventListener('resize', update)
     void tick().then(update)
     return {
-      update: (next: string) => {
-        if (next === key) return
-        key = next
-        node.scrollTop = 0
-        void tick().then(update)
-      },
       destroy: () => {
         window.removeEventListener('resize', update)
         observer.disconnect()
       },
     }
   }
-  function toggle(value: string) {
-    menu = menu === value ? '' : value
+  // Only a mouse selection arms dismissal. Opening across the gap, tabbing
+  // through choices and tapping on a touchscreen must not close the picker.
+  function trackChoice(node: HTMLElement, key: string) {
+    if (key !== 'model') return
+    let armed = false
+    let timer: number | undefined
+    const cancel = () => window.clearTimeout(timer)
+    const events = new AbortController()
+    const options = { signal: events.signal }
+    node.addEventListener(
+      'pointerdown',
+      (e) => {
+        armed =
+          e.pointerType === 'mouse' &&
+          e.button === 0 &&
+          e.target instanceof Element &&
+          !!e.target.closest('button')
+      },
+      options,
+    )
+    node.addEventListener(
+      'keydown',
+      () => {
+        cancel()
+        armed = false
+      },
+      options,
+    )
+    node.addEventListener('pointerenter', cancel, options)
+    node.addEventListener(
+      'pointerleave',
+      (e) => {
+        if (!armed || e.pointerType !== 'mouse' || node.inert) return
+        cancel()
+        timer = window.setTimeout(() => {
+          if (menu !== 'model' || node.inert || node.matches(':hover')) return
+          menu = ''
+          if (node.contains(document.activeElement)) area?.focus({ preventScroll: true })
+        }, 140)
+      },
+      options,
+    )
+    return {
+      destroy() {
+        cancel()
+        events.abort()
+      },
+    }
+  }
+  function toggle(value: string, event?: MouseEvent) {
+    menu = menuAnchor === value ? '' : value
     word = ''
     cursor = 0
     // A late connection must not reopen a dismissed or replaced menu.
     if (menu === 'model' && app.status === 'off') void app.connect()
+    if (menu && event?.detail === 0)
+      void tick().then(() => {
+        if (menu !== value || !root) return
+        const popup = root.querySelector('.floating:not([inert])')
+        const selected = popup?.querySelector<HTMLButtonElement>('button[aria-pressed=true]:enabled')
+        const first = selected || popup?.querySelector<HTMLButtonElement>('button:enabled')
+        first?.focus()
+      })
+  }
+  // Both pages share the same surface and the + anchor. Return focus to
+  // the folder row when going back, or to the trigger when leaving the menu.
+  async function switchProjectMenu() {
+    const next = nestedProject ? 'more' : 'project'
+    menu = next
+    await tick()
+    if (!root || menu !== next) return
+    const item = next === 'more' ? '.project-entry' : 'button:enabled'
+    root.querySelector<HTMLButtonElement>('.floating:not([inert]) ' + item)?.focus()
+  }
+  function closeProjectMenu() {
+    root.querySelector<HTMLButtonElement>('[data-menu="' + menuAnchor + '"]')?.focus({
+      preventScroll: true,
+    })
+    menu = ''
   }
   function outside(e: PointerEvent) {
     escapeAt = -Infinity
@@ -311,7 +451,7 @@
     if (next === word) return
     word = next
     cursor = 0
-    const list = root.querySelector<HTMLElement>('.floating.wide')
+    const list = root.querySelector<HTMLElement>('.floating.wide:not([inert])')
     if (list) list.scrollTop = 0
   }
   function dismissMovedWord() {
@@ -325,7 +465,8 @@
     const prefix = position - word.length
     const value = word.startsWith('/') ? label : folder ? '@' + label : fileMention(label)
     const space = word.startsWith('@') && prefix > 0 && !/\s/.test(area.value[prefix - 1]) ? ' ' : ''
-    await replaceSelection(space + value + (folder ? '' : ' '), prefix, position)
+    const suffix = folder || /\s/.test(area.value[position] || '') ? '' : ' '
+    await replaceSelection(space + value + suffix, prefix, position, folder)
     if (folder) suggest()
   }
   function applyEdit(text: string) {
@@ -338,9 +479,15 @@
     if (ref) void replaceSelection('', ref.start, ref.end)
     else app.draft.files.splice(n - 1, 1)
   }
-  async function replaceSelection(value: string, start = area.selectionStart, end = area.selectionEnd) {
+  async function replaceSelection(
+    value: string,
+    start = area.selectionStart,
+    end = area.selectionEnd,
+    browsing = false,
+  ) {
     const patch = view.replace(start, end, value)
-    word = menu = dismissed = ''
+    if (!browsing) word = ''
+    menu = dismissed = ''
     resetRecall()
     applyEdit(patch.text)
     await tick()
@@ -348,9 +495,13 @@
     area.focus()
     area.setSelectionRange(patch.caret, patch.caret)
   }
-  function inputChanged() {
+  function inputChanged(e: Event) {
     resetRecall()
-    const patch = view.edit(area.value, area.selectionStart)
+    const patch = view.edit(
+      area.value,
+      area.selectionStart,
+      e instanceof InputEvent && e.inputType === 'deleteContentForward',
+    )
     applyEdit(patch.text)
     if (view.value !== area.value) {
       area.value = view.value
@@ -379,19 +530,16 @@
       area.setSelectionRange(edge, edge)
     }
   }
-  async function action(type: string, value: string) {
+  function changePermission(value: string) {
+    menu = ''
     if (
-      type === 'permission' &&
       value === 'bypassPermissions' &&
-      app.permission !== 'bypassPermissions'
+      (app.permission !== 'bypassPermissions' || !app.globalBypassConfirmed)
     ) {
-      menu = ''
       app.show('bypass')
       return
     }
-    if (type === 'permission' || type === 'model' || type === 'effort') await app.configure(type, value)
-    if (type === 'model') return
-    menu = ''
+    void app.configure('permission', value)
     area?.focus()
   }
   function cancel() {
@@ -543,7 +691,9 @@
         await replaceSelection(
           added.length === inline.length
             ? inline.join('')
-            : (start && !/\s/.test(area.value[start - 1]) ? ' ' : '') + inline.join(' ') + ' ',
+            : (start && !/\s/.test(area.value[start - 1]) ? ' ' : '') +
+                inline.join(' ') +
+                (/\s/.test(area.value[end] || '') ? '' : ' '),
           start,
           end,
         )
@@ -598,146 +748,167 @@
 </script>
 
 <svelte:window onpointerdown={outside} onkeydown={handleShortcut} />
-<div class="composer" bind:this={root} class:dragging>
+<div class="composer" bind:this={root} class:dragging inert={!!app.approvals.length}>
   {#if menu || (word && suggestions.length)}
-    <div
-      class="floating"
-      aria-busy={filesPending}
-      class:wide={!!word}
-      class:choice={menu === 'model'}
-      use:positionMenu={word ? 'hint' : menu}
-    >
-      {#if word}
-        {#each suggestions as item, i (item.label)}
+    {#key word ? 'hint' : menuAnchor}
+      <div
+        class="floating"
+        aria-busy={menu === 'model' ? app.configuring : filesPending}
+        class:wide={!!word}
+        class:choice={menu === 'model'}
+        use:positionMenu={word ? 'hint' : menuAnchor}
+        use:trackChoice={menu}
+        transition:menuSurface|global
+      >
+        {#if word}
+          {#each suggestions as item, i (item.label)}
+            <button
+              class="hint"
+              class:selected={i === cursor}
+              disabled={filesPending}
+              onclick={() => insert(item.label)}
+              title={[item.label, item.hint, item.desc].filter(Boolean).join(' ')}
+            >
+              {#if word.startsWith('@')}<File size={14} />{/if}
+              <span class="ellipsis">{item.label}</span>{#if item.hint}<small class="syntax ellipsis">
+                  {item.hint}
+                </small>{/if}<small class="ellipsis">{item.desc}</small>
+            </button>
+          {/each}
+          {#if word.startsWith('/') && app.status === 'off'}<button
+              onclick={() => {
+                menu = ''
+                word = ''
+                app.draft.text = ''
+                app.show('commands')
+              }}
+            >
+              <Command size={15} />{t('获取本机命令和技能', 'Get local commands and skills')}
+            </button>{/if}
+        {:else if menu === 'permission'}
+          {#each permissions() as [value, label, desc]}
+            {@const ModeIcon = permissionIcons[value] ?? Shield}
+            <button
+              class="option"
+              aria-pressed={app.permissionLabel === value}
+              disabled={app.configuring || (value === 'bypassPermissions' && app.bypassDisabled)}
+              onclick={() => changePermission(value)}
+            >
+              <ModeIcon class="mode-icon" size={15} aria-hidden="true" />
+              <div>{label}<small>{desc}</small></div>
+              {#if app.permissionLabel === value}<Check size={14} aria-hidden="true" />{/if}
+            </button>
+          {/each}
+        {:else if menu === 'model'}
+          <div class="section-label">{t('模型', 'Model')}</div>
+          {#each models as m}
+            {@const selected =
+              app.choice.model !== undefined
+                ? picking === m
+                : app.model
+                  ? m.value === app.model || (!models.some((x) => x.value === app.model) && active === m)
+                  : active === m}
+            <button
+              class="model-option"
+              aria-pressed={selected}
+              onclick={() => app.configure('model', m.value)}
+              title={named(m)}
+            >
+              <span class="ellipsis">{named(m)}</span>
+              <span class="spacer"></span>{#if selected}<Check size={15} />{/if}
+            </button>
+          {:else}
+            <p class="section-label">
+              {app.status === 'starting' ? t('正在读取模型…', 'Loading models…') : modelLabel}
+            </p>
+          {/each}
+          {#if efforts.length}
+            <div class="strength">
+              <div class="section-label">{t('推理强度', 'Reasoning effort')}</div>
+              <div class="steps">
+                {#each efforts as level}
+                  {@const selected = (app.choice.effort ?? effort) === level}
+                  <button
+                    class:chosen={selected}
+                    aria-pressed={selected}
+                    onclick={() => app.configure('effort', level)}
+                  >
+                    {levels()[level] || level}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        {:else if menu === 'project'}
           <button
-            class="hint"
-            class:selected={i === cursor}
-            disabled={filesPending}
-            onclick={() => insert(item.label)}
-            title={[item.label, item.hint, item.desc].filter(Boolean).join(' ')}
+            title={app.cwd}
+            onclick={() => {
+              closeProjectMenu()
+              invoke('explore', { cwd: app.cwd }).catch(app.fail)
+            }}
           >
-            {#if word.startsWith('@')}<File size={14} />{/if}
-            <span class="ellipsis">{item.label}</span>{#if item.hint}<small class="syntax ellipsis">
-                {item.hint}
-              </small>{/if}<small class="ellipsis">{item.desc}</small>
+            <FolderOpen size={16} />{t('在资源管理器中打开', 'Show in Explorer')}
           </button>
-        {/each}
-        {#if word.startsWith('/') && app.status === 'off'}<button
+          <button
+            onclick={() => {
+              closeProjectMenu()
+              void app.pick()
+            }}
+          >
+            <Folder size={16} />{app.started
+              ? t('打开其他项目', 'Open another project')
+              : t('切换项目', 'Switch project')}
+          </button>
+          <button
+            onclick={() => {
+              closeProjectMenu()
+              void app.history(app.cwd)
+            }}
+          >
+            <History size={16} />{t('项目历史', 'Project history')}
+          </button>
+        {:else if menu === 'more'}
+          <button onclick={() => attach()}>
+            <Paperclip size={16} />{t('添加图片或文件', 'Attach images or files')}
+          </button>
+          <button
+            onclick={async () => {
+              await replaceSelection(
+                area.selectionStart && !/\s/.test(area.value[area.selectionStart - 1]) ? ' @' : '@',
+              )
+              suggest()
+            }}
+          >
+            <AtSign size={16} />{t('引用项目文件', 'Mention project files')}
+          </button>
+          <button
             onclick={() => {
               menu = ''
-              word = ''
-              app.draft.text = ''
               app.show('commands')
             }}
           >
-            <Command size={15} />{t('获取本机命令和技能', 'Get local commands and skills')}
-          </button>{/if}
-      {:else if menu === 'permission'}
-        {#each permissions() as [value, label, desc]}
-          {@const ModeIcon = permissionIcons[value] ?? Shield}
-          <button
-            class="option"
-            aria-pressed={app.permission === value}
-            disabled={app.configuring || (value === 'bypassPermissions' && app.bypassDisabled)}
-            onclick={() => action('permission', value)}
-          >
-            <ModeIcon class="mode-icon" size={15} aria-hidden="true" />
-            <div>{label}<small>{desc}</small></div>
-            {#if app.permission === value}<Check size={14} aria-hidden="true" />{/if}
+            <Command size={16} />{t('命令与技能', 'Commands and skills')}
           </button>
-        {/each}
-      {:else if menu === 'model'}
-        <div class="section-label">{t('模型', 'Model')}</div>
-        {#each models as m}
-          {@const selected = app.model
-            ? m.value === app.model || (!models.some((x) => x.value === app.model) && active === m)
-            : active === m}
-          <button
-            class="model-option"
-            disabled={app.configuring}
-            onclick={() => action('model', m.value)}
-            title={named(m)}
-          >
-            <span class="ellipsis">{named(m)}</span>
-            <span class="spacer"></span>{#if selected}<Check size={15} />{/if}
-          </button>
-        {:else}
-          <p class="section-label">
-            {app.status === 'starting' ? t('正在读取模型…', 'Loading models…') : modelLabel}
-          </p>
-        {/each}
-        {#if efforts.length}
-          <div class="strength">
-            <div class="section-label">{t('推理强度', 'Reasoning effort')}</div>
-            <div class="steps">
-              {#each efforts as level}
-                <button
-                  class:chosen={app.actualEffort === level}
-                  aria-pressed={app.actualEffort === level}
-                  disabled={app.configuring}
-                  onclick={() => action('effort', level)}
-                >
-                  {levels()[level] || level}
-                </button>
-              {/each}
-            </div>
-          </div>
         {/if}
-      {:else if menu === 'project'}
-        <button
-          title={app.cwd}
-          onclick={() => {
-            menu = ''
-            invoke('explore', { cwd: app.cwd }).catch(app.fail)
-          }}
-        >
-          <FolderOpen size={16} />{t('在资源管理器中打开', 'Show in Explorer')}
-        </button>
-        <button
-          onclick={() => {
-            menu = ''
-            void app.pick()
-          }}
-        >
-          <Folder size={16} />{app.events.length
-            ? t('打开其他项目', 'Open another project')
-            : t('切换项目', 'Switch project')}
-        </button>
-        <button
-          onclick={() => {
-            menu = ''
-            void app.history(app.cwd)
-          }}
-        >
-          <History size={16} />{t('项目历史', 'Project history')}
-        </button>
-      {:else if menu === 'more'}
-        <button onclick={() => attach()}>
-          <Paperclip size={16} />{t('添加图片或文件', 'Attach images or files')}
-        </button>
-        <button
-          onclick={async () => {
-            await replaceSelection(
-              area.selectionStart && !/\s/.test(area.value[area.selectionStart - 1]) ? ' @' : '@',
-            )
-            suggest()
-          }}
-        >
-          <AtSign size={16} />{t('引用项目文件', 'Mention project files')}
-        </button>
-        <button
-          onclick={() => {
-            menu = ''
-            app.show('commands')
-          }}
-        >
-          <Command size={16} />{t('命令与技能', 'Commands and skills')}
-        </button>
-      {/if}
-    </div>
+        {#if app.started && menuAnchor === 'more'}
+          <div class="project-divider"></div>
+          <button
+            class="project-entry"
+            data-menu="project"
+            title={app.cwd}
+            aria-expanded={nestedProject}
+            aria-label={(nestedProject ? t('返回', 'Back') : t('项目', 'Project')) + ' · ' + app.cwd}
+            onclick={switchProjectMenu}
+          >
+            <Folder size={16} /><span class="ellipsis">{basename(app.cwd)}</span>
+            <ChevronRight size={14} />
+          </button>
+        {/if}
+      </div>
+    {/key}
   {/if}
   {#if showUsage && command}
-    <div class="usage" role="note">
+    <div class="usage" role="note" transition:disclose>
       <div class="syntax">{command.label} {command.hint}</div>
       {#if command.desc}<div class="usage-desc">{command.desc}</div>{/if}
       {#if command.options.length && !app.draft.text.slice(command.label.length).trim()}
@@ -758,12 +929,21 @@
       </button>
     </div>
   {/if}
-  <div class="shelf">
-    <button data-menu="project" class="project" title={app.cwd} onclick={() => toggle('project')}>
-      <Folder size={15} /><span class="ellipsis">{basename(app.cwd)}</span><ChevronDown size={12} />
-    </button>
-    <ActivityBar />
-  </div>
+  {#if !app.started}
+    <div class="shelf-slot" out:disclose>
+      <div class="shelf">
+        <button
+          data-menu="project"
+          aria-expanded={menu === 'project'}
+          class="project"
+          title={app.cwd}
+          onclick={(event) => toggle('project', event)}
+        >
+          <Folder size={15} /><span class="ellipsis">{basename(app.cwd)}</span><ChevronDown size={12} />
+        </button>
+      </div>
+    </div>
+  {/if}
   <div class="box">
     {#if app.draft.files.length}
       <ImageStrip files={app.draft.files} lang={app.lang} onremove={removeImage} />
@@ -772,6 +952,7 @@
       {#if view.files.length}
         <div bind:this={mirror} class="mirror" aria-hidden="true">
           {#each view.parts as p}{#if p.path || p.image}<mark
+                class="file-link"
                 data-image={p.image}
                 title={p.image ? app.draft.files[p.image - 1]?.name : p.path}
               >
@@ -803,21 +984,28 @@
         }}></textarea>
     </div>
     <div class="bar">
-      <button class="icon" data-menu="more" title={t('添加', 'Add')} onclick={() => toggle('more')}>
+      <button
+        class="icon"
+        data-menu="more"
+        aria-expanded={menuAnchor === 'more'}
+        title={t('添加', 'Add')}
+        onclick={(event) => toggle('more', event)}
+      >
         <Plus size={18} />
       </button>
       <button
         title={t('权限模式', 'Permissions') + ' · Shift+Tab / Alt+M'}
         aria-keyshortcuts="Shift+Tab Alt+M"
         data-menu="permission"
+        aria-expanded={menu === 'permission'}
         class="mode"
-        class:highRisk={app.permission === 'bypassPermissions'}
-        onclick={() => toggle('permission')}
+        class:highRisk={app.permissionLabel === 'bypassPermissions'}
+        onclick={(event) => toggle('permission', event)}
       >
         <CurrentModeIcon class="mode-icon" size={15} aria-hidden="true" /><span class="ellipsis">
-          {app.status === 'off' && app.permission === 'default'
-            ? t('权限', 'Permissions')
-            : permissions().find((p) => p[0] === app.permission)?.[1] || app.permission}
+          {permissions().find((p) => p[0] === app.permissionLabel)?.[1] ||
+            app.permissionLabel ||
+            t('权限', 'Permissions')}
         </span>
       </button>
       <div class="spacer"></div>
@@ -825,14 +1013,13 @@
       <button
         data-menu="model"
         class="model"
+        aria-busy={app.settingUp}
         aria-expanded={menu === 'model'}
-        onclick={() => toggle('model')}
+        onclick={(event) => toggle('model', event)}
         title={[modelLabel, effortLabel].filter(Boolean).join(' · ')}
       >
         <span class="ellipsis">{modelLabel}</span>
-        {#if effortLabel && app.status === 'ready' && active?.supportsEffort !== false}<span
-            class="effort"
-          >
+        {#if effortLabel}<span class="effort">
             {effortLabel}
           </span>{/if}
         <ChevronDown size={12} />
@@ -888,6 +1075,13 @@
     position: relative;
     container-type: inline-size;
   }
+  .shelf-slot {
+    display: flow-root;
+  }
+  .shelf-slot:global([inert]) .shelf {
+    opacity: 0;
+    transition: opacity 145ms var(--ease-out);
+  }
   .shelf {
     display: flex;
     align-items: center;
@@ -904,6 +1098,21 @@
     font-size: 13px;
     max-width: 85%;
     gap: 7px;
+  }
+  .project-divider {
+    margin: 4px 6px;
+    border-top: 1px solid var(--line);
+  }
+  .project-entry span {
+    max-width: 170px;
+    margin-right: auto;
+  }
+  .project-entry :global(svg:last-child) {
+    color: var(--muted);
+    transition: rotate 170ms var(--ease-out);
+  }
+  .project-entry[aria-expanded='true'] :global(svg:last-child) {
+    rotate: 180deg;
   }
   .bar .steer {
     background: var(--hover);
@@ -937,12 +1146,10 @@
     overflow: hidden !important;
   }
   mark {
-    color: transparent;
-    background: color-mix(in srgb, var(--ink) 8%, transparent);
-    border-radius: 4px;
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 8%, transparent);
-    box-decoration-break: clone;
-    -webkit-box-decoration-break: clone;
+    /* Keep currentColor for the shared underline. The textarea paints the glyphs. */
+    color: var(--ink);
+    -webkit-text-fill-color: transparent;
+    background: transparent;
   }
   textarea {
     position: relative;
@@ -959,9 +1166,6 @@
     min-height: 38px;
     max-height: 26vh;
     overflow: auto;
-  }
-  textarea::placeholder {
-    color: var(--subtle);
   }
   .bar {
     display: flex;
@@ -1011,7 +1215,7 @@
     color: var(--muted);
   }
   .bar .highRisk {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .bar .model {
     max-width: 46%;
@@ -1079,11 +1283,9 @@
     border-radius: 14px;
     overflow: auto;
     overscroll-behavior: contain;
-    animation: appear 0.11s;
   }
   .floating.wide {
     width: 100%;
-    animation: none;
   }
   .floating::-webkit-scrollbar-track {
     margin: 9px 0;
@@ -1176,8 +1378,11 @@
     color: var(--muted);
     border-radius: 7px;
   }
-  .steps button.chosen,
-  .steps button:hover {
+  .steps button:not(.chosen):enabled:hover {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--ink) 6%, var(--hover));
+  }
+  .steps button.chosen {
     background: var(--panel);
     color: var(--ink);
     box-shadow: 0 1px 3px #0001;

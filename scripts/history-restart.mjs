@@ -99,6 +99,7 @@ async function checkCombinedHistory(history) {
   await more.click()
   await checkRows(true)
   await more.click()
+  await history.getByText(hidden[0], { exact: true }).waitFor({ state: 'detached' })
   await checkRows(false)
 }
 
@@ -203,6 +204,10 @@ try {
     await session(beta).waitFor()
     await mode('recents').click()
     await session(alpha).waitFor()
+    const note = history.locator('.session').filter({ hasText: recent[1] })
+    await note.hover()
+    await note.locator('.pin-chat').click()
+    await history.locator('.pinned .main').filter({ hasText: recent[1] }).waitFor()
     assert.equal(await mode('recents').getAttribute('aria-pressed'), 'true')
   })
   await launch(async ({ toggle, history, mode, folder, session }) => {
@@ -214,6 +219,9 @@ try {
     )
     await session(alpha).waitFor()
     await session(beta).waitFor()
+    await history.locator('.pinned .main').filter({ hasText: recent[1] }).waitFor()
+    assert.equal(await history.locator('.session').filter({ hasText: recent[1] }).count(), 1)
+    await history.locator('.pinned-heading').click()
     await mode('projects').click()
     await folder(alpha).waitFor()
     assert.equal(await mode('projects').getAttribute('aria-pressed'), 'true')
@@ -232,12 +240,18 @@ try {
     await toggle.click()
     await history.waitFor({ state: 'hidden' })
   })
-  await launch(async ({ mode, folder }) => {
+  await launch(async ({ mode, folder, history }) => {
     await folder(alpha).waitFor()
+    const pins = history.locator('.pinned-heading')
+    assert.equal(await pins.getAttribute('aria-expanded'), 'false')
+    await pins.click()
+    await history.locator('.pinned .main').filter({ hasText: recent[1] }).waitFor()
     assert.equal(await mode('projects').getAttribute('aria-pressed'), 'true')
     assert.equal(await folder(alpha).getAttribute('aria-expanded'), 'false')
   }, true)
-  console.log('PASS: history mode and individual project collapse state survived a full restart.')
+  console.log(
+    'PASS: shared pins, history mode, pinned and project section collapse survived full restarts.',
+  )
 } finally {
   assert.equal(dirname(root), temp)
   assert.ok(basename(root).startsWith('ccg-history-restart-'))

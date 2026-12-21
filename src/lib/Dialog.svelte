@@ -1,32 +1,27 @@
 <script module lang="ts">
   import { invoke } from '@tauri-apps/api/core'
 
-  // Reopening settings while Explorer is being updated must not start a competing read.
-  let menuEnabled = $state<boolean>()
+  // Fresh installs enable the menu. Share the saved preference and any pending
+  // write across dialog mounts without launching PowerShell to open Settings.
+  const menuKey = 'cf:explorerMenu'
+  let menuEnabled = $state(localStorage.getItem(menuKey) !== '0')
   let menuTarget = $state<boolean>()
-  let menuBusy = $state(false)
+  const menuBusy = $derived(menuTarget !== undefined)
   let menuFailed = $state(false)
 
-  async function syncExplorerMenu(enabled?: boolean, chinese = false) {
+  async function setExplorerMenu(enabled: boolean, chinese: boolean) {
     if (menuBusy) return
-    menuBusy = true
     menuTarget = enabled
     menuFailed = false
     try {
-      if (enabled === undefined) {
-        menuEnabled = await invoke<boolean>('explorer_menu')
-      } else {
-        menuEnabled = await invoke<boolean>('set_explorer_menu', { enabled, chinese })
-        menuFailed = menuEnabled !== enabled
-      }
+      const result = await invoke<boolean>('set_explorer_menu', { enabled, chinese })
+      if (result !== enabled) throw new Error('Explorer menu change was not applied')
+      menuEnabled = enabled
+      localStorage.setItem(menuKey, enabled ? '1' : '0')
     } catch {
-      // A failed write may already have changed part of the menu.
-      menuEnabled =
-        enabled === undefined ? undefined : await invoke<boolean>('explorer_menu').catch(() => undefined)
       menuFailed = true
     } finally {
       menuTarget = undefined
-      menuBusy = false
     }
   }
 </script>
@@ -47,6 +42,7 @@
     ShieldCheck,
   } from 'lucide-svelte'
   import RunIcon from './RunIcon.svelte'
+  import { surface } from './motion'
   import { kernel } from './kernel.svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
@@ -66,9 +62,10 @@
     pending = $state(false),
     target = $state(''),
     query = $state('')
+  const search = $derived(query.trim().replace(/^\//, '').toLowerCase())
   let commands = $derived(
     [...new Map([...(app.caps.commands || []), ...builtin()].map((c) => [c.name, c])).values()].filter(
-      (c) => c.name.toLowerCase().includes(query.toLowerCase()),
+      (c) => c.name.toLowerCase().includes(search) || c.description?.toLowerCase().includes(search),
     ),
   )
   const categories: Record<string, string> = {
@@ -90,7 +87,16 @@
   const updateHint = $derived(
     kernel.message && (kernel.retry || kernel.result === 'updated')
       ? t(kernel.message[0], kernel.message[1])
-      : '',
+      : kernel.release?.available
+        ? t('更新到 ', 'Update to ') + kernel.release.latest
+        : '',
+  )
+  const checkHint = $derived(
+    kernel.checkFailed
+      ? t('检查失败，单击重试', 'Check failed. Click to retry.')
+      : kernel.checking
+        ? t('正在检查更新', 'Checking for updates')
+        : t('检查更新', 'Check for updates'),
   )
   const usage = $derived(app.modelWindow)
   const ctx = $derived(app.context ?? app.summary)
@@ -99,7 +105,7 @@
     const now = performance.now()
     if (menuBusy || now - lastMenuClick < 250) return
     lastMenuClick = now
-    void syncExplorerMenu(menuEnabled === undefined ? undefined : !menuEnabled, app.lang === 'zh')
+    void setExplorerMenu(!menuEnabled, app.lang === 'zh')
   }
   function close() {
     if (app.rewindPending) return
@@ -114,7 +120,7 @@
   let previewError = $state(false)
   onMount(() => {
     dialog.showModal()
-    if (app.panel === 'settings') void syncExplorerMenu()
+    if (app.panel === 'commands') dialog.querySelector('input')?.focus()
     if (app.panel === 'rewind') {
       if (app.rewindTarget) void startRewind(app.rewindTarget)
       else dialog?.querySelector<HTMLButtonElement>('.entry')?.focus()
@@ -202,6 +208,11 @@
 
 <dialog
   bind:this={dialog}
+  transition:surface|global={'dialog'}
+  onintrostart={() => {
+    if (!dialog.open) dialog.showModal()
+  }}
+  onoutrostart={() => dialog.close()}
   onkeydown={rewindKeys}
   oncancel={(e) => {
     e.preventDefault()
@@ -218,7 +229,11 @@
         <X size={18} />
       </button>
     </div>
-    <div class="body" class:settings={app.panel === 'settings'}>
+    <div
+      class="body"
+      class:commands={app.panel === 'commands'}
+      class:settings={app.panel === 'settings'}
+    >
       {#if app.error}<button class="err" onclick={() => (app.error = '')}>
           {app.error}
           <X size={14} />
@@ -253,45 +268,38 @@
           </div>
           <div class="menu-controls" aria-busy={menuBusy}>
             <div role="status" id="explorer-status">
-              {#if menuFailed}
-                {menuEnabled === undefined
-                  ? t('读取失败', 'Could not load')
-                  : t('切换失败', 'Update failed')}
-              {/if}
+              {#if menuFailed}{t('切换失败', 'Update failed')}{/if}
             </div>
-            {#if menuEnabled !== undefined || !menuFailed}
-              <button
-                class="menu-switch"
-                role="switch"
-                aria-labelledby="explorer-label"
-                aria-describedby="explorer-status"
-                aria-checked={menuTarget ?? menuEnabled ?? false}
-                aria-disabled={menuBusy}
-                disabled={menuEnabled === undefined}
-                onclick={changeExplorerMenu}
-              >
-                <span class="switch-track" class:unknown={menuEnabled === undefined}>
-                  {#if menuEnabled === undefined}
-                    <RunIcon state="running" label={t('正在读取', 'Checking')} />
-                  {:else}
-                    <span class="switch-thumb">
-                      {#if menuBusy}
-                        <LoaderCircle class="spin" size={10} aria-label={t('正在设置', 'Saving')} />
-                      {/if}
-                    </span>
+            <button
+              class="menu-switch"
+              role="switch"
+              aria-labelledby="explorer-label"
+              aria-describedby="explorer-status"
+              aria-checked={menuTarget ?? menuEnabled}
+              aria-disabled={menuBusy}
+              onclick={changeExplorerMenu}
+            >
+              <span class="switch-track">
+                <span class="switch-thumb">
+                  {#if menuBusy}
+                    <LoaderCircle class="spin" size={10} aria-label={t('正在设置', 'Saving')} />
                   {/if}
                 </span>
-              </button>
-            {:else}
-              <button
-                class="icon"
-                aria-label={t('重新读取资源管理器右键菜单', 'Retry checking Explorer context menu')}
-                onclick={changeExplorerMenu}
-              >
-                <RotateCw size={15} />
-              </button>
-            {/if}
+              </span>
+            </button>
           </div>
+        </div>
+        <div class="line notifications">
+          <div id="notification-label" class="ellipsis">{t('系统通知', 'System notifications')}</div>
+          <button
+            class="menu-switch"
+            role="switch"
+            aria-labelledby="notification-label"
+            aria-checked={app.notifications}
+            onclick={() => app.setNotifications(!app.notifications)}
+          >
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </button>
         </div>
         <div class="line kernel">
           <div class="kernel-name">
@@ -301,8 +309,25 @@
             </span>
           </div>
           <button
+            class="icon kernel-check"
+            disabled={kernel.reading || kernel.updating || kernel.checking}
+            aria-label={checkHint}
+            aria-busy={kernel.checking}
+            title={checkHint}
+            onclick={() => void kernel.refresh('force')}
+          >
+            {#if kernel.checking}
+              <RunIcon state="running" label={checkHint} />
+            {:else if kernel.checkFailed}
+              <AlertTriangle size={15} />
+            {:else}
+              <RotateCw size={15} />
+            {/if}
+          </button>
+          <button
             class="soft kernel-update"
-            disabled={kernel.reading || kernel.updating}
+            class:current={kernel.current}
+            disabled={kernel.reading || kernel.updating || kernel.current}
             aria-busy={kernel.updating}
             aria-describedby={updateHint ? 'kernel-detail' : undefined}
             onclick={() => void kernel.update()}
@@ -318,6 +343,10 @@
                   : kernel.result === 'current'
                     ? t('已是最新', 'Up to date')
                     : t('未变更', 'No change')}
+              {:else if kernel.release?.available}
+                <span class="ellipsis">{t('更新至 ', 'Update ')}{kernel.release.latest}</span>
+              {:else if kernel.release}
+                <Check size={15} />{t('已是最新', 'Up to date')}
               {:else}
                 <Download size={14} />{t('更新内核', 'Update CLI')}
               {/if}
@@ -357,8 +386,8 @@
         <div class="callout"><AlertTriangle size={17} />{app.cwd}</div>
         <p>
           {t(
-            'Claude Code 可以直接执行命令、编辑和删除文件，无需逐次确认。再次打开此项目时也将沿用，直到你选择其他权限模式。仅在信任且隔离的环境中使用。',
-            'Claude Code can run commands, edit and delete files without asking. This choice also applies when you reopen this project until you select another mode. Use only in a trusted, isolated environment.',
+            'Claude Code 可以直接执行命令、编辑和删除文件，无需逐次确认。在所有已信任的项目中新建或恢复会话时，都将沿用此模式，直到你手动选择其他权限模式。请仅在隔离环境中使用。',
+            'Claude Code can run commands, edit and delete files without asking. New and resumed sessions in all trusted projects will use this mode until you choose another. Use only in an isolated environment.',
           )}
         </p>
         <div class="end">
@@ -370,7 +399,7 @@
               void app.configure('permission', 'bypassPermissions')
             }}
           >
-            {t('允许并记住此项目', 'Allow and remember for this project')}
+            {t('允许并全局记住', 'Allow and remember globally')}
           </button>
         </div>
       {:else if app.panel === 'native'}
@@ -390,11 +419,19 @@
           </button>
         </div>
       {:else if app.panel === 'commands'}
-        <input bind:value={query} placeholder={t('搜索命令或技能', 'Find commands and skills')} />
+        <input
+          aria-label={t('搜索命令或技能', 'Find commands and skills')}
+          bind:value={query}
+          placeholder={t('搜索命令或技能', 'Find commands and skills')}
+        />
         {#each commands as c}
           <button class="entry item" onclick={() => put(c.name)}>
             <span>/{c.name}</span><small>{c.description || ''}</small>
           </button>
+        {:else}
+          <p class="no-matches" role="status">
+            {t('没有匹配的命令或技能', 'No matching commands or skills')}
+          </p>
         {/each}
       {:else if app.panel === 'context'}
         <div class="line usage-total">
@@ -521,20 +558,31 @@
 <style>
   dialog {
     color: var(--ink);
+    --veil: #26231c38;
+  }
+  .pad {
     border: 1px solid var(--line);
     border-radius: 20px;
     width: min(92vw, 482px);
-    padding: 0;
     background: var(--panel);
     box-shadow: 0 24px 90px #0002;
     overflow: hidden;
-    animation: appear 0.13s;
-  }
-  dialog::backdrop {
-    background: #26231c38;
-  }
-  .pad {
     padding: 20px 12px 20px 23px;
+    translate: 0 7px;
+    scale: 0.986;
+    transition:
+      translate var(--modal-time) var(--ease-out),
+      scale var(--modal-time) var(--ease-out);
+  }
+  dialog[open] .pad {
+    translate: 0 0;
+    scale: 1;
+  }
+  @starting-style {
+    dialog[open] .pad {
+      translate: 0 7px;
+      scale: 0.986;
+    }
   }
   .err {
     color: var(--red);
@@ -570,9 +618,13 @@
     max-height: 72vh;
   }
   .settings .line {
+    min-height: 36px;
+  }
+  .settings .line:has(.seg) {
     min-height: 40px;
   }
-  .explorer-menu {
+  .explorer-menu,
+  .notifications {
     height: 40px;
   }
   .menu-controls {
@@ -615,19 +667,15 @@
   .menu-switch[aria-checked='true'] .switch-track {
     background: var(--ink);
   }
-  .menu-switch[aria-disabled='false']:hover .switch-track {
+  .menu-switch:enabled:hover .switch-track {
     background: color-mix(in srgb, var(--ink) 40%, var(--panel));
   }
-  .menu-switch[aria-disabled='false'][aria-checked='true']:hover .switch-track {
+  .menu-switch:enabled[aria-checked='true']:hover .switch-track {
     background: color-mix(in srgb, var(--ink) 86%, var(--panel));
   }
   .menu-switch:focus-visible .switch-track {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-  }
-  .switch-track.unknown {
-    background: var(--hover);
-    justify-content: center;
   }
   .switch-thumb {
     display: grid;
@@ -674,6 +722,11 @@
     padding: 4px 8px;
     font-size: 13px;
   }
+  button.kernel-update.current {
+    background: transparent;
+    color: var(--muted);
+    opacity: 1;
+  }
   .kernel-status {
     display: flex;
     width: 100%;
@@ -697,9 +750,6 @@
     pointer-events: none;
     visibility: hidden;
     opacity: 0;
-    transition:
-      opacity 0.12s,
-      visibility 0.12s;
   }
   .kernel-update:is(:hover, :focus-visible) + #kernel-detail {
     visibility: visible;
@@ -727,7 +777,7 @@
     max-width: 80%;
   }
   .line b {
-    font-weight: 550;
+    font-weight: var(--heading-weight);
   }
   .line.usage-total {
     font-size: 16px;
@@ -800,6 +850,22 @@
     text-align: left;
     padding: 7px 9px;
     white-space: normal;
+  }
+  .commands {
+    height: min(460px, 60vh);
+    scroll-padding-top: 48px;
+  }
+  .commands input {
+    position: sticky;
+    top: 0;
+    background: var(--panel);
+  }
+  .commands input:focus {
+    border-color: var(--subtle);
+  }
+  .no-matches {
+    margin: 28px 0;
+    text-align: center;
   }
   .item {
     align-items: start;

@@ -9,8 +9,12 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const reporting = thread.locator('.status').filter({ hasText: /Reporting|正在汇报/ })
   const bottomSpace = () =>
     thread.evaluate((el) => {
+      // The trailing space moves between the thread and its parent. Measure
+      // the actual pinned reply against the visible edge above the composer.
+      const viewport = el.closest('.scroll')
+      if (viewport.scrollHeight <= viewport.clientHeight) throw Error('Test needs a scrolling reply')
       const last = Array.from(el.querySelectorAll('.prose')).at(-1)
-      return el.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom
+      return viewport.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom
     })
   async function send(text) {
     await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
@@ -30,11 +34,17 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   await page.keyboard.press('Control+,')
   await page.getByText('English', { exact: true }).click()
   await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 720, height: 480 })
   for (const reducedMotion of ['no-preference', 'reduce']) {
     await page.emulateMedia({ reducedMotion })
     await send('CCG_STABLE_STREAM_TEST')
     await reporting.waitFor()
     await thread.locator('.prose p').filter({ hasText: '在保留已完成段落' }).waitFor()
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector('.thread')?.closest('.scroll')
+      return viewport && viewport.scrollHeight > viewport.clientHeight
+    })
+    assert.ok(await reporting.isVisible())
     const space = await bottomSpace()
     const data = []
     for (let n = 0; n < 10; n++) {
@@ -63,6 +73,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     await page.waitForTimeout(500)
     assert.deepEqual(await ranges(), [])
     const after = await bottomSpace()
+    console.log(reducedMotion, 'Reply bottom gap', space, 'to', after)
     assert.ok(Math.abs(after - space) < 1, 'Reply shifted as status cleared: ' + space + ' to ' + after)
     await page.keyboard.press('Control+n')
     await page.locator('.center').waitFor()

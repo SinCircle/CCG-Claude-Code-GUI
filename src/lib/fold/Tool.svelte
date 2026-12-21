@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChevronDown, PanelRightOpen } from 'lucide-svelte'
   import ToolIcon from './ToolIcon.svelte'
+  import { disclose } from '../motion'
   import { outputImages, outputText, type Action, type Lang } from './feed'
   import {
     toolGlyph,
@@ -12,7 +13,8 @@
     writeTool,
   } from './detail'
   import { workflowMeta } from '../workflowMeta'
-  import { previewFile } from './preview'
+  import { previewFile, readImageFile, type writePreview } from './preview'
+  import { projectImage } from './fileLinks'
   import ToolInput from './ToolInput.svelte'
   import Copy from './Copy.svelte'
   import { ui } from '../session.svelte'
@@ -23,14 +25,18 @@
     item,
     lang,
     active = false,
-    preview = false,
+    preview,
+    imagePreview,
+    compact = false,
     cwd,
     oninspect,
   }: {
     item: Action
     lang: Lang
     active?: boolean
-    preview?: boolean
+    preview?: ReturnType<typeof writePreview>
+    imagePreview?: ReturnType<typeof readImageFile>
+    compact?: boolean
     cwd: string
     oninspect?: () => void
   } = $props()
@@ -39,7 +45,9 @@
   const zh = $derived(lang === 'zh')
   const input = $derived(toolInput(item))
   const name = $derived(toolName(item.name, lang))
-  const rawOutput = $derived(outputText(item.output, lang, item.error))
+  const featured = $derived(!!preview || !!imagePreview)
+  const image = $derived(imagePreview ?? (open ? readImageFile(item, cwd) : undefined))
+  const rawOutput = $derived(outputText(item.output, lang, item.error, !!image))
   const output = $derived.by(() => {
     const text = toolReceipt(item, rawOutput, lang)
     if (item.role !== 'tool' || (item.name !== 'Agent' && item.name !== 'Task')) return text
@@ -56,7 +64,9 @@
   )
   const writing = $derived(item.role === 'tool' && item.name === 'Write')
   const glyph = $derived(toolGlyph(item, input))
-  const file = $derived(preview || glyph === 'Memory' ? previewFile(item, cwd, input) : undefined)
+  const file = $derived(
+    preview?.file ?? imagePreview ?? (glyph === 'Memory' ? previewFile(item, cwd, input) : undefined),
+  )
   const heading = $derived.by(() => {
     if (item.role === 'agentText')
       return { field: 'answer', text: output, summary: output.slice(0, 175) }
@@ -74,7 +84,6 @@
       ? [zh ? '写入' : name, open ? heading.text : heading.summary].filter(Boolean).join(' ')
       : undefined,
   )
-  const copy = $derived(heading.field && !(heading.field === 'description' && input.command))
   const progress = $derived.by(() => {
     const text = item.progress
     if (!text || text === output || text === heading.text) return ''
@@ -84,6 +93,13 @@
     if (/^Dynamic workflow "[\s\S]*" completed\.?$/i.test(text)) return zh ? '已完成' : 'Completed'
     return text
   })
+  // Keep the copy action with the result. The expanded heading remains
+  // selectable, including when it wraps over several lines.
+  const copyHeading = $derived(
+    heading.field &&
+      !(heading.field === 'description' && input.command) &&
+      (item.role === 'agentText' || (!output && !progress)),
+  )
   const workflowInfo = $derived.by(() => {
     if (!workflow) return progress || (workflowLaunch(item, rawOutput) ? output : '')
     const state = workflow.state
@@ -105,7 +121,31 @@
       .filter(Boolean)
       .join(' · ')
   })
-  const images = $derived(outputImages(item.output))
+  // Prefer Claude's exact snapshot. Archived tool fields can be shortened,
+  // so an open Read may need the current, project-local image instead.
+  let broken = $state.raw<string[]>([])
+  const snapshots = $derived(outputImages(item.output).filter((src) => !broken.includes(src)))
+  let local = $state.raw<{ call: Action; src?: string }>()
+  $effect(() => {
+    local = undefined
+    if (!image || snapshots.length) return
+    const call = item
+    let current = true
+    void projectImage(cwd, image.path)
+      .catch(() => undefined)
+      .then((src) => {
+        if (current) local = { call, src }
+      })
+    return () => {
+      current = false
+    }
+  })
+  const fallback = $derived(local?.call === item ? local : undefined)
+  const images = $derived(fallback?.src ? [fallback.src] : snapshots)
+  function unavailable(src: string) {
+    if (fallback?.src === src) local = { call: item }
+    else if (snapshots.includes(src)) broken = [...broken, src]
+  }
   function toggle(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
     // Dragging over the expanded value also fires a pointer click. Keep the
     // selection intact, but always let Enter and Space toggle the button.
@@ -134,7 +174,7 @@
 {/snippet}
 
 <div class="tool" style:margin-left={Math.min(item.depth, 5) * 15 + 'px'}>
-  {#if !preview}
+  {#if !featured}
     <div class="tool-row">
       <button
         type="button"
@@ -148,6 +188,7 @@
               ? heading.summary
               : heading.text) || (writing ? undefined : name)}
       >
+        <span class="arrow"><ChevronDown size={13} /></span>
         <span class="icon"><ToolIcon name={glyph} {active} /></span>
         {#if !writing}<span class="name">{name}</span>{/if}
         <span class="detail" class:mono class:destination={!open && path && writeTool(item.name)}>
@@ -169,9 +210,8 @@
             {open ? heading.text : heading.summary}
           {/if}
         </span>
-        <span class="arrow"><ChevronDown size={13} /></span>
       </button>
-      {#if open && copy}
+      {#if open && copyHeading}
         <span class="copy"><Copy {lang} text={heading.text} /></span>
       {/if}
       {#if item.name === 'Workflow' && item.toolUseId}
@@ -207,29 +247,46 @@
       {/if}
     </div>
   {/if}
-  {#if (open || preview) && item.role !== 'agentText'}
-    <div class="body" class:preview>
-      {#if item.role === 'tool'}<ToolInput {item} {lang} inline={heading.field} />{/if}
-      {#if item.name === 'Workflow' && !item.error}
-        {#if workflowInfo}<p class="workflow-progress">{workflowInfo}</p>{/if}
-        {#if output && !workflowLaunch(item, rawOutput) && output !== heading.text && output !== progress}{@render details(
-            zh ? '结果' : 'Result',
-            output,
-          )}{/if}
-      {:else}
-        {#if progress}
-          {@render details(zh ? '进度' : 'Progress', progress)}
-        {/if}
-        {#if output}
-          {@render details(zh ? '结果' : 'Output', output)}
+  {#if (open || featured) && item.role !== 'agentText'}
+    <div class="body" class:preview={featured} class:compact transition:disclose={featured}>
+      {#if !compact}
+        {#if item.role === 'tool'}<ToolInput {item} {lang} {preview} inline={heading.field} />{/if}
+        {#if item.name === 'Workflow' && !item.error}
+          {#if workflowInfo}<p class="workflow-progress">{workflowInfo}</p>{/if}
+          {#if output && !workflowLaunch(item, rawOutput) && output !== heading.text && output !== progress}{@render details(
+              zh ? '结果' : 'Result',
+              output,
+            )}{/if}
+        {:else}
+          {#if progress}
+            {@render details(zh ? '进度' : 'Progress', progress)}
+          {/if}
+          {#if output}
+            {@render details(zh ? '结果' : 'Output', output)}
+          {/if}
         {/if}
       {/if}
       {#each images as src}
-        <button type="button" data-zoomable class="picture">
-          <img {src} loading="lazy" alt={zh ? '工具返回的图片' : 'Image from tool'} />
+        <button
+          type="button"
+          data-zoomable
+          class="picture"
+          class:inline-image={!!image}
+          data-file-path={image?.path}
+          aria-label={(zh ? '放大图片' : 'Enlarge image') + (image ? ' ' + image.name : '')}
+          title={fallback ? (zh ? '当前文件预览' : 'Current file preview') : undefined}
+        >
+          <img
+            {src}
+            onerror={() => unavailable(src)}
+            loading={featured ? 'eager' : 'lazy'}
+            alt={image?.name || (zh ? '工具返回的图片' : 'Image from tool')}
+          />
         </button>
       {/each}
-      {#if !preview && !output && !images.length && !item.progress && !workflowInfo}
+      {#if image && !compact && fallback && !fallback.src}
+        <p>{zh ? '图片无法预览' : 'Image unavailable'}</p>
+      {:else if !featured && !image && !output && !images.length && !item.progress && !workflowInfo}
         <p>
           {item.error
             ? zh
@@ -275,11 +332,16 @@
     min-height: 22px;
     display: flex;
     align-items: flex-start;
-    width: 100%;
     min-width: 0;
     gap: 7px;
     text-align: start;
-    padding: 0 5px;
+    margin-inline-start: -7px;
+    padding: 0 5px 0 2px;
+    width: calc(100% + 7px);
+    max-width: calc(100% + 7px);
+  }
+  .line > .arrow {
+    margin-inline-end: -4px;
   }
   .icon {
     display: grid;
@@ -332,7 +394,7 @@
     vertical-align: top;
   }
   .body {
-    padding: 3px 6px 8px 24px;
+    padding: 3px 6px 8px 37px;
     min-width: 0;
   }
   .body:empty {
@@ -344,6 +406,14 @@
     max-width: 100%;
     cursor: zoom-in;
     background: transparent;
+  }
+  .body.compact {
+    padding: 0;
+  }
+  .compact img {
+    max-height: min(28vh, 180px);
+    outline: 1px solid var(--line);
+    outline-offset: -1px;
   }
   img {
     display: block;

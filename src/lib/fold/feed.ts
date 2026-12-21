@@ -17,6 +17,7 @@ export type TextRow = {
   manualCompact?: boolean
   uuid?: string
   steer?: boolean
+  endTurnId?: string
   timestamp?: number
   through?: number
 }
@@ -46,7 +47,6 @@ export type Group = {
 }
 export type Row = (Group | TextRow) & {
   completion?: { duration?: number; more?: boolean }
-  backgroundTurn?: boolean
 }
 export function liveGroupFor(rows: TimelineRow[], busy: boolean): Group | undefined {
   if (!busy) return
@@ -96,14 +96,14 @@ export function printable(value: unknown): string {
   return value == null ? '' : formatValue(value, 'en')
 }
 
-export function outputText(value: unknown, lang: Lang, error = false): string {
+export function outputText(value: unknown, lang: Lang, error = false, imageFallback = false): string {
   const blocks = Array.isArray(value) ? value : [value]
   const text = blocks
     .map((v) => {
       if (v == null) return ''
       if (v.type === 'text' && typeof v.text === 'string') return v.text
       if (v.type === 'image')
-        return imageUrl(v) ? '' : lang === 'zh' ? '图片无法预览' : 'Image unavailable'
+        return imageFallback || imageUrl(v) ? '' : lang === 'zh' ? '图片无法预览' : 'Image unavailable'
       if (v.type === 'document') return v.title || (lang === 'zh' ? '文档' : 'Document')
       if (v.type === 'tool_reference') return v.tool_name
       return formatValue(v, lang)
@@ -365,7 +365,20 @@ export class Feed {
     }
   }
 
+  // History has no result envelopes. A task receipt can update a tool far
+  // above the reply (notably Workflow), without creating a new row here.
+  private finishReport(nextId?: string) {
+    const i = this.rows.length - 1
+    const last = this.rows[i]
+    if (last?.kind !== 'assistant' || last.completion || last.error) return
+    if (nextId && (!last.endTurnId || last.endTurnId === nextId)) return
+    this.rows[i] = { ...last, completion: {} }
+    this.changed = Math.min(this.changed, i)
+  }
+
   private assistant(parent: string, event: any, content: any[]) {
+    const id = event.message?.id
+    if (!parent && id) this.finishReport(id)
     const stream = this.streams.get(parent)
     const matches = stream && (!stream.id || !event.message?.id || event.message.id === stream.id)
     content.forEach((b, i) => {
@@ -381,7 +394,11 @@ export class Feed {
         block.path = undefined
       }
       if (b.type === 'text' && typeof b.text === 'string') {
-        this.prose(parent, b.text, block?.ref, !!event.isApiErrorMessage || !!event.error)
+        const ref = this.prose(parent, b.text, block?.ref, !!event.isApiErrorMessage || !!event.error)
+        if (!parent && id && ref && event.message.stop_reason === 'end_turn') {
+          const row = this.rows[ref.row]
+          if (row.kind === 'assistant') row.endTurnId = id
+        }
       } else if (b.type.endsWith('tool_use')) this.tool(parent, b)
       else if (b.type === 'thinking' || b.type === 'redacted_thinking') {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
@@ -405,6 +422,7 @@ export class Feed {
     if (internalPrompt(e) && !text.startsWith('<task-notification>')) return
     if (parent || text.startsWith('<task-notification>')) {
       const task = text.startsWith('<task-notification>')
+      if (!parent && task) this.finishReport()
       const progress = task ? text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim() : undefined
       const output = task ? text.match(/<result>([\s\S]*?)<\/result>/)?.[1]?.trim() : text
       // An archived workflow has a launch receipt and a later notification.
@@ -415,17 +433,13 @@ export class Feed {
         this.patch(ref, { progress, done: true, error: /<status>failed<\/status>/.test(text) })
         return
       }
-      const activity = this.add(parent, {
+      this.add(parent, {
         role: 'activity',
         name: parent ? 'Agent' : 'Task',
         progress,
         output,
         done: true,
       })
-      // A notification after a finished response can prompt an autonomous
-      // reply in archived logs, which lack live result envelopes.
-      if (!parent && task && this.rows[activity.row - 1]?.kind === 'assistant')
-        this.rows[activity.row].backgroundTurn = true
       return
     }
     if (

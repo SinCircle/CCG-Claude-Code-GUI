@@ -5,17 +5,20 @@
   import { toolInput, writeTool } from './detail'
   import Copy from './Copy.svelte'
   import Changes from './Changes.svelte'
+  import type { writePreview } from './preview'
   import Markdown from './Markdown.svelte'
 
   let {
     item,
     lang,
     review = false,
+    preview,
     inline = '',
   }: {
     item: Action
     lang: Lang
     review?: boolean
+    preview?: ReturnType<typeof writePreview>
     inline?: string
   } = $props()
   const zh = $derived(lang === 'zh')
@@ -187,7 +190,7 @@
           : 'Empty file content'}
     </p>
   {:else}
-    <Changes {lang} {item} />
+    <Changes {lang} {item} {preview} />
   {/if}
 {:else if plan}
   <div class="plan"><Markdown text={plan} {lang} /></div>
@@ -204,7 +207,7 @@
   {/each}
 {/if}
 {#if fields.length}
-  <dl>
+  <dl class:mcp={review && item.name.startsWith('mcp__')}>
     {#each fields as [key, value]}
       <div class:alert={key === 'dangerouslyDisableSandbox' && value === true}>
         <dt>{label(key)}</dt>
@@ -235,7 +238,7 @@
   }
   .workflow strong {
     font-size: 14px;
-    font-weight: 550;
+    font-weight: var(--heading-weight);
   }
   .workflow p {
     margin: 3px 0;
@@ -357,7 +360,7 @@
     color: var(--muted);
   }
   .question p {
-    font-weight: 580;
+    font-weight: var(--heading-weight);
     margin-bottom: 4px;
   }
   dl {
@@ -384,6 +387,17 @@
     white-space: pre-wrap;
     color: var(--ink);
     min-width: 0;
+  }
+  .mcp > div {
+    display: grid;
+    grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+    padding-block: 6px;
+    margin: 0;
+  }
+  .mcp dt {
+    min-width: 0;
+    max-width: none;
   }
   .alert,
   .alert dt,

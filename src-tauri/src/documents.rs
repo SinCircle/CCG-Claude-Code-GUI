@@ -1,4 +1,5 @@
-//! Read-only previews of user-selected files. Never invoke their file associations.
+//! Local file previews. Only an explicit open_document action invokes an association.
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use std::{
@@ -19,7 +20,13 @@ use windows_sys::Win32::{
         Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE},
     },
-    UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+    UI::{
+        Shell::{
+            ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteExW,
+            SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+        },
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    },
 };
 
 const MAX_TEXT: u64 = 2 * 1024 * 1024;
@@ -154,15 +161,9 @@ fn decode(bytes: Vec<u8>) -> Option<String> {
     Some(text)
 }
 
-fn format(path: &Path, head: &[u8]) -> &'static str {
+fn format(head: &[u8]) -> &'static str {
     if head.starts_with(b"%PDF-") {
         "pdf"
-    } else if head.starts_with(b"PK\x03\x04")
-        && path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
-    {
-        "docx"
     } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
         "png"
     } else if head.starts_with(b"\xff\xd8\xff") {
@@ -205,7 +206,7 @@ fn preview(cwd: &str, value: &str) -> Result<Document> {
     }
     let mut bytes = vec![0; meta.len().min(16) as usize];
     file.read_exact(&mut bytes).map_err(io_error)?;
-    let kind = format(&doc.path, &bytes);
+    let kind = format(&bytes);
     let limit = if kind == "text" { MAX_TEXT } else { MAX_MEDIA };
     if meta.len() > limit {
         return Ok(doc);
@@ -222,7 +223,7 @@ fn preview(cwd: &str, value: &str) -> Result<Document> {
             Some(text) => ("text", text),
             None => ("binary", String::new()),
         },
-        "pdf" | "docx" => (kind, STANDARD.encode(bytes)),
+        "pdf" => (kind, STANDARD.encode(bytes)),
         mime => {
             let mut uri = format!("data:image/{mime};base64,");
             STANDARD.encode_string(bytes, &mut uri);
@@ -274,33 +275,107 @@ pub async fn inline_image(cwd: String, path: String) -> Result<String> {
         .map_err(|_| "read_failed")?
 }
 
-#[tauri::command]
-pub async fn reveal_document(cwd: String, path: String) -> Result<()> {
+fn can_open(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    concat!(
+        include_str!("../../src/lib/document-extensions.txt"),
+        "\n",
+        include_str!("../../src/lib/external-extensions.txt")
+    )
+    .split_ascii_whitespace()
+    .any(|allowed| allowed.eq_ignore_ascii_case(ext))
+}
+
+#[derive(Clone, Copy)]
+enum FileAction {
+    Reveal,
+    Open,
+}
+
+async fn shell_action(cwd: String, path: String, action: FileAction) -> Result<()> {
+    let failure = match action {
+        FileAction::Reveal => "reveal_failed",
+        FileAction::Open => "open_failed",
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let (path, _) = local_file(&cwd, &path)?;
+        let (path, meta) = local_file(&cwd, &path)?;
+        if matches!(action, FileAction::Open) && (!meta.is_file() || !can_open(&path)) {
+            return Err("invalid_path");
+        }
         let target = wide(&path);
-        // An absolute PIDL with cidl=0 selects this item in its parent.
-        // There is no command line, verb, or file association to interpret.
+        // Pass a single absolute shell item, never a command line. Complete
+        // the dispatch on this worker before releasing the PIDL and COM.
         unsafe {
             if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-                return Err("reveal_failed");
+                return Err(failure);
             }
             let pidl = ILCreateFromPathW(target.as_ptr());
-            let selected = !pidl.is_null() && SHOpenFolderAndSelectItems(pidl, 0, null(), 0) >= 0;
-            if !pidl.is_null() {
-                ILFree(pidl);
+            if pidl.is_null() {
+                CoUninitialize();
+                return Err(failure);
             }
+            let ok = match action {
+                FileAction::Reveal => SHOpenFolderAndSelectItems(pidl, 0, null(), 0) >= 0,
+                FileAction::Open => {
+                    let mut info = SHELLEXECUTEINFOW {
+                        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                        fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                        lpVerb: windows_sys::w!("open"),
+                        lpIDList: pidl.cast(),
+                        nShow: SW_SHOWNORMAL,
+                        ..Default::default()
+                    };
+                    ShellExecuteExW(&mut info) != 0
+                }
+            };
+            ILFree(pidl);
             CoUninitialize();
-            selected.then_some(()).ok_or("reveal_failed")
+            ok.then_some(()).ok_or(failure)
         }
     })
     .await
-    .map_err(|_| "reveal_failed")?
+    .map_err(|_| failure)?
+}
+
+#[tauri::command]
+pub async fn open_document(cwd: String, path: String) -> Result<()> {
+    shell_action(cwd, path, FileAction::Open).await
+}
+
+#[tauri::command]
+pub async fn reveal_document(cwd: String, path: String) -> Result<()> {
+    shell_action(cwd, path, FileAction::Reveal).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_documents_but_not_programs_or_shortcuts() {
+        for name in [
+            "汇报 1.PPTX",
+            "report.pdf",
+            "demo.xlsx",
+            "notes.md",
+            "photo.png",
+        ] {
+            assert!(can_open(Path::new(name)));
+        }
+        for name in [
+            "run.cmd",
+            "run.ps1",
+            "file.pdf.exe",
+            "a.url",
+            "file.lnk",
+            "run.js",
+            ".docx",
+        ] {
+            assert!(!can_open(Path::new(name)));
+        }
+    }
 
     #[test]
     fn resolves_local_paths_without_accepting_namespaces_or_devices() {
@@ -406,7 +481,6 @@ mod tests {
             ("a.svg", b"<svg></svg>", "text"),
             ("image.png", b"\x89PNG\r\n\x1a\n", "image"),
             ("source.pdf", b"%PDF-1.7", "pdf"),
-            ("file.DOCX", b"PK\x03\x04hello", "docx"),
             ("file.zip", b"PK\x03\x04hello", "binary"),
         ] {
             let path = dir.join(name);

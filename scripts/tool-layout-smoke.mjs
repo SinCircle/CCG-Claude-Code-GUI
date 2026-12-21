@@ -32,11 +32,68 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   await history.locator('.session .main').filter({ hasText: '修复窗口恢复' }).first().click()
   await page.locator('.thread .process > .summary').waitFor()
   if (await history.isVisible()) await page.keyboard.press('Control+h')
+  const summary = page.locator('.thread .process > .summary').first()
+  async function toggleProcess(reverse = false) {
+    return summary.evaluate(async (button, reverse) => {
+      const frames = []
+      const start = performance.now()
+      let reversed = false
+      button.click()
+      do {
+        await new Promise(requestAnimationFrame)
+        const ms = performance.now() - start
+        const body = button.nextElementSibling
+        const height = body?.getBoundingClientRect().height || 0
+        const duration = body
+          ?.getAnimations()
+          .find((a) => a.playState === 'running')
+          ?.effect?.getTiming().duration
+        frames.push({ ms: Math.round(ms), height: Math.round(height), duration })
+        if (reverse && !reversed && ms >= 65) {
+          button.click()
+          reversed = true
+        }
+      } while (performance.now() - start < 360)
+      return { frames, open: button.getAttribute('aria-expanded'), mounted: !!button.nextElementSibling }
+    }, reverse)
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const opened = await toggleProcess()
+  const closed = await toggleProcess()
+  const reversed = await toggleProcess(true)
+  const end = opened.frames.at(-1).height
+  assert.ok(end > 0 && opened.open === 'true')
+  for (const { frames } of [opened, closed]) {
+    assert.ok(
+      frames.some((f) => f.height > 0 && f.height < end && f.duration > 0),
+      JSON.stringify(frames),
+    )
+  }
+  for (const result of [closed, reversed]) {
+    assert.equal(result.open, 'false')
+    assert.equal(result.mounted, false)
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const instant = await toggleProcess()
+  assert.equal(instant.frames.at(-1).height, end)
+  assert.ok(!instant.frames.some((f) => f.duration > 0))
+  assert.equal((await toggleProcess()).mounted, false)
+  console.log('Disclosure frames', JSON.stringify({ opened, closed, reversed, instant }))
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.locator('.composer textarea').focus()
   await page.keyboard.press('Control+o')
   const tools = page.locator('.thread .tool')
   const read = tools.filter({ hasText: 'transcripts' }).first()
   const row = read.locator('.line').first()
   await row.waitFor()
+  await row.evaluate((el) =>
+    Promise.all(
+      el
+        .closest('.process-body')
+        .getAnimations()
+        .map((a) => a.finished),
+    ),
+  )
   const detail = row.locator('.detail')
   const before = await detail.boundingBox()
   await row.hover()
@@ -44,13 +101,24 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   assert.deepEqual(await detail.boundingBox(), before)
   await row.click()
   await read.locator('.data pre').first().waitFor()
+  await read.locator('.body').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
   const text = await read.innerText()
   assert.equal(text.split('.output').length - 1, 1, 'Path should be visible exactly once')
   assert.equal((await detail.textContent()).trim(), path)
   assert.equal(await read.locator('.body .path').count(), 0)
   assert.ok((await detail.boundingBox()).height > before.height * 1.5)
   assert.ok(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
-  await read.locator('.tool-row .copy button').waitFor()
+  async function verifyDisclosure(tool) {
+    assert.equal(await tool.locator('.tool-row .copy button').count(), 0)
+    assert.equal(await tool.locator('.data header button').count(), 1)
+    await tool.locator('.body').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    const arrow = await tool.locator('.line > .arrow').boundingBox()
+    const icon = await tool.locator('.line > .icon').boundingBox()
+    const action = await tool.locator('.line').boundingBox()
+    assert.ok(arrow.x >= action.x && arrow.x + arrow.width <= icon.x)
+    assert.ok(Math.abs(arrow.y - icon.y) < 0.5)
+  }
+  await verifyDisclosure(read)
   await read.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await screenshot('read-expanded')
   await row.click()
@@ -59,6 +127,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   const line = bash.locator('button.line').first()
   await line.click()
   await bash.locator('.data pre').first().waitFor()
+  await verifyDisclosure(bash)
   const shellText = await bash.innerText()
   assert.equal(shellText.split('npm run test').length - 1, 1, 'Shell command should appear once')
   assert.ok(shellText.includes('render.test.ts') && shellText.includes('14 tests passed'))
@@ -72,6 +141,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   assert.ok(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
   assert.equal((await detail.textContent()).trim(), path)
   await read.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await verifyDisclosure(read)
   await screenshot('read-narrow')
   console.log('Expanded tool rows preserve paths, commands and outputs without duplicates.')
 })

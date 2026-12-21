@@ -3,8 +3,9 @@ import DOMPurify from 'dompurify'
 import { highlightCode } from '../syntax'
 import { invoke } from '@tauri-apps/api/core'
 import type { Lang } from './feed'
-import { inlineImagePath, localFile, proseFiles } from './fileLinks'
+import { inlineImagePath, localFile, projectImage, proseFiles } from './fileLinks'
 import { proseMotion } from './proseMotion'
+import { repairFences } from './fences'
 
 function escape(s: string) {
   return s
@@ -96,6 +97,7 @@ export function createParser(zh: boolean) {
   const plain = new Renderer()
   return new Marked({
     gfm: true,
+    hooks: { preprocess: repairFences },
     extensions: [math('inline'), math('block')],
     walkTokens(token) {
       if ('tokens' in token && token.tokens && token.raw.includes('\\')) preserveSeparators(token.tokens)
@@ -109,7 +111,7 @@ export function createParser(zh: boolean) {
         return path && inlineImagePath(path) ? fileButton(path) : escape(text || (zh ? '图片' : 'Image'))
       },
       codespan({ text }) {
-        const path = !insideLink && (localFile(text) || (inlineImagePath(text) && text))
+        const path = !insideLink && localFile(text)
         return path ? fileButton(path) : false
       },
       text(token) {
@@ -266,8 +268,8 @@ function inlineImages(node: HTMLElement, { cwd, lang, streaming }: Message) {
   if (!slots.size) return
   async function load(link: HTMLElement, slot: ChildNode) {
     const path = link.dataset.filePath!
-    const src = await invoke<string>('inline_image', { cwd, path })
-    if (!node.contains(slot) || !/^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,/i.test(src)) return
+    const src = await projectImage(cwd, path)
+    if (!node.contains(slot) || !src) return
     const img = new Image()
     img.alt = link.textContent || ''
     img.src = src

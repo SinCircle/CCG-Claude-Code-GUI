@@ -14,6 +14,33 @@ use std::{
 
 static UPDATE: Mutex<()> = Mutex::new(());
 
+mod release;
+
+pub(super) fn channel() -> Option<&'static str> {
+    let path = crate::history::projects()
+        .ok()?
+        .with_file_name("settings.json");
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let settings: Value = serde_json::from_slice(&bytes).ok()?;
+            match settings.get("autoUpdatesChannel").and_then(Value::as_str) {
+                Some("stable") => Some("stable"),
+                Some("latest") | None => Some("latest"),
+                _ => None,
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("latest"),
+        Err(_) => None,
+    }
+}
+
+/// Claude's update command installs immediately. For a read-only check use
+/// the small version pointer consumed by Anthropic's Windows installer.
+#[tauri::command(async)]
+pub fn check_cli_update(channel: String) -> Result<String, String> {
+    release::fetch(&channel).map_err(str::to_owned)
+}
+
 fn drain(mut reader: impl Read + Send + 'static) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         // Drain both streams even when the installer prints progress continuously.

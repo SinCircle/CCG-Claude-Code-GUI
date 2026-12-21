@@ -1,6 +1,9 @@
 //! One notification-area icon owns both the background controls and session
 //! notifications. It belongs to the main HWND and never keeps an extra window alive.
+mod menu;
+use menu::Menu;
 use std::{
+    cell::Cell,
     mem::size_of,
     ptr::{null, null_mut},
     sync::{
@@ -13,14 +16,45 @@ use windows_sys::{
     core::w,
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+            Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
 };
 
 const CALLBACK: u32 = WM_APP + 0x434;
 const CHECK_ACTIVATION: u32 = WM_APP + 0x435;
+const RESTORE_TIMER: usize = 0x434347;
 const ICON_ID: u32 = 1;
 const KEY_SELECT: u32 = NIN_SELECT | NINF_KEY;
+
+// An out-of-context WinEvent is delivered on the registering message-loop
+// thread. Keep its handle, window and last broadcast local to that thread.
+thread_local! {
+    static FOREGROUND_HOOK: Cell<(HWINEVENTHOOK, HWND)> = const { Cell::new((null_mut(), null_mut())) };
+    static MINIMIZED: Cell<bool> = const { Cell::new(false) };
+    static RESTORE_CHECKS: Cell<u8> = const { Cell::new(0) };
+    static LAST_FOREGROUND: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+unsafe extern "system" fn foreground_event(
+    hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if event == EVENT_SYSTEM_FOREGROUND && !hwnd.is_null() && FOREGROUND_HOOK.get() == (hook, hwnd)
+    {
+        // Recheck visibility, minimization and tray-menu state when this
+        // reaches the window. The event may already have been superseded.
+        PostMessageW(hwnd, CHECK_ACTIVATION, 0, 0);
+    }
+}
 
 struct Icon(isize);
 impl Drop for Icon {
@@ -121,7 +155,7 @@ struct Tray {
     taskbar_created: u32,
     normal: Icon,
     unread: Icon,
-    zh: AtomicBool,
+    menu: Mutex<Menu>,
     registered: AtomicBool,
     menu_open: AtomicBool,
     status: Mutex<(bool, [u16; 128])>,
@@ -178,13 +212,13 @@ pub fn tray_status(
     app: AppHandle,
     unread: bool,
     title: String,
-    lang: String,
+    menu: Menu,
 ) -> Result<(), &'static str> {
     let Some(tray) = app.try_state::<Tray>() else {
         set_taskbar_unread(&app, unread);
         return Err("tray_unavailable");
     };
-    tray.zh.store(lang == "zh", Ordering::Relaxed);
+    *tray.menu.lock().unwrap_or_else(|e| e.into_inner()) = menu;
     let next = (unread, tooltip(&title));
     let mut status = tray.status.lock().unwrap_or_else(|e| e.into_inner());
     if *status == next && tray.registered.load(Ordering::Relaxed) {
@@ -229,7 +263,12 @@ pub fn show(app: &AppHandle) {
 }
 
 fn popup(app: &AppHandle, hwnd: HWND) {
-    let zh = app.state::<Tray>().zh.load(Ordering::Relaxed);
+    let snapshot = app
+        .state::<Tray>()
+        .menu
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut point = POINT::default();
     // The native menu is local to this invocation. Never hold a state lock
     // across TrackPopupMenu: its modal loop can dispatch other window messages.
@@ -241,25 +280,10 @@ fn popup(app: &AppHandle, hwnd: HWND) {
         if menu.is_null() {
             return;
         }
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            1,
-            if zh { w!("显示 CCG") } else { w!("Show CCG") },
-        );
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            2,
-            if zh {
-                w!("完全退出")
-            } else {
-                w!("Quit CCG")
-            },
-        );
+        snapshot.populate(menu);
         let tray = app.state::<Tray>();
         tray.menu_open.store(true, Ordering::Relaxed);
+        PostMessageW(hwnd, CHECK_ACTIVATION, 0, 0);
         SetForegroundWindow(hwnd);
         let choice = TrackPopupMenu(
             menu,
@@ -273,17 +297,10 @@ fn popup(app: &AppHandle, hwnd: HWND) {
         tray.menu_open.store(false, Ordering::Relaxed);
         DestroyMenu(menu);
         PostMessageW(hwnd, WM_NULL, 0, 0);
+        PostMessageW(hwnd, CHECK_ACTIVATION, 0, 0);
         choice
     };
-    match choice {
-        1 => show(app),
-        2 => {
-            // The frontend confirms active sessions or unsent text, then
-            // destroys the window, bypassing CloseRequested.
-            let _ = app.emit("ccg-exit", ());
-        }
-        _ => {}
-    }
+    snapshot.select(choice, app);
 }
 
 // v4 packs the icon ID into LPARAM. If the shell didn't negotiate v4, it
@@ -316,18 +333,56 @@ unsafe extern "system" fn window_proc(
     let ptr = context as *mut AppHandle;
     if msg == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(window_proc), restart);
+        let (hook, _) = FOREGROUND_HOOK.replace((null_mut(), null_mut()));
+        if !hook.is_null() {
+            UnhookWinEvent(hook);
+        }
+        KillTimer(hwnd, RESTORE_TIMER);
+        LAST_FOREGROUND.set(None);
         let app = Box::from_raw(ptr);
         if let Some(info) = data(&app) {
             Shell_NotifyIconW(NIM_DELETE, &info);
         }
-    } else if msg == WM_ACTIVATE && (w & 0xffff) != WA_INACTIVE as usize {
-        // Wait for the native restore/activation to finish, even if the
-        // minimized WebView is not scheduling animation frames.
+    } else if matches!(
+        msg,
+        WM_ACTIVATE | WM_ACTIVATEAPP | WM_SETFOCUS | WM_SHOWWINDOW
+    ) || (msg == WM_SIZE
+        && matches!(w as u32, SIZE_MINIMIZED | SIZE_RESTORED | SIZE_MAXIMIZED))
+    {
+        // Restore can produce a burst of focus/blur while the previous
+        // foreground window is still active. In this one case recheck across
+        // the restore animation, even if the WebView retained DOM focus.
+        if msg == WM_SIZE {
+            let was_minimized = MINIMIZED.replace(w as u32 == SIZE_MINIMIZED);
+            if was_minimized && w as u32 != SIZE_MINIMIZED {
+                RESTORE_CHECKS.set(6);
+                SetTimer(hwnd, RESTORE_TIMER, 120, None);
+            }
+        }
+        // Deactivation is authoritative even before the new foreground HWND
+        // is committed. A later gain is verified against the actual window.
+        let inactive = (msg == WM_ACTIVATE && w & 0xffff == WA_INACTIVE as usize)
+            || (msg == WM_ACTIVATEAPP && w == 0)
+            || (msg == WM_SHOWWINDOW && w == 0)
+            || (msg == WM_SIZE && w == SIZE_MINIMIZED as usize);
+        PostMessageW(hwnd, CHECK_ACTIVATION, inactive as WPARAM, 0);
+    } else if msg == WM_TIMER && w == RESTORE_TIMER {
+        let left = RESTORE_CHECKS.get().saturating_sub(1);
+        RESTORE_CHECKS.set(left);
+        if left == 0
+            || IsIconic(hwnd) != 0
+            || IsWindowVisible(hwnd) == 0
+            || GetForegroundWindow() == hwnd
+        {
+            KillTimer(hwnd, RESTORE_TIMER);
+        }
         PostMessageW(hwnd, CHECK_ACTIVATION, 0, 0);
+        return 0;
     } else if msg == CHECK_ACTIVATION {
         let app = (*ptr).clone();
-        if foreground(&app, hwnd) {
-            let _ = app.emit("ccg-shown", ());
+        let active = w == 0 && foreground(&app, hwnd);
+        if LAST_FOREGROUND.replace(Some(active)) != Some(active) {
+            let _ = app.emit("ccg-foreground", active);
         }
         return 0;
     } else if msg == CALLBACK {
@@ -381,13 +436,26 @@ pub fn install(app: &tauri::App) {
             drop(Box::from_raw(handle));
             return;
         }
+        // WM_ACTIVATE can precede the foreground transition during restore,
+        // even if WebView2 never loses DOM focus. Subscribe only to this
+        // process's foreground gains; WM_ACTIVATE still delivers losses.
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            null_mut(),
+            Some(foreground_event),
+            std::process::id(),
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        FOREGROUND_HOOK.set((hook, hwnd.0));
     }
     app.manage(Tray {
         hwnd: hwnd.0 as isize,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
         normal,
         unread,
-        zh: AtomicBool::new(true),
+        menu: Mutex::new(Menu::default()),
         registered: AtomicBool::new(false),
         menu_open: AtomicBool::new(false),
         status: Mutex::new((false, tooltip("CCG"))),

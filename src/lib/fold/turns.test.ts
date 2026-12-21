@@ -197,7 +197,7 @@ it('leaves plain replies and all final paragraphs directly readable', () => {
   expect(disclosureKeys(rows)).toHaveLength(3)
 })
 
-it('keeps interruption notices, autonomous replies, and embedded agent timelines independent', () => {
+it('folds background reports without crossing interruptions or changing embedded agent timelines', () => {
   const history = [
     user('one'),
     say('working'),
@@ -211,18 +211,139 @@ it('keeps interruption notices, autonomous replies, and embedded agent timelines
     user('<task-notification><summary>update</summary></task-notification>'),
     say('update received'),
   ]
-  expect(summary(new Feed().display(history, false))).toEqual([
+  const rows = new Feed().display(history, false)
+  expect(summary(rows)).toEqual([
     'one',
     'working',
     'group',
     'Interrupted',
     'two',
     'process',
-    'ready',
-    'group',
     'update received',
   ])
+  expect(summary((rows[5] as ProcessRow).rows)).toEqual(['watching', 'group', 'ready', 'group'])
   expect(summary(new Feed(true).display(history, false))).toContain('watching')
+})
+
+it('keeps one expandable process for successive autonomous receipts and the whole last answer', () => {
+  const feed = new Feed()
+  const events: any[] = [
+    user('continue'),
+    read('a'),
+    done('a'),
+    say('started'),
+    result('started', 12000),
+  ]
+  const previous = feed.display(events, false)[1] as ProcessRow
+  events.push({ type: 'system', subtype: 'task_notification', tool_use_id: 'a', status: 'completed' })
+  expect(summary(feed.display(events, true))).toEqual(['continue', 'process', 'started'])
+  events.push(say('first report'), result('first report', 5000))
+  const first = feed.display(events, false)
+  expect(summary(first)).toEqual(['continue', 'process', 'first report'])
+  expect(first[1]).toMatchObject({ key: previous.key, duration: 17000 })
+  events.push(read('check'))
+  const live = feed.display(events, true)
+  expect(summary(live)).toEqual(['continue', 'process', 'first report', 'group'])
+  expect(liveGroupFor(live, true)).toBe(live.at(-1))
+  events.push(
+    done('check'),
+    say('second report'),
+    result('second report', 3000),
+    say('answer'),
+    say('table'),
+    result('table', 2000),
+  )
+  const final = feed.display(events, false)
+  expect(summary(final)).toEqual(['continue', 'process', 'answer', 'table'])
+  expect(final[1]).toMatchObject({ key: previous.key, duration: 22000 })
+  expect(summary((final[1] as ProcessRow).rows)).toEqual([
+    'group',
+    'started',
+    'first report',
+    'group',
+    'second report',
+  ])
+  expect(summary(previous.rows)).toEqual(['group'])
+  expect(new Feed().display(events, false)).toEqual(final)
+})
+
+const notification = (id: string) =>
+  user(
+    '<task-notification><tool-use-id>' +
+      id +
+      '</tool-use-id><summary>completed</summary></task-notification>',
+  )
+
+it('replays consecutive reports with hidden reasoning and keeps later user turns independent', () => {
+  const feed = new Feed()
+  const events = [
+    user('continue'),
+    read('a'),
+    done('a'),
+    say('waiting'),
+    ...['one', 'two', 'three'].flatMap((id) => [
+      notification(id),
+      { type: 'assistant', message: { content: [{ type: 'thinking' }] } },
+      say(id),
+    ]),
+    say('details'),
+    user('new'),
+    say('new answer'),
+  ]
+  const rows = feed.display(events, false)
+  expect(summary(rows)).toEqual(['continue', 'process', 'three', 'details', 'new', 'new answer'])
+  expect(summary((rows[1] as ProcessRow).rows)).toEqual([
+    'group',
+    'waiting',
+    'group',
+    'one',
+    'group',
+    'two',
+    'group',
+  ])
+  expect(summary(feed.update(events))).toContain('two')
+})
+
+it('handles Workflow receipts that patch an earlier tool without adding another activity', () => {
+  const tool = {
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'w', name: 'Workflow' }] },
+  }
+  const initial = [user('start'), tool, done('w'), say('started')]
+  const feed = new Feed()
+  const events = [...initial, notification('w')]
+  expect(summary(feed.display(events, false))).toEqual(['start', 'process', 'started'])
+  const answer = feed.display([...events, say('resolved')], false)
+  expect(summary(answer)).toEqual(['start', 'process', 'resolved'])
+  expect(summary((answer[1] as ProcessRow).rows)).toEqual(['group', 'started'])
+})
+
+it('groups archived end turns by message ID, never by number of paragraphs', () => {
+  const sayId = (id: string, content: string) => ({
+    type: 'assistant',
+    message: { id, stop_reason: 'end_turn', content },
+  })
+  const rows = new Feed().display(
+    [user('q'), sayId('a', 'intro'), sayId('b', 'text'), sayId('b', 'table')],
+    false,
+  )
+  expect(summary(rows)).toEqual(['q', 'process', 'text', 'table'])
+  expect(summary((rows[1] as ProcessRow).rows)).toEqual(['intro'])
+})
+
+it('preserves a completed reply across late notifications and user interventions', () => {
+  const events = [user('q'), say('old'), result('old'), notification('a')]
+  for (const steer of [false, true]) {
+    const rows = new Feed().display(
+      [...events, user('redirect', steer), say('new'), result('new')],
+      false,
+    )
+    expect(summary(rows)).toEqual(['q', 'old', 'group', 'redirect', 'new'])
+  }
+  expect(summary(new Feed().display([...events, result('')], false))).toEqual(['q', 'old', 'group'])
+  expect(
+    summary(new Feed().display([...events, { type: 'ccg_notice', text: 'Interrupted' }], false)),
+  ).toEqual(['q', 'old', 'group', 'Interrupted'])
 })
 
 it('reconciles late subagent events with the original process and preserves prior snapshots', () => {

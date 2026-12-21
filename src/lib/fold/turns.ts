@@ -64,10 +64,18 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
   let boundary = 0
   let hasActivity = false
   let split = false
+  let measured: number | undefined = 0
   let afterSteer = false
   for (let i = start; i < end; i++) {
     const row = rows[i]
-    if (row.completion?.more) {
+    // Keep all text blocks of the last reply, including separate paragraphs
+    // with the same message ID. Only earlier receipts move into the process.
+    const interim = !!row.completion && (i + 1 < end || row.completion.more)
+    if (row.completion && measured != null) {
+      const ms = row.completion.duration
+      measured = ms != null && ms >= 0 ? measured + ms : undefined
+    }
+    if (interim) {
       split = true
       hasActivity = true
     }
@@ -84,7 +92,7 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
       afterSteer = false
     }
     if (visible(row)) work.push(row)
-    if (row.kind === 'group' || row.kind === 'notice' || row.completion?.more) {
+    if (row.kind === 'group' || row.kind === 'notice' || interim) {
       hasActivity = true
       boundary = work.length
     }
@@ -96,14 +104,15 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
     const until = details.findLast((row) => row.through != null || row.timestamp != null)
     const endTime = last.through ?? last.timestamp
     const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
-    // A final receipt may cover only the last of several steered requests.
-    const measured = split ? undefined : last.completion?.duration
+    // A single receipt omits the time between successive background replies.
+    // With no wall clock, only add receipts if they cover the entire chain.
+    const duration = split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed
     output.push({
       kind: 'process',
       // The originating prompt key cannot collide with a tool's live key.
       key: -first.key,
       rows: details,
-      duration: measured && measured > 0 ? measured : elapsed > 0 ? elapsed : undefined,
+      duration: duration > 0 ? duration : undefined,
       timestamp: details.find((row) => row.timestamp != null)?.timestamp,
       through: until?.through ?? until?.timestamp,
     })
@@ -131,21 +140,33 @@ export class TurnTimeline {
       this.output.length = this.ranges.pop()!.offset
     }
     let start = this.ranges.at(-1)?.end ?? 0
+    let settled = start
+    let lastText = start
     const emit = (end: number, complete: boolean) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
-      project(rows, start, end, complete, this.output)
-      start = end
+      // Cache the entire chain as one range. While a continuation is working
+      // (or if it produced no answer), don't unfold the previous process or
+      // retire the only completed reply just because a notification arrived.
+      if (settled === end) project(rows, start, end, true, this.output)
+      else if (settled > start && (!complete || lastText <= settled)) {
+        project(rows, start, settled, true, this.output)
+        project(rows, settled, end, complete, this.output)
+      } else project(rows, start, end, complete, this.output)
+      start = settled = lastText = end
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
       // Automatic compaction belongs to the running turn. Manual /compact
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
-      if ((row.kind === 'user' && !row.steer) || row.backgroundTurn || separate) {
+      if ((row.kind === 'user' && (!row.steer || settled > start)) || separate) {
         emit(i, !(row.kind === 'notice' && row.interrupted))
       }
-      if ((row.completion && !row.completion.more) || separate) emit(i + 1, true)
+      if (row.kind === 'assistant') lastText = i + 1
+      if (row.completion && !row.completion.more && (lastText > settled || settled === start))
+        settled = i + 1
+      if (separate) emit(i + 1, true)
     }
     emit(rows.length, !busy)
     return this.output.slice()

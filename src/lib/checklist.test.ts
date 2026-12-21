@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checklist, ChecklistIndex } from './checklist'
+import { checklist, ChecklistIndex, currentChecklist } from './checklist'
 
 const use = (id: string, name: string, input: object) => ({
   type: 'assistant',
@@ -146,4 +146,31 @@ it('reuses checklist rows across stream frames and resets cleanly on conversatio
   expect(complete[0].status).toBe('completed')
   expect(index.update(create('1', 'Review'))[0].subject).toBe('Review')
   expect(index.update([])).toEqual([])
+})
+
+it('times only active work and preserves the start through refreshed snapshots', () => {
+  const receipt = (id: string, ms: number) => ({
+    ...result(id, 'Updated task #1 status'),
+    timestamp: new Date(ms).toISOString(),
+  })
+  const running = [
+    ...create('1', 'Read notes'),
+    use('r', 'TaskUpdate', { taskId: '1', status: 'in_progress' }),
+    receipt('r', 1000),
+    use('l', 'TaskList', {}),
+    { ...result('l', '#1 [in_progress] Read notes'), ccgReceivedAt: 2000 },
+  ]
+  const items = checklist(running)
+  expect(items[0].started).toBe(1000)
+  expect(currentChecklist(items, 500)).toBe(items)
+  expect(currentChecklist(items)[0].started).toBeUndefined()
+  expect(currentChecklist(items, 3100)[0].started).toBeUndefined()
+  expect(items[0].started).toBe(1000)
+  const done = checklist([
+    ...running,
+    use('f', 'TaskUpdate', { taskId: '1', status: 'completed' }),
+    receipt('f', 4400),
+  ])[0]
+  expect(done.duration_ms).toBe(3400)
+  expect(done.started).toBeUndefined()
 })

@@ -8,12 +8,13 @@
     onremove,
   }: { files: (Attachment | string)[]; lang: Lang; onremove?: (n: number) => void } = $props()
   const zh = $derived(lang === 'zh')
+  let touchIndex = $state<number>()
 </script>
 
 <div class:previews={!!onremove} class:images={!onremove}>
   {#each files as file, i}
     {@const label = (zh ? '图片 ' : 'Image ') + (i + 1)}
-    <div class="file" data-image={i + 1}>
+    <div class="file" class:armed={touchIndex === i} data-image={i + 1}>
       <button
         class="thumb"
         type="button"
@@ -26,18 +27,30 @@
           loading={onremove ? 'eager' : 'lazy'}
           alt={label}
         />
-        <span class="number" aria-hidden="true">{i + 1}</span>
       </button>
-      {#if onremove}
-        <button
-          class="remove"
-          type="button"
-          aria-label={(zh ? '移除图片 ' : 'Remove image ') + (i + 1)}
-          onclick={() => onremove?.(i + 1)}
-        >
-          <X size={13} />
-        </button>
-      {/if}
+      <span class="corner">
+        <span class="number" aria-hidden="true">{i + 1}</span>
+        {#if onremove}
+          <button
+            class="remove"
+            type="button"
+            aria-label={(zh ? '移除图片 ' : 'Remove image ') + (i + 1)}
+            onblur={() => (touchIndex = undefined)}
+            onclick={(e) => {
+              // A touch on the number reveals the action before committing it.
+              if ('pointerType' in e && e.pointerType === 'touch' && touchIndex !== i) {
+                touchIndex = i
+                e.currentTarget.focus({ preventScroll: true })
+                return
+              }
+              touchIndex = undefined
+              onremove?.(i + 1)
+            }}
+          >
+            <X size={13} />
+          </button>
+        {/if}
+      </span>
     </div>
   {/each}
 </div>
@@ -91,39 +104,54 @@
     height: clamp(80px, 14vh, 110px);
     max-width: min(184px, 100%);
   }
-  .number,
-  .remove {
+  .corner {
     position: absolute;
+    top: 4px;
+    right: 4px;
     display: grid;
     place-items: center;
+    min-width: 21px;
+    height: 21px;
     color: white;
     background: rgb(23 23 22 / 70%);
     border-radius: 20px;
     backdrop-filter: blur(6px);
+    pointer-events: none;
+    user-select: none;
+  }
+  .number,
+  .remove {
+    grid-area: 1 / 1;
+    transition:
+      opacity 140ms var(--ease-out),
+      background-color 140ms var(--ease-out);
   }
   .number {
-    left: 5px;
-    bottom: 5px;
-    font: 500 11px/18px var(--sans);
+    width: 100%;
+    text-align: center;
+    font: 500 11px/21px var(--sans);
     font-variant-numeric: tabular-nums;
-    min-width: 18px;
     padding: 0 4px;
+    opacity: calc(1 - var(--show-remove, 0));
   }
   .remove {
-    top: 4px;
-    right: 4px;
-    width: 21px;
-    height: 21px;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 120ms;
-  }
-  .file:hover .remove,
-  .file:has(:focus-visible) .remove {
-    opacity: 1;
+    width: 100%;
+    height: 100%;
+    color: inherit;
+    border-radius: inherit;
+    opacity: var(--show-remove, 0);
     pointer-events: auto;
   }
+  .previews .file:is(.armed, :has(.remove:focus-visible)) {
+    --show-remove: 1;
+  }
+  @media (hover: hover) {
+    .previews .file:hover {
+      --show-remove: 1;
+    }
+  }
   .remove:hover {
-    background: rgb(23 23 22 / 90%);
+    color: inherit;
+    background: rgb(23 23 22 / 55%);
   }
 </style>

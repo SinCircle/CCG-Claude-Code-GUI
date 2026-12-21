@@ -1,20 +1,84 @@
 import { describe, it, expect } from 'vitest'
-import { storedPermission, launchPermission } from './preferences'
+import { globalBypassConfirmed, projectPermission, rememberPermission, readToolbar } from './preferences'
 import { retryReason } from './retry'
 describe('last selected permission', () => {
-  it('keeps the last explicit choice while leaving unknown and uninitialized values to Claude Code', () => {
-    for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']) {
-      expect(launchPermission(storedPermission(mode, 'D:/one'), 'D:/two')).toBe(mode)
+  function storage(seed: Record<string, string> = {}) {
+    const cache = new Map(Object.entries(seed))
+    const read = (key: string) => cache.get(key) ?? ''
+    const set = (cwd: string, mode: string) => rememberPermission(mode, cwd, (k, v) => cache.set(k, v))
+    return { read, set }
+  }
+  it('applies the last explicit choice across folders, including stale project preferences', () => {
+    const { read, set } = storage({
+      lastPermission: 'plan',
+      'permission:d:/one': 'bypass:d:/one',
+      'permission:d:/two': 'default',
+    })
+    set('D:/three', 'bypassPermissions')
+    expect(globalBypassConfirmed(read)).toBe(true)
+    for (const cwd of ['D:/one', 'D:/two', 'D:/three/child', 'E:/other'])
+      expect(projectPermission(cwd, read)).toBe('bypassPermissions')
+    for (const mode of ['auto', 'plan', 'acceptEdits', 'dontAsk', 'default']) {
+      set('E:/other', mode)
+      expect(globalBypassConfirmed(read)).toBe(false)
+      expect(projectPermission('D:/one', read)).toBe(mode)
+      expect(projectPermission('D:/two', read)).toBe(mode)
+      expect(projectPermission('D:/three', read)).toBe(mode)
     }
-    for (const mode of ['', 'unknown', 'bypassPermissions'])
-      expect(launchPermission(mode, 'D:/one')).toBe('')
   })
-  it('only reuses the elevated selection in the exact project', () => {
-    const key = storedPermission('bypassPermissions', 'D:\\One\\')
-    expect(launchPermission(key, 'd:/one')).toBe('bypassPermissions')
-    expect(launchPermission(key, 'd:/one/two')).toBe('')
-    expect(launchPermission(key, 'd:/two')).toBe('')
-    expect(storedPermission('bypassPermissions', '')).toBe('')
+  it('prefers the last ordinary selection over older per-project choices during migration', () => {
+    const { read } = storage({ lastPermission: 'auto', 'permission:d:/one': 'plan' })
+    expect(projectPermission('D:/one', read)).toBe('auto')
+    expect(projectPermission('D:/other', read)).toBe('auto')
+    const local = storage({ 'permission:d:/one': 'plan' })
+    expect(projectPermission('D:/one', local.read)).toBe('plan')
+    expect(projectPermission('D:/other', local.read)).toBe('')
+  })
+  it.each([
+    ['lastPermission', ''],
+    ['permission:d:/one', 'auto'],
+  ])(
+    'keeps legacy %s bypass consent scoped to the exact directory until a manual choice',
+    (key, fallback) => {
+      const { read, set } = storage({ lastPermission: fallback, [key]: 'bypass:d:/one' })
+      expect(projectPermission('D:/ONE/', read)).toBe('bypassPermissions')
+      expect(projectPermission('D:\\One\\', read)).toBe('bypassPermissions')
+      expect(projectPermission('D:/one/child', read)).toBe(fallback)
+      expect(projectPermission('D:/other', read)).toBe(fallback)
+      expect(globalBypassConfirmed(read)).toBe(false)
+      set('D:/two', 'plan')
+      expect(projectPermission('D:/one', read)).toBe('plan')
+    },
+  )
+  it('ignores unknown values, unscoped legacy bypass and writes from outside projects', () => {
+    const { read, set } = storage({
+      lastPermission: 'bypassPermissions',
+      'permission:d:/one': 'bypassPermissions',
+    })
+    set('', 'bypassPermissions')
+    set('D:/one', 'unknown')
+    expect(projectPermission('D:/one', read)).toBe('')
+    expect(globalBypassConfirmed(read)).toBe(false)
+    set('D:/one', 'auto')
+    set('D:/one', '')
+    expect(projectPermission('D:/two', read)).toBe('auto')
+    expect(projectPermission('', read)).toBe('')
+  })
+  it('never promotes a display snapshot to a launch option', () => {
+    const raw = JSON.stringify({ model: 'A', effort: 'high', permission: 'bypassPermissions' })
+    const read = (key: string) => (key === 'toolbar:d:/one' ? raw : '')
+    expect(readToolbar('D:/one', read)).toEqual({ model: 'A', effort: 'high', permission: '' })
+    expect(projectPermission('D:/one', read)).toBe('')
+    expect(readToolbar('D:/two', read)).toBeUndefined()
+    expect(readToolbar('D:/one', () => '{bad')).toBeUndefined()
+  })
+  it('does not let a temporary mode in the toolbar replace the last manual choice', () => {
+    const { read, set } = storage({
+      'toolbar:d:/one': JSON.stringify({ model: 'A', effort: 'high', permission: 'plan' }),
+    })
+    set('D:/two', 'acceptEdits')
+    expect(readToolbar('D:/one', read)?.permission).toBe('plan')
+    expect(projectPermission('D:/one', read)).toBe('acceptEdits')
   })
 })
 describe('retry reason', () => {

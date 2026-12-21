@@ -4,7 +4,7 @@ import Activity from './Activity.svelte'
 import Tool from './Tool.svelte'
 import ToolInput from './ToolInput.svelte'
 import { toolHeading } from './detail'
-import type { Action } from './feed'
+import { Feed, type Action, type Group } from './feed'
 
 vi.mock('../session.svelte', () => ({ ui: { app: { workflows: [] } } }))
 // Import only the icons used here instead of compiling the entire Lucide catalog in SSR.
@@ -26,6 +26,50 @@ function show(name: string, input: object, review = false) {
 }
 
 describe('tool visibility', () => {
+  it('previews one zoomable image after a successful Read and folds it with the group', () => {
+    const input = { file_path: 'assets/样图.PNG' }
+    const call = { type: 'tool_use', id: 'r', name: 'Read', input }
+    const source = { type: 'base64', media_type: 'image/png', data: 'AQID' }
+    const content = [
+      { type: 'image', source },
+      { type: 'text', text: '640 × 320' },
+    ]
+    const result = { type: 'tool_result', tool_use_id: 'r', content }
+    function activity(receipt?: object, open = false, live = true, status = '') {
+      const events = [{ type: 'assistant', message: { content: [call] } }]
+      const rows = new Feed().update(
+        receipt ? [...events, { type: 'user', message: { content: [receipt] } }] : events,
+      )
+      return render(Activity, {
+        props: {
+          group: rows[0] as Group,
+          lang: 'zh',
+          cwd: 'D:/demo',
+          embedded: true,
+          open,
+          live,
+          status,
+          toggle: () => {},
+        },
+      }).body
+    }
+    expect(activity()).not.toContain('preview-frame')
+    expect(activity({ ...result, is_error: true })).not.toContain('preview-frame')
+    for (const open of [false, true]) {
+      const body = activity(result, open)
+      expect(body).toContain('preview-frame')
+      expect(body).toContain('data-zoomable')
+      expect(body).toContain('data-file-path="D:/demo/assets/样图.PNG"')
+      expect(body.match(/src="data:image\/png;base64,AQID"/g)).toHaveLength(1)
+      expect(body.includes('640 × 320')).toBe(open)
+      expect(body).not.toContain('tool-row')
+    }
+    expect(activity(result, false, true, '等待授权')).not.toContain('preview-frame')
+    expect(activity(result, false, false)).not.toContain('data-zoomable')
+    expect(activity(result, true, false)).toContain('tool-row')
+    input.file_path = 'manual.pdf'
+    expect(activity(result)).not.toContain('preview-frame')
+  })
   it('keeps memory note names compact and the full path available on inspection', () => {
     const file_path = 'C:/Users/me/.claude/projects/D--demo/memory/MEMORY.md'
     const item: Action = {
@@ -146,7 +190,7 @@ describe('tool visibility', () => {
       done: true,
       input: { file_path: 'D:/project/' + filename, content: 'report' },
     }
-    const row = render(Tool, { props: { item, lang, cwd: 'D:/project', preview: false } }).body
+    const row = render(Tool, { props: { item, lang, cwd: 'D:/project' } }).body
     expect(row).toContain('data-tool="Write"')
     expect(row).toContain('aria-label="' + (lang === 'zh' ? '写入' : 'Write') + ' ' + filename + '"')
     expect(row.replace(/<[^>]+>/g, '').trim()).toBe(filename)
@@ -176,7 +220,7 @@ describe('tool visibility', () => {
     const cwd = 'D:\\project'
     const input = { file_path: cwd + '\\src\\文件.ts', offset: 17, limit: 24 }
     const item: Action = { name: 'Read', input, depth: 0, role: 'tool' }
-    const row = render(Tool, { props: { item, lang: 'en', preview: false, cwd } }).body
+    const row = render(Tool, { props: { item, lang: 'en', cwd } }).body
     expect(row).toContain('line fold-toggle')
     expect(row).toContain('aria-expanded="false"')
     expect(row).toContain('title="' + input.file_path + '"')

@@ -19,7 +19,7 @@ use std::{
     },
     thread,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[derive(Default)]
@@ -141,7 +141,11 @@ pub fn cli_info() -> Result<Value, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    Ok(json!({"path":path, "version": String::from_utf8_lossy(&output.stdout).trim()}))
+    Ok(json!({
+        "path": path,
+        "version": String::from_utf8_lossy(&output.stdout).trim(),
+        "channel": update::channel(),
+    }))
 }
 
 fn trusted_in(profile: &Value, cwd: &Path) -> bool {
@@ -176,6 +180,37 @@ pub fn cli_trust(cwd: String) -> bool {
         .is_some_and(|profile| trusted_in(&profile, Path::new(&cwd)))
 }
 
+fn stream_command(cwd: &Path) -> Result<Command, String> {
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let mut cmd = Command::new(claude_path()?);
+    cmd.current_dir(cwd).env_remove("CLAUDECODE").args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]);
+    Ok(cmd)
+}
+
+// The history picker has no project. Don't give an arbitrary launch directory
+// (or the most recent project) permission to run hooks, plugins or MCP servers.
+fn landing_command(cwd: &Path) -> Result<Command, String> {
+    let mut cmd = stream_command(cwd)?;
+    cmd.args([
+        "--safe-mode",
+        "--setting-sources",
+        "user",
+        "--no-session-persistence",
+        "--tools",
+        "",
+    ]);
+    Ok(cmd)
+}
+
 fn cli_command(
     cwd: &Path,
     resume: Option<&str>,
@@ -183,20 +218,9 @@ fn cli_command(
     permission: Option<&str>,
     effort: Option<&str>,
 ) -> Result<Command, String> {
-    if !cwd.is_absolute() || !cwd.is_dir() {
-        return Err("Working directory does not exist".into());
-    }
-    let mut cmd = Command::new(claude_path()?);
-    cmd.current_dir(cwd)
-        .env_remove("CLAUDECODE")
-        .env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1")
+    let mut cmd = stream_command(cwd)?;
+    cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1")
         .args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
             "--include-partial-messages",
             "--forward-subagent-text",
             "--permission-prompt-tool",
@@ -244,6 +268,22 @@ fn apply_fork(
         command.arg("--fork-session");
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn start_landing_cli(
+    app: AppHandle,
+    state: State<'_, Bridge>,
+    generation: u32,
+) -> Result<PathBuf, String> {
+    let cwd = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
+    let command = landing_command(&cwd)?;
+    let path = PathBuf::from(command.get_program());
+    state.start(generation, command, move |event| {
+        let _ = app.emit("cli-event", event);
+    })?;
+    Ok(path)
 }
 
 #[tauri::command]

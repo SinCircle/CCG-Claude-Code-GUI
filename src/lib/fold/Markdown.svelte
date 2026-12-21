@@ -82,7 +82,7 @@
     margin: 0.32em 0;
   }
   .prose :global(:is(h1, h2, h3, h4, h5, h6)) {
-    font-weight: 620;
+    font-weight: var(--heading-weight);
     line-height: 1.4;
     margin: 1.24em 0 0.45em;
     letter-spacing: -0.015em;
@@ -109,7 +109,7 @@
     cursor: pointer;
   }
   .prose :global(a:hover) {
-    color: var(--accent);
+    color: var(--accent-text);
     text-decoration-color: currentColor;
   }
   .prose :global(.inline-image) {

@@ -92,7 +92,10 @@ impl Mock {
     }
 
     fn command(&self, resume: Option<&str>) -> Command {
-        let mut cmd = cli_command(&self.cwd, resume, None, None, None).unwrap();
+        self.isolate(cli_command(&self.cwd, resume, None, None, None).unwrap())
+    }
+
+    fn isolate(&self, mut cmd: Command) -> Command {
         let overrides: Vec<_> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned())))
@@ -189,6 +192,18 @@ fn start(command: Command) -> (Session, Receiver<Value>) {
 
 // Requires a real, locally installed Windows Claude Code plus Node.js.
 // The only model endpoint is a loopback server with a throwaway API key.
+#[test]
+#[ignore = "real CLI with mock-api.mjs"]
+fn local_landing_handshake() {
+    let mock = Mock::start();
+    let cmd = mock.isolate(landing_command(&mock.cwd).unwrap());
+    let (session, events) = start(cmd);
+    let settings = control(&session, &events, json!({"subtype":"get_settings"}));
+    assert!(settings["applied"]["model"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+}
+
 #[test]
 #[ignore = "real CLI with mock-api.mjs"]
 fn local_cli_smoke() {

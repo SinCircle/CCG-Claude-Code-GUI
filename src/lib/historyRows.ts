@@ -9,13 +9,20 @@ export function historyRows(
   now: number,
   keep: (id: string) => boolean,
   searching = false,
+  pins?: ReadonlySet<string>,
 ) {
   const split = () => ({ recent: [] as Session[], older: [] as Session[] })
   const all = split()
+  const matches = new Map<string, Session>()
   const projects = new Map<string, ReturnType<typeof split> & { key: string; cwd: string }>()
   for (const row of rows) {
     const key = normalize(row.cwd)
+    // Preserve project order even if its newest session is pinned.
     if (!projects.has(key)) projects.set(key, { key, cwd: row.cwd, ...split() })
+    if (pins?.has(row.id)) {
+      matches.set(row.id, row)
+      continue
+    }
     const period =
       !searching && row.updated > 0 && now - row.updated > threeDays && !keep(row.id)
         ? 'older'
@@ -24,10 +31,18 @@ export function historyRows(
     projects.get(key)![period].push(row)
   }
   const groups = [...projects.values()]
+  // Resolve against the current search/scope only. A missing session may be
+  // outside this view, so never prune the saved IDs while building the list.
+  const pinned: Session[] = []
+  for (const id of pins ?? []) {
+    const row = matches.get(id)
+    if (row) pinned.push(row)
+  }
   return {
     all,
+    pinned: pinned.reverse(),
     recent: groups.filter((g) => g.recent.length),
-    older: groups.filter((g) => !g.recent.length),
+    older: groups.filter((g) => !g.recent.length && g.older.length),
   }
 }
 

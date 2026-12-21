@@ -3,7 +3,15 @@
   import { ui } from '../session.svelte'
   import { cubicOut } from 'svelte/easing'
 
-  let { children, visible }: { children: Snippet; visible: boolean } = $props()
+  let {
+    children,
+    visible,
+    identity,
+  }: {
+    children: Snippet
+    visible: boolean
+    identity?: string | number
+  } = $props()
 
   const owner = untrack(() => ui.app.key)
 
@@ -28,11 +36,57 @@
   // deltas on the same line never start (or restart) a height transition.
   function measure(sheet: HTMLElement) {
     const viewport = sheet.parentElement!
+    let swap: Animation | undefined
+    let last = untrack(() => identity)
+    $effect(() => {
+      const next = identity
+      if (!visible || next == null || next === last) return
+      last = next
+      if (
+        ui.app.key !== owner ||
+        document.hidden ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches
+      )
+        return
+      // Keep the border and the diff background stable. Only move the new
+      // file's lines, never replay this animation for individual tokens.
+      swap?.cancel()
+      const ink = sheet.querySelector('.lines') || sheet
+      swap = ink.animate(
+        [
+          { opacity: 0.64, transform: 'translateY(4px)' },
+          { opacity: 1, transform: 'translateY(0)' },
+        ],
+        { duration: 230, easing: 'cubic-bezier(.2,.72,.22,1)' },
+      )
+    })
     const observer = new ResizeObserver(([entry]) => {
       viewport.style.height = entry.contentRect.height + 'px'
     })
+    // A late response may still be growing the viewport when the user
+    // collapses it. Start the reverse motion at the actual visible size.
+    const frame = viewport.closest('.preview-frame')!
+    function freeze() {
+      observer.disconnect()
+      const height = viewport.getBoundingClientRect().height
+      viewport.style.transition = 'none'
+      viewport.style.height = height + 'px'
+    }
+    function resume() {
+      viewport.style.transition = ''
+      observer.observe(sheet)
+    }
+    frame.addEventListener('outrostart', freeze)
+    frame.addEventListener('introstart', resume)
     observer.observe(sheet)
-    return { destroy: () => observer.disconnect() }
+    return {
+      destroy: () => {
+        observer.disconnect()
+        frame.removeEventListener('outrostart', freeze)
+        frame.removeEventListener('introstart', resume)
+        swap?.cancel()
+      },
+    }
   }
 </script>
 

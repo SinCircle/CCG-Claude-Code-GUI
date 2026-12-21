@@ -19,6 +19,16 @@ export function mentions(raw: string, history = false, imageCount = 0, lang: Lan
   function append(source: string, path?: string, image?: number) {
     if (!source) return
     const label = image ? imageLabel(image, lang) : path ? '@' + basename(path) : source
+    // Adjacent parts always include a reference. Spacing belongs to the
+    // display only, so removing a thumbnail restores the original sentence.
+    if (
+      value &&
+      !/[\s（【《「『(]$/u.test(value) &&
+      !/^[\s，。！？；：、）》】」』,.!?;:)]/u.test(label)
+    ) {
+      parts.push({ label: ' ', raw: '', start: value.length, end: value.length + 1 })
+      value += ' '
+    }
     const start = value.length
     value += label
     parts.push({ label, path, image, start, end: value.length, raw: source })
@@ -45,7 +55,8 @@ export function mentions(raw: string, history = false, imageCount = 0, lang: Lan
   const files = parts.filter((p) => p.path || p.image)
   function offset(position: number, right = false) {
     let extra = 0
-    for (const p of files) {
+    for (const p of parts) {
+      if (!p.path && !p.image && p.raw) continue
       if (position <= p.start) break
       if (position < p.end) return p.start + extra + (right ? p.raw.length : 0)
       extra += p.raw.length - p.label.length
@@ -60,7 +71,7 @@ export function mentions(raw: string, history = false, imageCount = 0, lang: Lan
       caret: mentions(next.slice(0, from + insert.length), false, imageCount, lang).value.length,
     }
   }
-  function edit(next: string, caret: number) {
+  function edit(next: string, caret: number, forward = false) {
     if (next === value) return { text: raw, caret }
     if (!files.length && !next.includes('@"')) return { text: next, caret }
     // Compare from the caret so repeated words and identical basenames do
@@ -74,7 +85,14 @@ export function mentions(raw: string, history = false, imageCount = 0, lang: Lan
       suffix++
     let start = 0
     while (start < caret && start < value.length - suffix && value[start] === next[start]) start++
-    return replace(start, value.length - suffix, next.slice(start, next.length - suffix))
+    const end = value.length - suffix
+    const insert = next.slice(start, next.length - suffix)
+    // Backspace and Delete cross a display-only gap in the same direction
+    // as the key, without deleting an adjacent reference or user text.
+    if (!insert && end === start + 1 && parts.some((p) => !p.raw && p.start === start)) {
+      return { text: raw, caret: forward ? end : start }
+    }
+    return replace(start, end, insert)
   }
   return { parts, files, value, offset, replace, edit }
 }

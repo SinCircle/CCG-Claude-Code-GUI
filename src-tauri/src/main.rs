@@ -96,6 +96,7 @@ fn main() {
             }
         }
     }
+    notifications::identify();
     let mut context = tauri::generate_context!();
     launch::scope_profile(
         &mut context.config_mut().identifier,
@@ -108,6 +109,11 @@ fn main() {
         .manage(bridge::Bridge::default())
         .manage(native::Native::default())
         .setup(|app| {
+            // Wry disables both browser zoom controls and pinch gestures via
+            // zoomHotkeysEnabled. Reset any previous page zoom without changing DPI.
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_zoom(1.0)?;
+            }
             tray::install(app);
             Ok(())
         })
@@ -122,6 +128,7 @@ fn main() {
                     api.prevent_close();
                 }
                 WindowEvent::Destroyed => {
+                    notifications::shutdown();
                     window.state::<bridge::Bridge>().stop();
                     window.state::<native::Native>().stop()
                 }
@@ -140,18 +147,21 @@ fn main() {
             bridge::cli_trust,
             history::project_files,
             bridge::start_cli,
+            bridge::start_landing_cli,
             bridge::send_cli,
             bridge::stop_cli,
             bridge::cli_info,
+            bridge::update::check_cli_update,
             bridge::update::update_cli,
             tray::tray_status,
             tray::window_in_foreground,
             notifications::notify_session,
+            notifications::clear_notification,
             open_link,
             documents::preview_document,
             documents::inline_image,
+            documents::open_document,
             documents::reveal_document,
-            explorer_menu::explorer_menu,
             explorer_menu::set_explorer_menu,
             explore,
             image_data,

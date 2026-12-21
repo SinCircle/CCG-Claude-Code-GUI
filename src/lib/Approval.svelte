@@ -3,6 +3,7 @@
   const app = $derived(ui.app)
   import { basename } from './claude'
   import { interruptKey, mainShortcut, plainEscape } from './composer-keys'
+  import { dockSwap } from './motion'
   import {
     ShieldCheck,
     MessageCircleQuestion,
@@ -14,13 +15,14 @@
   } from 'lucide-svelte'
   import ToolInput from './fold/ToolInput.svelte'
   import { printable, type Action } from './fold/feed'
-  import { writeTool } from './fold/detail'
+  import { toolName, writeTool } from './fold/detail'
 
   let { req }: { req: any } = $props()
   const r = $derived(req.request)
   const name: string = $derived(r.tool_name)
   const input = $derived(r.input ?? {})
   const tool = $derived<Action>({ name, input, depth: 0, role: 'tool' })
+  const mcp = $derived(name.startsWith('mcp__'))
   const shell = $derived(name === 'Bash' || name === 'PowerShell')
   const plan = $derived(name === 'ExitPlanMode')
   const workflow = $derived(name === 'Workflow')
@@ -31,6 +33,7 @@
     if (questions.length) return t('Claude 想问你', 'Claude has a question')
     if (plan) return t('确认执行计划', 'Review the implementation plan')
     if (workflow) return t('允许运行此工作流？', 'Run this workflow?')
+    if (mcp) return t('允许调用此 MCP 工具？', 'Allow this MCP tool?')
     if (shell) return t('允许运行这条命令？', 'Run this command?')
     if (name === 'Write') return t('允许写入文件？', 'Write this file?')
     if (writeTool(name)) return t('允许编辑文件？', 'Edit this file?')
@@ -80,7 +83,7 @@
         : [label]
   }
   async function decide(yes: boolean, session = false) {
-    if (sending) return
+    if (sending || req !== app.approvals[0]) return
     sending = true
     try {
       await app.reply(req, yes, questions.length ? answers : undefined, feedback.trim(), session)
@@ -89,7 +92,8 @@
     }
   }
   function shortcut(e: KeyboardEvent) {
-    if (sending || app.panel || app.sideExpanded || app.view !== 'chat') return
+    if (sending || req !== app.approvals[0] || app.panel || app.sideExpanded || app.view !== 'chat')
+      return
     if (plainEscape(e) && mainShortcut(e)) {
       e.preventDefault()
       void decide(false)
@@ -101,7 +105,7 @@
 </script>
 
 <svelte:window onkeydown={shortcut} />
-<section aria-label={title}>
+<section aria-label={title} transition:dockSwap|global>
   <div class="heading">
     {#if questions.length}<MessageCircleQuestion size={18} />
     {:else if shell}<Terminal size={18} />
@@ -111,7 +115,7 @@
     {:else}<ShieldCheck size={18} />{/if}
     <span>{title}</span>
     {#if app.approvals.length > 1}<small>1 / {app.approvals.length}</small>{/if}
-    {#if !questions.length && !workflow}<code>{name}</code>{/if}
+    {#if !questions.length && !workflow && !mcp}<code>{name}</code>{/if}
   </div>
   <div class="body">
     {#each questions as q, i}
@@ -148,6 +152,7 @@
         />
       </div>
     {:else}
+      {#if mcp}<div class="tool-id" title={name}>{toolName(name, app.lang)}</div>{/if}
       {#each explanation as text}<p class="hint">{text}</p>{/each}
       {#if r.blocked_path && r.blocked_path !== input.file_path}
         <p class="blocked">{t('受限路径', 'Restricted path')} · {r.blocked_path}</p>
@@ -161,14 +166,14 @@
           )}
         </p>
       {/if}
-      {#if rules.length}
-        <p class="rule">
-          {t('若选择本会话允许，授权范围为', 'Session permission would cover')}
-          <code>{rules.join(' · ')}</code>
-        </p>
-      {/if}
     {/each}
   </div>
+  {#if rules.length}
+    <p class="rule" id="session-permission-scope">
+      {t('若选择本会话允许，授权范围为', 'Session permission would cover')}
+      <code>{rules.join(' · ')}</code>
+    </p>
+  {/if}
   <div class="actions">
     {#if !questions.length}
       <input
@@ -187,9 +192,16 @@
     >
       {questions.length ? t('跳过', 'Skip') : t('拒绝', 'Deny')}
     </button>
-    {#if rules.length}<button disabled={sending} class="secondary" onclick={() => decide(true, true)}>
+    {#if rules.length}
+      <button
+        disabled={sending}
+        class="secondary"
+        aria-describedby="session-permission-scope"
+        onclick={() => decide(true, true)}
+      >
         {t('本会话允许', 'Allow for session')}
-      </button>{/if}
+      </button>
+    {/if}
     <button
       class="primary"
       disabled={sending || questions.some((q) => !answers[q.question])}
@@ -226,7 +238,7 @@
     flex: none;
   }
   .heading :global(svg) {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .heading code {
     margin-left: auto;
@@ -244,6 +256,12 @@
     font-size: 14px;
     user-select: text;
   }
+  .tool-id {
+    font: var(--ui-font);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
   .hint,
   .blocked,
   .rule {
@@ -254,7 +272,16 @@
     color: var(--muted);
   }
   .blocked {
-    color: var(--accent);
+    color: var(--accent-text);
+  }
+  .rule {
+    flex: none;
+    margin: 4px 2px 0;
+    max-height: 6lh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
   .rule code {
     color: var(--ink);
@@ -302,6 +329,9 @@
     overflow-wrap: anywhere;
     line-height: 1.5;
     margin-top: 2px;
+  }
+  .option:focus-visible {
+    outline-offset: -2px;
   }
   .label {
     font-weight: 500;
@@ -370,11 +400,17 @@
       padding: 12px 14px 10px;
       max-height: 53vh;
     }
+    section:has(.rule, .tool-id) {
+      max-height: 64vh;
+    }
     .heading {
       margin-bottom: 4px;
     }
     .body {
       padding-bottom: 0;
+    }
+    .rule {
+      max-height: 3lh;
     }
     .option {
       padding-block: 6px;

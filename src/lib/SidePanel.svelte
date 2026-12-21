@@ -1,7 +1,9 @@
 <script lang="ts">
   import { basename } from './claude'
   import { tick } from 'svelte'
-  import { MessageCirclePlus, X } from 'lucide-svelte'
+  import { panelSlide } from './motion'
+  import { Maximize2, Minimize2, MessageCirclePlus, X } from 'lucide-svelte'
+  import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import { ui, t, type SideTab } from './session.svelte'
   import { icons, labels as tabLabels } from './sideTabs'
   const app = $derived(ui.app)
@@ -9,8 +11,11 @@
     ...tabLabels(),
     document: basename(app.documentPath) || tabLabels().document,
   })
+  const expandLabel = $derived(
+    app.sideExpanded ? t('还原侧栏', 'Restore panel') : t('最大化侧栏', 'Maximize panel'),
+  )
   const tabs = $derived(app.sideTabs)
-  let panel: HTMLElement
+  let panel = $state.raw<HTMLElement>()
   function focusTab(id: SideTab) {
     panel?.querySelector<HTMLButtonElement>('#tab-' + id)?.focus({ preventScroll: true })
   }
@@ -22,7 +27,7 @@
       panel?.querySelector<HTMLTextAreaElement>('.side-chat textarea')?.focus({ preventScroll: true })
   }
   function close() {
-    const composer = panel.parentElement?.querySelector<HTMLTextAreaElement>('.composer textarea')
+    const composer = panel?.parentElement?.querySelector<HTMLTextAreaElement>('.composer textarea')
     app.sideExpanded = false
     app.side = ''
     void tick().then(() => composer?.focus({ preventScroll: true }))
@@ -49,7 +54,7 @@
     void select(tabs[(next + tabs.length) % tabs.length], true)
   }
   function escape(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || app.panel || e.isComposing || e.defaultPrevented) return
+    if (!app.side || e.key !== 'Escape' || app.panel || e.isComposing || e.defaultPrevented) return
     if (
       !app.sideExpanded &&
       !(e.target as Element)?.closest?.('aside, .side-button, .expand-panel, [data-side]')
@@ -75,136 +80,158 @@
   }
 </script>
 
-<svelte:window onkeydown={escape} />
-<aside
-  bind:this={panel}
-  class:expanded={app.sideExpanded}
-  aria-label={t('会话侧栏', 'Conversation panel')}
-  style:--panel-width={width ? width + 'px' : undefined}
->
+{#snippet expandPanel()}
   <button
-    class="resize"
-    class:resizing
-    aria-label={t('调整侧栏宽度', 'Resize panel')}
-    title={t('拖动调整宽度，双击还原', 'Drag to resize, double-click to reset')}
-    onpointerdown={(e) => {
-      if (e.button !== 0) return
-      e.currentTarget.setPointerCapture(e.pointerId)
-      dragX = e.clientX
-      dragWidth = panel.offsetWidth
-      resizing = true
-    }}
-    onpointermove={(e) => {
-      if (resizing) resize(dragWidth + dragX - e.clientX)
-    }}
-    onlostpointercapture={remember}
-    ondblclick={() => {
-      width = 0
-      remember()
-    }}
-    onkeydown={(e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      e.preventDefault()
-      resize(panel.offsetWidth + (e.key === 'ArrowLeft' ? 24 : -24))
-      remember()
-    }}
-  ></button>
-  <div class="side-header">
-    <div
-      role="tablist"
-      style:width={tabs.length * 240 - 2 + 'px'}
-      aria-label={t('侧栏标签', 'Panel tabs')}
-    >
-      {#each tabs as id, i (id)}
-        {@const Icon = icons[id]}
-        {@const active = app.side === id}
-        {@const unread = !active && app.unread.has(id)}
-        {@const title = labels[id] + (unread ? t('，有新动态', ', new updates') : '')}
-        <div class="tab" class:active role="presentation">
-          <button
-            id={'tab-' + id}
-            role="tab"
-            aria-selected={active}
-            aria-controls={'view-' + id}
-            aria-label={title}
-            {title}
-            tabindex={active ? 0 : -1}
-            onclick={() => select(id)}
-            onkeydown={(e) => navigate(e, i)}
-            onauxclick={(e) => {
-              if (e.button === 1) remove(id)
-            }}
-          >
-            <span class="symbol" class:unread><Icon size={14} /></span>
-            <span class="label ellipsis">{labels[id]}</span>
-          </button>
-          <button
-            class="close-tab"
-            data-close={id}
-            tabindex={active ? 0 : -1}
-            aria-label={t('关闭', 'Close ') + labels[id]}
-            title={t('关闭标签页', 'Close tab')}
-            onclick={() => remove(id)}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      {/each}
-    </div>
-    {#if !tabs.includes('question')}
-      <button
-        class="icon open-question"
-        aria-label={labels.question}
-        title={labels.question}
-        onclick={() => select('question')}
-      >
-        <MessageCirclePlus size={16} />
-      </button>
-    {/if}
-  </div>
+    class="icon expand-panel"
+    aria-label={expandLabel}
+    title={expandLabel}
+    onclick={() => (app.sideExpanded = !app.sideExpanded)}
+  >
+    {#if app.sideExpanded}<Minimize2 size={15} />{:else}<Maximize2 size={15} />{/if}
+  </button>
+{/snippet}
 
-  {#each tabs as id (id)}
-    <div id={'view-' + id} role="tabpanel" aria-labelledby={'tab-' + id} hidden={app.side !== id}>
-      {#if id === 'status' || id === 'mcp'}
-        {#await import('./SessionInfo.svelte') then component}
-          <component.default mcp={id === 'mcp'} />
-        {:catch}<p>{t('无法打开会话信息', 'Unable to load session information')}</p>{/await}
-      {:else if id === 'document'}
-        {#await import('./DocumentView.svelte') then component}
-          <component.default path={app.documentPath} cwd={app.cwd} />
-        {:catch}<p>{t('无法打开文件预览', 'Cannot load file preview')}</p>{/await}
-      {:else if id === 'workflows'}
-        {#await import('./Workflows.svelte') then component}
-          <component.default />
-        {:catch}<p>{t('无法打开工作流', 'Unable to load workflows')}</p>{/await}
-      {:else if id === 'agents'}
-        {#await import('./Agents.svelte') then component}
-          <component.default />
-        {:catch}<p>{t('无法打开子代理', 'Unable to load subagents')}</p>{/await}
-      {:else if id === 'question'}
-        {#await import('./SideChat.svelte') then component}
-          <component.default />
-        {:catch}<p>{t('无法打开侧聊', 'Unable to load side chat')}</p>{/await}
-      {:else}
-        {#await import('./Tasks.svelte') then component}
-          <component.default
-            monitor={id === 'monitor'}
-            jobs={app.jobs.filter((job) => job.monitor === (id === 'monitor'))}
-          />
-        {:catch}<p>{t('无法打开任务', 'Unable to load tasks')}</p>{/await}
+<svelte:window onkeydown={escape} />
+{#if app.side}
+  <aside
+    transition:panelSlide
+    bind:this={panel}
+    class:expanded={app.sideExpanded}
+    aria-label={t('会话侧栏', 'Conversation panel')}
+    style:--panel-width={width ? width + 'px' : undefined}
+  >
+    <button
+      class="resize"
+      class:resizing
+      aria-label={t('调整侧栏宽度', 'Resize panel')}
+      title={t('拖动调整宽度，双击还原', 'Drag to resize, double-click to reset')}
+      onpointerdown={(e) => {
+        if (!panel || e.button !== 0) return
+        e.currentTarget.setPointerCapture(e.pointerId)
+        dragX = e.clientX
+        dragWidth = panel.offsetWidth
+        resizing = true
+      }}
+      onpointermove={(e) => {
+        if (resizing) resize(dragWidth + dragX - e.clientX)
+      }}
+      onlostpointercapture={remember}
+      ondblclick={() => {
+        width = 0
+        remember()
+      }}
+      onkeydown={(e) => {
+        if (!panel || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+        e.preventDefault()
+        resize(panel.offsetWidth + (e.key === 'ArrowLeft' ? 24 : -24))
+        remember()
+      }}
+    ></button>
+    <div class="side-header">
+      <div
+        role="tablist"
+        style:width={tabs.length * 240 - 2 + 'px'}
+        aria-label={t('侧栏标签', 'Panel tabs')}
+      >
+        {#each tabs as id, i (id)}
+          {@const Icon =
+            id === 'tasks' && app.taskSection === 'commands' ? BackgroundCommandIcon : icons[id]}
+          {@const active = app.side === id}
+          {@const unread = !active && app.unread.has(id)}
+          {@const title = labels[id] + (unread ? t('，有新动态', ', new updates') : '')}
+          <div class="tab" class:active role="presentation">
+            <button
+              id={'tab-' + id}
+              role="tab"
+              aria-selected={active}
+              aria-controls={'view-' + id}
+              aria-label={title}
+              {title}
+              tabindex={active ? 0 : -1}
+              onclick={() => select(id)}
+              onkeydown={(e) => navigate(e, i)}
+              onauxclick={(e) => {
+                if (e.button === 1) remove(id)
+              }}
+            >
+              <span class="symbol" class:unread><Icon size={14} /></span>
+              <span class="label ellipsis">{labels[id]}</span>
+            </button>
+            <button
+              class="close-tab"
+              data-close={id}
+              tabindex={active ? 0 : -1}
+              aria-label={t('关闭', 'Close ') + labels[id]}
+              title={t('关闭标签页', 'Close tab')}
+              onclick={() => remove(id)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        {/each}
+      </div>
+      {#if !tabs.includes('question')}
+        <button
+          class="icon open-question"
+          aria-label={labels.question}
+          title={labels.question}
+          onclick={() => select('question')}
+        >
+          <MessageCirclePlus size={16} />
+        </button>
       {/if}
+      {#if app.side !== 'document'}{@render expandPanel()}{/if}
     </div>
-  {/each}
-</aside>
+
+    {#each tabs as id (id)}
+      <div id={'view-' + id} role="tabpanel" aria-labelledby={'tab-' + id} hidden={app.side !== id}>
+        {#if id === 'status' || id === 'mcp'}
+          {#await import('./SessionInfo.svelte') then component}
+            <component.default mcp={id === 'mcp'} />
+          {:catch}<p>{t('无法打开会话信息', 'Unable to load session information')}</p>{/await}
+        {:else if id === 'document'}
+          {#await import('./DocumentView.svelte') then component}
+            <component.default path={app.documentPath} cwd={app.cwd} {expandPanel} />
+          {:catch}<p>{t('无法打开文件预览', 'Cannot load file preview')}</p>{/await}
+        {:else if id === 'workflows'}
+          {#await import('./Workflows.svelte') then component}
+            <component.default />
+          {:catch}<p>{t('无法打开工作流', 'Unable to load workflows')}</p>{/await}
+        {:else if id === 'agents'}
+          {#await import('./Agents.svelte') then component}
+            <component.default />
+          {:catch}<p>{t('无法打开子代理', 'Unable to load subagents')}</p>{/await}
+        {:else if id === 'question'}
+          {#await import('./SideChat.svelte') then component}
+            <component.default />
+          {:catch}<p>{t('无法打开侧聊', 'Unable to load side chat')}</p>{/await}
+        {:else}
+          {#await import('./Tasks.svelte') then component}
+            <component.default
+              monitor={id === 'monitor'}
+              jobs={app.jobs.filter((job) => job.monitor === (id === 'monitor'))}
+            />
+          {:catch}<p>{t('无法打开任务', 'Unable to load tasks')}</p>{/await}
+        {/if}
+      </div>
+    {/each}
+  </aside>
+{/if}
 
 <style>
+  @property --panel-zoom {
+    syntax: '<number>';
+    inherits: false;
+    initial-value: 0;
+  }
   aside {
     position: relative;
-    width: clamp(
-      340px,
-      var(--panel-width, clamp(364px, 35.4vw, 532px)),
-      100vw - 460px - var(--history-space, 0px)
-    );
+    z-index: 12;
+    --side-size: clamp(340px, var(--panel-width, clamp(364px, 35.4vw, 532px)), 100% - 460px);
+    --panel-size: calc(var(--side-size) + (100% - var(--side-size)) * var(--panel-zoom));
+    width: var(--panel-size);
+    margin-left: calc(var(--side-size) - var(--panel-size));
+    transition: --panel-zoom 210ms var(--ease-out);
     flex: none;
     display: flex;
     min-height: 0;
@@ -240,6 +267,9 @@
     align-items: center;
     gap: 4px;
     user-select: none;
+  }
+  .side-header .expand-panel {
+    margin-left: auto;
   }
   .side-header .icon {
     width: 28px;
@@ -336,6 +366,7 @@
     flex-direction: column;
     min-height: 0;
     flex: 1;
+    animation: appear 170ms var(--ease-out);
   }
   /* Shared by the lazy-loaded workflow, agent and task lists. Keep the
      trailing indicator on the title line when a description appears. */
@@ -396,20 +427,16 @@
     aside {
       position: absolute;
       inset: 0 0 0 auto;
-      z-index: 12;
       box-shadow: -10px 5px 28px #0000000c;
-      width: min(max(90vw, 340px), 100vw, 428px);
+      --side-size: min(max(90vw, 340px), 100vw, 428px);
     }
     .resize {
       display: none;
     }
   }
   aside.expanded {
-    position: absolute;
-    inset: 0 0 0 var(--history-space, 0px);
-    z-index: 12;
+    --panel-zoom: 1;
     border-left: 0;
-    width: auto;
     box-shadow: none;
   }
   .expanded .resize {

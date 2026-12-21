@@ -1,16 +1,9 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  import {
-    ArrowUp,
-    ChevronLeft,
-    ChevronRight,
-    History,
-    RefreshCw,
-    Square,
-    UsersRound,
-  } from 'lucide-svelte'
+  import { ArrowUp, ChevronLeft, ChevronRight, History, RefreshCw, UsersRound } from 'lucide-svelte'
   import {
     agentAnswer,
+    agentLabel,
     agentReceipt,
     agentRows,
     workflowAgent,
@@ -20,13 +13,16 @@
   } from './agents'
   import { ui, desktop, t } from './session.svelte'
   const app = $derived(ui.app)
-  import { count } from './claude'
+  import { basename, modelName } from './claude'
+  import TaskMetrics from './TaskMetrics.svelte'
+  import { disclose } from './motion'
   import { outputText } from './fold/feed'
   import { toolName } from './fold/detail'
   import Timeline from './fold/Timeline.svelte'
   import Markdown from './fold/Markdown.svelte'
   import Copy from './fold/Copy.svelte'
 
+  import StopAction from './StopAction.svelte'
   import RunIcon from './RunIcon.svelte'
   import { workerLabel, type WorkflowView } from './workflows'
   let { workflow }: { workflow?: WorkflowView } = $props()
@@ -42,8 +38,7 @@
   let loading = $state(false)
   let revision = $state(0)
   let stopping = $state('')
-  let confirm = $state('')
-  let now = $state(Date.now())
+  let showHistory = $state<boolean>()
   let detailsFor = $state('')
   let activityFor = $state('')
   let rows = $state.raw<AgentView[]>([])
@@ -65,12 +60,53 @@
       logs = undefined
       loadedKey = ''
       positions.clear()
-      detailsFor = activityFor = confirm = ''
+      detailsFor = activityFor = ''
+      showHistory = undefined
     }
     if (!workflow) rows = agentRows(app.events, app.tasks, files, app.busy)
   })
   const find = (id?: string) =>
     id ? rows.find((row) => row.key === id || row.id === id || row.taskId === id) : undefined
+  // Keep children with their parent when both are in the same section.
+  // Unmatched or cyclic references should never make a row disappear.
+  function hierarchy(items: AgentView[]) {
+    const children = new Map<AgentView, AgentView[]>()
+    const roots: AgentView[] = []
+    const index = new Map<string, AgentView>()
+    for (const row of items) for (const id of [row.key, row.id, row.taskId]) if (id) index.set(id, row)
+    for (const row of items) {
+      const parent = row.parent && index.get(row.parent)
+      if (!parent) roots.push(row)
+      else {
+        if (!children.has(parent)) children.set(parent, [])
+        children.get(parent)!.push(row)
+      }
+    }
+    const ordered: { row: AgentView; depth: number }[] = []
+    const seen = new Set<AgentView>()
+    function append(row: AgentView, depth = 0) {
+      if (seen.has(row)) return
+      seen.add(row)
+      ordered.push({ row, depth })
+      for (const child of children.get(row) ?? []) append(child, depth + 1)
+    }
+    for (const row of roots) append(row)
+    for (const row of items) append(row)
+    return ordered
+  }
+  const groups = $derived.by(() => {
+    const live: AgentView[] = []
+    const history: AgentView[] = []
+    for (const row of rows) {
+      if (row.status === 'running' || row.status === 'paused') live.push(row)
+      else history.push(row)
+    }
+    return [
+      { history: false, title: t('当前子代理', 'Active subagents'), entries: hierarchy(live) },
+      { history: true, title: t('历史记录', 'History'), entries: hierarchy(history) },
+    ].filter((group) => group.entries.length)
+  })
+  const historyOpen = $derived(showHistory ?? groups.length === 1)
   const selected = $derived(
     workflow ? workflowAgent(workflow, app.workflowWorker, files) : find(app.agentId),
   )
@@ -198,36 +234,37 @@
       stale = true
     }
   })
-  $effect(() => {
-    if (!watch) return
-    now = Date.now()
-    const timer = window.setInterval(() => (now = Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  })
 
   function name(row: AgentView) {
     if (workflow && row.title && row.type) return workerLabel(row.type, row.title)
-    return (
-      row.title ||
-      row.name ||
-      row.type ||
-      row.prompt?.split('\n')[0].slice(0, 120) ||
-      t('子代理', 'Subagent')
-    )
+    return agentLabel(row.name, row.title) || t('子代理', 'Subagent')
   }
   function progress(row: AgentView) {
-    if (row.status === 'running' && row.action) return row.action
-    const text = row.progress?.trim()
+    if (row.status === 'running') {
+      const live =
+        row.taskId &&
+        app.background.find((item) => item.category === 'agents' && item.target === row.taskId)
+      if (live && live.detail && live.detail !== name(row)) return live.detail
+      const action = agentLabel(row.action)
+      if (action && action !== name(row)) return action
+    }
+    const text = agentLabel(row.progress)
     if (
       text &&
       text !== name(row) &&
-      !/^(?:completed|failed|stopped|running|已完成|运行中)$/i.test(text)
-    )
+      !/^(?:completed|failed|stopped|running|已完成|运行中)$/i.test(text) &&
+      !/^(?:cd |(?:powershell|pwsh|python|node|bash|cmd)(?:\.exe)?\s|https?:\/\/)|[\r\n]| && /i.test(
+        text,
+      )
+    ) {
+      if (/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(text)) return basename(text)
       return text
+    }
     return row.status === 'running' && row.lastTool ? toolName(row.lastTool, app.lang) : ''
   }
   function role(row: AgentView) {
-    return [row.name, row.type].find((s) => s && s !== name(row)) || ''
+    const type = agentLabel(row.type)
+    return type && type !== name(row) ? type : ''
   }
   function status(row: AgentView) {
     switch (row.status) {
@@ -243,33 +280,24 @@
         return t('历史记录', 'History')
     }
   }
-  function duration(row: AgentView) {
-    const usage = row.usage
-    const elapsed =
-      row.started && row.status === 'running'
-        ? Math.max(0, now - row.started, usage?.duration_ms || 0)
-        : usage?.duration_ms
-    if (!elapsed) return ''
-    if (elapsed < 1000) return '<1s'
-    const secs = Math.floor(elapsed / 1000)
-    return secs >= 60 ? Math.floor(secs / 60) + 'm ' + (secs % 60) + 's' : secs + 's'
-  }
   function calls(row: AgentView) {
     const n = row.usage?.tool_uses ?? (row.toolCount || (row.key === selected?.key ? archiveTools : 0))
     return n ? n + t(' 次调用', n === 1 ? ' tool call' : ' tool calls') : ''
   }
   function subtitle(row: AgentView) {
-    const detail = row.status === 'running' ? progress(row) : ''
-    const label = role(row)
-    const action = detail && detail !== name(row) && detail !== label ? detail : calls(row)
-    return [label, action].filter(Boolean).join(' · ')
+    if (row.status !== 'running') return ''
+    const action = progress(row)
+    return action && action !== name(row) && action !== role(row)
+      ? action
+      : row.title !== name(row)
+        ? row.title || ''
+        : ''
   }
   function info(row: AgentView) {
     const values = [
-      row.type,
-      row.model,
+      row.model && modelName(row.model),
       answer && activity.length ? '' : calls(row),
-      row.usage?.total_tokens ? count(row.usage.total_tokens) + ' tokens' : '',
+      row.title,
     ]
     return values.filter((s) => s && s !== role(row) && s !== name(row)).join(' · ')
   }
@@ -300,18 +328,12 @@
     return total
   })
   function show(id = '') {
-    confirm = ''
     if (workflow) app.workflowWorker = ''
     else app.openAgent(id)
   }
   async function stop(row: AgentView) {
     const id = row.taskId
     if (!id || app.status !== 'ready' || !app.tasks[id] || stopping) return
-    if (confirm !== id) {
-      confirm = id
-      return
-    }
-    confirm = ''
     stopping = id
     try {
       await app.control({ subtype: 'stop_task', task_id: id })
@@ -349,35 +371,30 @@
     {@const showActivity = activityFor === row.key}
     {@const extra = info(row)}
     {@const roleLabel = role(row)}
-    {@const elapsed = duration(row)}
     <div class="bar">
       <button class="back" onclick={() => show()} title={backLabel} aria-label={backLabel}>
         <ChevronLeft size={17} />
       </button>
       <h3 title={name(row)}>{name(row)}</h3>
-      {#if stopAllowed && confirm !== row.taskId}
-        <button class="stop" disabled={!!stopping} onclick={() => stop(row)}>
-          <Square size={11} />{stopping === row.taskId ? t('正在停止', 'Stopping') : t('停止', 'Stop')}
-        </button>
+      {#if stopAllowed && row.taskId}
+        <StopAction
+          id={row.taskId}
+          {active}
+          {stopping}
+          kind="stop"
+          question={t('停止此子代理？', 'Stop this subagent?')}
+          onstop={() => stop(row)}
+        />
       {/if}
     </div>
-    {#if stopAllowed && confirm === row.taskId}
-      <div class="confirm">
-        <span>{t('停止此子代理？', 'Stop this subagent?')}</span>
-        <button onclick={() => (confirm = '')}>{t('取消', 'Cancel')}</button>
-        <button class="danger-text" onclick={() => stop(row)}>{t('确认停止', 'Stop')}</button>
-      </div>
-    {/if}
     {#key row.key}
       <div class="scroll detail" use:keepScroll={row.key}>
         <div class="meta">
           {#if row.status !== 'completed'}
-            <span class="status">
-              {@render statusIcon(row)}{row.status === 'running' ? '' : status(row)}
-            </span>
+            <span class="status">{@render statusIcon(row)}</span>
           {/if}
           {#if roleLabel}<span class="role ellipsis" title={roleLabel}>{roleLabel}</span>{/if}
-          {#if elapsed}<span class="time">{elapsed}</span>{/if}
+          <TaskMetrics task={row} />
           {#if prompt || extra || parent}
             <button
               class="info side-row"
@@ -389,7 +406,7 @@
           {/if}
         </div>
         {#if showDetails}
-          <div class="additional">
+          <div class="additional" transition:disclose>
             {#if parent}
               <button
                 class="parent"
@@ -428,12 +445,12 @@
         {/if}
         {#if activity.length}
           {#if !answer || showActivity}
-            {#if logs?.truncated}
-              <p class="hint">
-                {t('此处展示最近 8 MiB 的记录。', 'Showing the most recent 8 MiB of activity.')}
-              </p>
-            {/if}
-            <div class="activity">
+            <div class="activity" transition:disclose>
+              {#if logs?.truncated}
+                <p class="hint">
+                  {t('此处展示最近 8 MiB 的记录。', 'Showing the most recent 8 MiB of activity.')}
+                </p>
+              {/if}
               <Timeline
                 embedded
                 events={activity}
@@ -464,22 +481,42 @@
     </div>
   {:else}
     <div class="scroll entries" use:keepScroll={'list'}>
-      {#each rows as row (row.key)}
-        {@const label = name(row)}
-        {@const line = subtitle(row)}
-        {@const elapsed = duration(row)}
-        <button
-          class="agent side-row"
-          title={[label, line, elapsed].filter(Boolean).join(' · ')}
-          aria-label={[label, status(row), line].filter(Boolean).join(' · ')}
-          onclick={() => show(row.key)}
-        >
-          <div class="description">
-            <span class="title">{label}</span>
-            {#if line}<span class="sub ellipsis">{line}</span>{/if}
-          </div>
-          {@render statusIcon(row)}
-        </button>
+      {#each groups as group (group.history)}
+        <section class:past={group.history}>
+          {#if group.history}
+            <button
+              class="heading side-row"
+              aria-expanded={historyOpen}
+              onclick={() => (showHistory = !historyOpen)}
+            >
+              <span class="side-chevron"><ChevronRight size={13} /></span>{group.title}
+              <span>{group.entries.length}</span>
+            </button>
+          {:else}
+            <h4 class="heading">{group.title}<span>{group.entries.length}</span></h4>
+          {/if}
+          {#each group.history && !historyOpen ? [] : group.entries as { row, depth } (row.key)}
+            {@const label = name(row)}
+            {@const line = subtitle(row)}
+            <button
+              class="agent side-row"
+              transition:disclose
+              style:--depth={Math.min(depth, 3)}
+              title={[label, line, calls(row)].filter(Boolean).join(' · ')}
+              aria-label={[label, status(row), line].filter(Boolean).join(' · ')}
+              onclick={() => show(row.key)}
+            >
+              <span class="description">
+                <span class="identity">
+                  <span class="title">{label}</span><TaskMetrics task={row} />
+                </span>
+                {#if line}<span class="sub ellipsis">{line}</span>{/if}
+              </span>
+              {@render statusIcon(row)}
+              <span class="side-chevron inspect"><ChevronRight size={13} /></span>
+            </button>
+          {/each}
+        </section>
       {:else}
         <div class="empty">
           <UsersRound size={22} />
@@ -502,9 +539,8 @@
     min-height: 0;
     min-width: 0;
     color: var(--ink);
-    font-size: 13px;
-    --pad: 18px;
-    container-type: inline-size;
+    font: var(--ui-font);
+    --pad: max(20px, (100% - var(--width)) / 2 + 8px);
   }
   .scroll {
     flex: 1;
@@ -516,8 +552,8 @@
   }
   .agents button {
     color: var(--muted);
-    font-size: 12.5px;
-    line-height: 1.5;
+    font-size: 12px;
+    line-height: 20px;
     gap: 5px;
   }
   .agents button:enabled:is(:hover, :focus-visible) {
@@ -525,20 +561,41 @@
     background: var(--hover);
   }
   .entries {
-    padding: 6px 8px 16px;
+    padding: 16px max(12px, (100% - var(--width)) / 2) 24px;
+  }
+  section + .past {
+    margin-top: 16px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .heading {
+    margin: 0 0 4px;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 4px 8px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: var(--heading-weight);
+  }
+  .heading span:last-child {
+    margin-left: auto;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
   }
   .agents .agent {
     display: flex;
     width: 100%;
-    padding: 10px 9px;
-    gap: 9px;
+    padding: 7px 8px;
+    padding-inline-start: calc(8px + 22px * var(--depth));
+    gap: 8px;
     align-items: start;
     text-align: start;
   }
   .description {
     flex: 1;
     display: grid;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
   }
   .title,
@@ -552,79 +609,74 @@
     white-space: normal;
     text-wrap: pretty;
     color: var(--ink);
-    font-weight: 500;
-    line-height: 1.5;
-    font-size: 14px;
+    font: var(--ui-font);
+  }
+  .past .agent:not(:hover, :focus-visible) .title {
+    color: var(--muted);
   }
   .status,
   .meta,
-  .bar,
-  .confirm {
+  .bar {
     display: flex;
     align-items: center;
   }
-  .time {
-    font-variant-numeric: tabular-nums;
-    font-size: 12px;
-    white-space: nowrap;
+  .identity {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .identity .title {
+    min-width: 0;
+  }
+  .meta {
+    flex-wrap: wrap;
   }
   .sub {
-    line-height: 19px;
+    font-size: 12px;
+    line-height: 18px;
     color: var(--muted);
   }
   .bar {
-    gap: 6px;
-    padding: 12px var(--pad) 1px calc(var(--pad) - 6px);
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 16px var(--pad) 2px calc(var(--pad) - 6px);
     align-items: flex-start;
   }
   .bar h3 {
     flex: 1;
     min-width: 0;
-    font-size: 15px;
-    font-weight: 580;
-    line-height: 23px;
+    font-size: 14px;
+    font-weight: var(--heading-weight);
+    line-height: 22px;
     -webkit-line-clamp: 3;
     line-clamp: 3;
   }
   .bar .back {
     width: 24px;
-    height: 24px;
+    height: 22px;
     flex: none;
   }
-  .stop,
-  .confirm button,
   .retry,
   .parent {
     padding: 3px 7px;
   }
-  .bar .stop {
-    margin-right: -6px;
-  }
-  .confirm {
-    gap: 5px;
-    padding: 7px var(--pad);
-    font-size: 12.5px;
-  }
-  .confirm span {
-    flex: 1;
-  }
-  .confirm .danger-text {
-    color: var(--red);
-  }
   .detail {
-    padding: 0 var(--pad) 38px;
+    padding: 0 var(--pad) 24px;
     overflow-wrap: anywhere;
     user-select: text;
-    --body: 400 13.5px/1.65 var(--sans);
+    --body: 400 13px/20px var(--sans);
   }
   .meta {
-    gap: 9px;
+    gap: 8px;
     color: var(--muted);
-    font-size: 12.5px;
-    min-height: 28px;
-    padding: 1px 0 10px;
-    margin-bottom: 14px;
+    font-size: 12px;
+    padding: 0 0 10px 22px;
+    margin-bottom: 12px;
     border-bottom: 1px solid var(--line);
+  }
+  .meta:empty {
+    display: none;
   }
   .role {
     min-width: 0;
@@ -636,22 +688,27 @@
   .meta .info {
     margin-left: auto;
     margin-right: -5px;
-    padding: 3px 5px;
+    padding: 1px 5px;
     gap: 2px;
   }
+  .meta .info[aria-expanded='true'],
+  .disclosure[aria-expanded='true'] {
+    background: var(--hover);
+    color: var(--ink);
+  }
   .additional {
-    margin: 0 0 16px;
-    padding-inline-start: 11px;
-    border-inline-start: 2px solid var(--line);
+    margin: 0 0 14px 22px;
   }
   .small,
   .prompt {
     color: var(--muted);
-    font-size: 12.5px;
-    line-height: 1.6;
+    font-size: 12px;
+    line-height: 18px;
   }
   .prompt {
     white-space: pre-wrap;
+    font-size: 13px;
+    line-height: 20px;
   }
   .small + .prompt {
     margin-top: 6px;
@@ -676,7 +733,7 @@
   }
   .answer {
     position: relative;
-    margin-left: 12px;
+    margin-left: 22px;
     min-width: 0;
   }
   .actions {
@@ -684,7 +741,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 6px;
-    margin: 8px -5px 0;
+    margin: 10px 0 0 -6px;
   }
   .disclosure {
     padding: 4px 6px;
@@ -693,11 +750,18 @@
   .activity {
     margin-top: 12px;
   }
+  .activity .hint {
+    margin-block: 0 12px;
+  }
+  .activity :global(.timeline.embedded) {
+    --body: 400 13px/20px var(--sans);
+    padding-left: 22px;
+  }
   .progress,
   .hint {
-    margin: 12px 0;
+    margin: 10px 0 10px 22px;
     color: var(--muted);
-    line-height: 1.65;
+    line-height: 20px;
   }
   .retry {
     margin: 8px auto;
@@ -707,19 +771,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 12px;
+    gap: 9px;
     flex-direction: column;
     color: var(--muted);
-    height: 75%;
-  }
-  @container (min-width:440px) {
-    .detail,
-    .bar,
-    .confirm {
-      --pad: 23px;
-    }
-    .entries {
-      padding-inline: 13px;
-    }
+    height: 100%;
   }
 </style>

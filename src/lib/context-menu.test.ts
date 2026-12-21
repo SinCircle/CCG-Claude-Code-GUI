@@ -1,5 +1,52 @@
 import { describe, expect, it } from 'vitest'
 import { menuAxis, menuIndex } from './context-menu'
+import { canOpenDocument, documentAction, opensExternally } from './documentTypes'
+
+it('offers default apps for documents but not scripts, shortcuts or executables', () => {
+  for (const name of ['讨论稿 4.PPTX', 'docs/参考.pdf', 'D:\\照片\\01.png', '表格.xlsx', 'README.md'])
+    expect(canOpenDocument(name)).toBe(true)
+  for (const name of ['doc.pdf.exe', 'a.cmd', 'test.js', 'p.ps1', 'x.lnk', '.docx', 'file.png/other'])
+    expect(canOpenDocument(name)).toBe(false)
+})
+
+it('routes formats that need their native layout directly to the system', () => {
+  for (const name of [
+    '课件.PPT',
+    '报告.pptx',
+    '报告.docx',
+    '表格.xls',
+    '表格.XLSX',
+    'a.csv',
+    'p.svg',
+    'a.zip',
+    'a.mov',
+    'page.html',
+  ]) {
+    expect(opensExternally(name)).toBe(true)
+    expect(canOpenDocument(name)).toBe(true)
+  }
+  for (const name of [
+    'a.pdf',
+    'diary.md',
+    'file.txt',
+    'p.png',
+    'report.pptx.js',
+    'file.docx.exe',
+    'setup.cmd',
+  ])
+    expect(opensExternally(name)).toBe(false)
+})
+
+it('only reveals files with no supported preview or safe association', () => {
+  expect(documentAction('a.bin', 'binary')).toBe('reveal')
+  expect(documentAction('tool.exe', 'binary')).toBe('reveal')
+  expect(documentAction('data.pptx', 'directory')).toBe('reveal')
+  expect(documentAction('a.custom', 'text')).toBe('preview')
+  expect(documentAction('a.custom', 'image')).toBe('preview')
+  expect(documentAction('a.custom', 'large')).toBe('reveal')
+  expect(documentAction('a.pdf', 'large')).toBe('open')
+  expect(documentAction('a.pptx')).toBe('open')
+})
 
 describe('context menu placement', () => {
   it('opens beside the pointer whenever there is space', () => {

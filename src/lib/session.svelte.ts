@@ -1,6 +1,7 @@
 import { kernel } from './kernel.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
 import { promptLabel } from './mentions'
+import { documentAction, type Preview } from './documentTypes'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open, confirm } from '@tauri-apps/plugin-dialog'
@@ -8,13 +9,21 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { SvelteSet } from 'svelte/reactivity'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
-import { ChecklistIndex } from './checklist'
-import { runningAgents, runningWorkflows, updateTasks } from './agents'
+import { ChecklistIndex, currentChecklist } from './checklist'
+import { updateTasks } from './agents'
+import { sessionActivity } from './activity'
 import { JobIndex } from './jobs'
 import { contextUsage } from './context'
 import { StreamProgress } from './streamProgress'
 import { retryReason } from './retry'
-import { launchPermission, storedPermission } from './preferences'
+import {
+  globalBypassConfirmed,
+  projectPermission,
+  rememberPermission,
+  readToolbar,
+  type Toolbar,
+} from './preferences'
+import { noticeText } from './noticeText'
 import {
   editablePrompt,
   commandText,
@@ -42,6 +51,8 @@ type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer:
 const navigation = $state({
   lang: (load('lang') as Lang) || ((navigator.language.startsWith('zh') ? 'zh' : 'en') as Lang),
   theme: load('theme') || 'system',
+  notifications: load('notifications') !== '0',
+  foreground: true,
   historyOpen: false,
   historyLoading: false,
   scope: '',
@@ -63,21 +74,25 @@ class Workspace {
     return !!(this.busy || this.sidePending || this.hasTasks())
   }
   private noticeVersion = 0
+  // Keep Show/Dismiss ordered for a single chat even if focus changes during IPC.
+  private delivery = Promise.resolve()
+  private delivered = false
+  private retract() {
+    if (!this.delivered) return
+    this.delivered = false
+    const key = String(this.key)
+    this.delivery = this.delivery.then(() => invoke<void>('clear_notification', { key })).catch(() => {})
+  }
   private acknowledge() {
     ++this.noticeVersion
     this.notice = ''
+    this.retract()
   }
-  private async acknowledgeIfVisible() {
-    if (!this.notice || document.hidden) return
-    const version = this.noticeVersion
-    const visible = await invoke<boolean>('window_in_foreground').catch(() => false)
-    if (visible && this === active && version === this.noticeVersion) this.acknowledge()
-  }
-  private report(event: SessionNotice) {
+  private report(event: Exclude<SessionNotice, ''>, answer?: string) {
     if (!event || this.notice === event || exiting) return
     const version = ++this.noticeVersion
     if (this !== active) {
-      this.notify(event)
+      this.notify(event, answer)
       return
     }
     // Only the selected chat needs a native focus check. A newer event,
@@ -86,32 +101,52 @@ class Workspace {
     void invoke<boolean>('window_in_foreground')
       .catch(() => document.hasFocus() && !document.hidden)
       .then((visible) => {
-        if (!visible && version === this.noticeVersion && !exiting) this.notify(event)
+        if ((!visible || this !== active) && version === this.noticeVersion && !exiting)
+          this.notify(event, answer)
       })
   }
-  private notify(event: SessionNotice) {
+
+  private notify(event: Exclude<SessionNotice, ''>, answer?: string) {
     this.notice = event
-    if (!desktop) return
-    const title =
-      event === 'action'
-        ? t('CCG · 会话需要操作', 'CCG · Action required')
-        : t('CCG · 会话已完成', 'CCG · Session complete')
-    const body =
-      (this.cwd.split(/[\\/]/).filter(Boolean).pop() || 'CCG') +
-      ' · ' +
-      t('点击返回会话', 'Click to return to the chat')
-    void invoke('notify_session', { title, body, key: String(this.key) }).catch((e) =>
-      console.warn('Session notification unavailable', e),
-    )
+    if (!desktop || !this.notifications) return
+    const request = this.approvals[0]?.request
+    const { title, body } = noticeText({
+      event,
+      lang: this.lang,
+      title: this.title,
+      cwd: this.cwd,
+      prompt: this.checkpoints.at(-1)?.title,
+      request,
+      answer,
+      error: event === 'action' && !request && (this.usage?.is_error || !!this.error),
+    })
+    const key = String(this.key)
+    const version = this.noticeVersion
+    this.delivered = true
+    this.delivery = this.delivery
+      .then(async () => {
+        if (version !== this.noticeVersion || !this.notifications || exiting) return
+        await invoke('notify_session', { title, body, key })
+      })
+      .catch((e) => console.warn('Session notification unavailable', e))
   }
-  private completeIfIdle() {
+  get notifications() {
+    return navigation.notifications
+  }
+  setNotifications(enabled: boolean) {
+    navigation.notifications = enabled
+    save('notifications', enabled ? '1' : '0')
+    if (!enabled) for (const tab of [active, ...parked]) tab.retract()
+  }
+  private completeIfIdle(answer = this.usage?.result) {
     if (!this.running && !this.queue.length && !this.stopping && !this.waitingForInput)
-      this.report('done')
+      this.report('done', answer)
   }
   async switchTo(tab: Workspace) {
     if (this.panel || this.rewindPending || this.view === 'native') return
     if (tab === this) {
       this.acknowledge()
+      this.ensureConnected()
       return
     }
     if (!parked.includes(tab)) return
@@ -231,6 +266,9 @@ class Workspace {
     return savedSessions
   }
   private updated = $state(Date.now())
+  get lastActivity() {
+    return this.updated
+  }
   // The editor stays live. Only publish its label to history when leaving the
   // workspace or committing an action, never on each composition event.
   private historyDraft = $state('')
@@ -247,6 +285,12 @@ class Workspace {
   // The first init replaces a draft ID with the CLI session ID. Keep its
   // history row mounted, including any hover, focus or open context menu.
   private initialId = ''
+  // Preconnecting can supply a session ID before the first prompt. Only hide
+  // the project shelf after a successful send or when resuming a conversation.
+  private sentPrompt = $state(false)
+  get started() {
+    return this.sentPrompt || !!this.initialId || this.checkpoints.length > 0
+  }
   historyKey(id: string) {
     const workspace = [this, ...parked].find((w) => w.rowId === id)
     return workspace && !workspace.initialId ? 'draft:' + workspace.key : id
@@ -296,6 +340,8 @@ class Workspace {
   generation = 0
   checkingTrust = $state(false)
   private initialSettings = $state(false)
+  private landingPath = ''
+  private retriedIdleExit = false
   get settingUp() {
     return this.checkingTrust || this.status === 'starting' || this.initialSettings
   }
@@ -311,21 +357,33 @@ class Workspace {
   private workflowIndex = new WorkflowIndex()
   workflows = $derived(this.workflowIndex.update(this.events, this.tasks))
   private checklistIndex = new ChecklistIndex()
-  checklist = $derived(this.checklistIndex.update(this.events))
+  private checklistItems = $derived(this.checklistIndex.update(this.events))
+  checklist = $derived(
+    currentChecklist(this.checklistItems, this.busy ? this.progress.snapshot().started : undefined),
+  )
   private jobIndex = new JobIndex()
   jobs = $derived(this.jobIndex.update(this.events, this.tasks))
-  background = $derived.by(() => {
-    const jobs = Object.keys(this.tasks).length ? this.jobs : []
-    return {
-      agents: runningAgents(this.tasks),
-      workflows: runningWorkflows(this.tasks),
-      tasks:
-        this.checklist.filter((item) => item.status !== 'completed').length +
-        jobs.filter((j) => !j.monitor && j.state === 'running').length,
-      monitor: jobs.filter((j) => j.monitor && j.state === 'running').length,
-      question: this.sidePending ? 1 : 0,
-    }
-  })
+  background = $derived.by(() =>
+    sessionActivity(
+      this.tasks,
+      Object.keys(this.tasks).length ? this.jobs : [],
+      this.checklist,
+      this.sidePending,
+      this.jobIndex,
+      this.lang,
+    ),
+  )
+  taskSection = $state<'tasks' | 'commands'>('tasks')
+  taskRequest = $state.raw<{
+    section: 'tasks' | 'commands' | 'monitor'
+    id?: string
+    checklistId?: string
+  }>()
+  openTasks(section: 'tasks' | 'commands' | 'monitor', id?: string, checklistId?: string) {
+    if (section !== 'monitor') this.taskSection = section
+    this.taskRequest = { section, id, checklistId }
+    this.side = section === 'monitor' ? 'monitor' : 'tasks'
+  }
   meta = $state.raw<any>({})
   get info() {
     return kernel.info
@@ -351,12 +409,69 @@ class Workspace {
     contextUsage(this.events, this.usage, this.context ?? this.summary, this.actualModel),
   )
   configuring = $state(false)
+  choice = $state.raw<{ model?: string; effort?: string }>({})
   connectingSend = $state(false)
   bypassDisabled = $state(false)
-  documentPath = $state('')
-  openDocument(path: string) {
-    this.documentPath = path
-    this.side = 'document'
+  private documentSeq = 0
+  private selection = $state.raw<{ path: string; initial?: Preview }>({ path: '' })
+  get documentPath() {
+    return this.selection.path
+  }
+  // Pass the first read to the viewer once. Restoring a tab or pressing
+  // Reload can only read a file, never launch an app or Explorer.
+  takePreview(path: string) {
+    if (this.selection.path !== path) return
+    const preview = this.selection.initial
+    delete this.selection.initial
+    return preview
+  }
+  async openDocument(path: string) {
+    if (documentAction(path) === 'open') return this.openExternal(path)
+    const seq = ++this.documentSeq
+    const cwd = this.cwd
+    try {
+      const preview = await invoke<Preview>('preview_document', { path, cwd })
+      if (seq !== this.documentSeq || this !== active || cwd !== this.cwd) return
+      const action = documentAction(path, preview.kind)
+      if (action === 'reveal') return this.revealDocument(path)
+      if (action === 'open') return this.openExternal(path)
+      this.selection = { path: preview.path, initial: preview }
+      this.side = 'document'
+    } catch (reason) {
+      if (seq !== this.documentSeq || this !== active) return
+      if (reason === 'read_failed' || reason === 'access_denied') return this.revealDocument(path)
+      this.fileError(reason)
+    }
+  }
+  private fileError(reason: unknown) {
+    this.fail(
+      reason === 'not_found'
+        ? t('找不到文件，请确认路径仍然有效。', 'File not found. Check the path.')
+        : reason === 'access_denied'
+          ? t('没有读取此文件的权限。', 'Access to this file was denied.')
+          : reason === 'invalid_path'
+            ? t('仅支持本地文件。', 'Only local files are supported.')
+            : t('无法读取文件。', 'Unable to read this file.'),
+    )
+  }
+  async revealDocument(path: string) {
+    const seq = ++this.documentSeq
+    try {
+      await invoke('reveal_document', { path, cwd: this.cwd })
+    } catch {
+      if (seq !== this.documentSeq || this !== active) return
+      this.fail(t('无法定位文件，请确认路径仍然有效。', 'Could not locate this file. Check the path.'))
+    }
+  }
+  async openExternal(path: string) {
+    const seq = ++this.documentSeq
+    try {
+      await invoke('open_document', { path, cwd: this.cwd })
+    } catch (reason) {
+      if (seq !== this.documentSeq || this !== active) return
+      if (reason === 'open_failed') return this.revealDocument(path)
+      this.fileError(reason)
+    }
   }
   sideTabs = $state<SideTab[]>([])
   sideExpanded = $state(false)
@@ -369,6 +484,7 @@ class Workspace {
     return this.activeTab
   }
   set side(value: '' | SideTab) {
+    ++this.documentSeq
     if (value) {
       this.unread.delete(value)
       if (!this.sideTabs.includes(value)) this.sideTabs.push(value)
@@ -389,6 +505,7 @@ class Workspace {
   sideHistory = $state.raw<{ question: string; response: string }[]>([])
   sideDraft = $state('')
   sidePending = $state('')
+  sideStarted = $state<number>()
   sideError = $state('')
   private sideRetryEvent = $state.raw<any>(null)
   sideRetry = $derived(this.sideRetryEvent ? retryReason(this.sideRetryEvent, this.lang) : '')
@@ -439,24 +556,45 @@ class Workspace {
       if (e.key === 'cf:lang' && (e.newValue === 'zh' || e.newValue === 'en')) this.lang = e.newValue
     })
     const launchArgs = invoke<Launch>('launch_args')
-    // On restore WebView2 can become visible after the native activation event.
-    // Only acknowledge an existing notice if this same chat still has focus.
-    document.addEventListener('visibilitychange', () => void active.acknowledgeIfVisible())
+    // WebView2 can retain DOM focus through minimize/restore. Use native
+    // foreground changes, invalidating stale IPC reads when they arrive.
+    let activation = 0
+    const foreground = (focused: boolean) => {
+      ++activation
+      navigation.foreground = focused
+      if (focused) active.acknowledge()
+    }
+    const refreshFocus = () => {
+      const version = ++activation
+      void invoke<boolean>('window_in_foreground')
+        .then((focused) => {
+          if (version === activation) foreground(focused)
+        })
+        .catch(() => {})
+    }
+    await listen<boolean>('ccg-foreground', ({ payload }) => foreground(payload))
+    refreshFocus()
+    document.addEventListener('visibilitychange', () => refreshFocus())
     window.addEventListener('focus', () => {
-      void active.acknowledgeIfVisible()
-      if (active.view === 'chat' && active.status === 'ready' && !active.configuring)
+      refreshFocus()
+      if (
+        active.view === 'chat' &&
+        active.status === 'ready' &&
+        !active.configuring &&
+        !active.initialSettings
+      )
         void active.syncSettings(true)
+      else active.ensureConnected()
     })
     await listen<{ generation: number; message: any }>('cli-event', ({ payload }) => {
       connections.get(payload.generation)?.consume(payload.message)
     })
-    await listen('ccg-shown', () => active.acknowledge())
     await listen('ccg-exit', () => {
       void active.exit().catch(active.fail)
     })
     await listen<string>('notification-open', ({ payload }) => {
-      const tab = [active, ...parked].find((w) => String(w.key) === payload)
-      if (tab) void active.switchTo(tab)
+      pendingNotice = payload
+      resumeLaunches()
     })
     await listen('ccg-launch', () => {
       void drain()
@@ -483,6 +621,7 @@ class Workspace {
       return
     }
     this.scope = launch.mode === 'global' ? '' : launch.cwd
+    if (startup && launch.mode !== 'continue' && !launch.id) void this.connect()
     if (this.view === 'history' || (launch.mode !== 'continue' && !launch.id))
       this.historyOpen =
         launch.mode !== 'continue' && !launch.id && !(launch.mode === 'global' && saved === '0')
@@ -603,6 +742,7 @@ class Workspace {
   async choose(s: Session) {
     if (this.loading) return
     if (!this.isCurrent(s.id)) await this.enter(s.cwd, s)
+    else this.ensureConnected()
     if (innerWidth < 800 || (active.side && innerWidth < 1160)) this.historyOpen = false
   }
   async enter(cwd: string, s?: Session) {
@@ -611,30 +751,32 @@ class Workspace {
       return
     const seq = ++this.launchSeq
     this.loading = true
+    let opening: Workspace | undefined
     try {
       const resume = s && parked.find((w) => w.rowId === s.id)
       const next = resume || new Workspace()
       if (!resume) {
-        // Keep the current surface in place until the transcript and its renderer are ready.
-        const events = s
-          ? (
-              await Promise.all([
-                invoke<any[]>('read_session', { id: s.id }),
-                import('./fold/Timeline.svelte'),
-              ])
-            )[0]
-          : []
-        if (seq !== this.launchSeq || active !== this) return
+        opening = next
         next.booting = false
         next.cwd = cwd
         next.restorePermission()
         next.id = next.initialId = s?.id || ''
         next.updated = s?.updated ?? Date.now()
         next.title = s?.title || ''
-        next.events = events
-        next.checkpoints = next.checkpointList(events)
         next.view = 'chat'
         next.key = ++viewKey
+        // Overlap the CLI handshake with history I/O and loading the renderer.
+        // The old workspace stays visible until the transcript is ready.
+        next.prepare()
+        if (s) {
+          const [events] = await Promise.all([
+            invoke<any[]>('read_session', { id: s.id }),
+            import('./fold/Timeline.svelte'),
+          ])
+          if (seq !== this.launchSeq || active !== this) return
+          next.events = events.concat(next.events)
+          next.checkpoints = next.checkpointList(next.events)
+        }
       }
       const same = normalize(this.cwd) === normalize(cwd)
       if (same && this.folderTab) {
@@ -656,23 +798,55 @@ class Workspace {
         this.releaseIdle()
       } else void this.disconnect()
       clearTimeout(next.idleTimer)
+      ++this.documentSeq
+      delete this.selection.initial
       active = next
+      opening = undefined
       // Explicit navigation acknowledges the selected tab even when WebView2
       // has not yet delivered the native focus event after tray activation.
       next.acknowledge()
       if (this.scope && normalize(this.scope) !== normalize(cwd)) this.scope = ''
       if (innerWidth < 800 || (next.side && innerWidth < 1160)) this.historyOpen = false
-      if (next.status === 'off') next.prepare()
-      else if (next.status === 'ready') void next.syncSettings(true)
+      if (resume && next.status === 'off') {
+        next.restorePermission()
+        next.prepare()
+      } else if (resume && next.status === 'ready' && !next.initialSettings) void next.syncSettings(true)
     } catch (e) {
-      this.fail(e)
+      if (seq === this.launchSeq && active === this) this.fail(e)
     } finally {
+      if (opening) void opening.disconnect()
       if (seq === this.launchSeq) this.loading = false
     }
   }
+  toolbar = $state.raw<Toolbar>()
   private restorePermission() {
-    this.modeOverride = launchPermission(load('lastPermission'), this.cwd)
+    this.modeOverride = projectPermission(this.cwd, load)
     this.permission = this.modeOverride || 'default'
+    this.toolbar = readToolbar(this.cwd, load)
+  }
+  get globalBypassConfirmed() {
+    return globalBypassConfirmed(load)
+  }
+  get permissionLabel() {
+    if (this.status === 'ready') return this.permission
+    return this.modeOverride || this.toolbar?.permission || ''
+  }
+  rememberToolbar(model: string, effort: string) {
+    if (!this.cwd || this !== active || this.status !== 'ready' || this.settingUp || !this.actualModel)
+      return
+    const snapshot = { model, effort, permission: this.permission }
+    if (
+      this.toolbar?.model === model &&
+      this.toolbar.effort === effort &&
+      this.toolbar.permission === this.permission
+    )
+      return
+    this.toolbar = snapshot
+    try {
+      save('toolbar:' + normalize(this.cwd), JSON.stringify(snapshot))
+    } catch {
+      /* A display cache is optional. */
+    }
   }
   private checkpointList(previous: any[]) {
     return previous
@@ -730,10 +904,13 @@ class Workspace {
     clearTimeout(this.watchdog)
     const running = this.status !== 'off'
     this.status = 'off'
+    this.checkingTrust = false
+    this.landingPath = ''
     this.initialSettings = false
     this.waiting = []
     this.connectingSend = false
     this.configuring = false
+    this.choice = {}
     this.contextBusy = false
     this.mcpBusy = false
     this.tasks = {}
@@ -768,32 +945,48 @@ class Workspace {
     }
   }
   private prepare() {
-    if (!desktop) return
-    if (this.trusted()) return void this.connect()
-    const key = this.key,
-      generation = this.generation
-    this.checkingTrust = true
-    void invoke<boolean>('cli_trust', { cwd: this.cwd })
-      .then((ok) => {
-        if (key !== this.key || generation !== this.generation || this.view !== 'chat' || !ok) return
-        this.knownTrusted = true
-        if (this.panel !== 'trust') void this.connect()
-      })
-      .catch(() => {})
-      .finally(() => {
-        this.checkingTrust = false
-      })
+    if (desktop) void this.connect()
+  }
+  private ensureConnected() {
+    if (
+      this.view === 'chat' &&
+      this.status === 'off' &&
+      this.trusted() &&
+      !this.panel &&
+      !this.fork &&
+      !this.rewindPending &&
+      !exiting
+    )
+      this.prepare()
+  }
+  private recordLandingVersion() {
+    const version = this.caps.claude_code_version
+    if (this.landingPath && typeof version === 'string' && version && !kernel.updating)
+      kernel.info = { path: this.landingPath, version }
   }
   async connect(next?: () => void) {
+    if (this.view === 'native' || exiting) return
     if (this.status === 'ready') {
       next?.()
       return
     }
+    if (!desktop) return
     if (next) this.waiting.push(next)
-    if (this.status === 'starting') return
-    if (!this.trusted()) {
-      this.panel = 'trust'
-      return
+    if (this.status === 'starting' || this.checkingTrust || this.panel === 'trust') return
+    const landing = this.view === 'history'
+    if (!landing && !this.trusted()) {
+      // An early send or picker action joins the same trust check. Never prompt
+      // just because Claude Code has not yet returned its project decision.
+      const pending = this.generation
+      this.checkingTrust = true
+      const ok = await invoke<boolean>('cli_trust', { cwd: this.cwd }).catch(() => false)
+      if (pending !== this.generation) return
+      this.checkingTrust = false
+      this.knownTrusted = ok
+      if (!this.trusted()) {
+        this.panel = 'trust'
+        return
+      }
     }
     const generation = (this.generation = ++sequence)
     connections.set(generation, this)
@@ -811,6 +1004,14 @@ class Workspace {
       }
     }, 90000)
     try {
+      if (landing) {
+        const path = await invoke<string>('start_landing_cli', { generation })
+        if (generation === this.generation) {
+          this.landingPath = path
+          this.recordLandingVersion()
+        }
+        return
+      }
       await invoke('start_cli', {
         cwd: this.cwd,
         generation,
@@ -905,11 +1106,15 @@ class Workspace {
     return this.savedLevels[model] || this.initialLevels.get(this.actualModel) || null
   }
   async configure(key: 'model' | 'permission' | 'effort', value: string) {
-    if (this.configuring) return
     if (this.status !== 'ready') {
       void this.connect(() => void this.configure(key, value))
       return
     }
+    // A model change restores its saved effort. Keep only the latest model
+    // and any effort chosen after it, even when the CLI is still replying.
+    if (key === 'model') this.choice = { model: value }
+    if (key === 'effort') this.choice = { ...this.choice, effort: value }
+    if (this.configuring) return
     const generation = this.generation
     this.configuring = true
     this.error = ''
@@ -919,16 +1124,19 @@ class Workspace {
         if (generation !== this.generation) return
         this.permission = r?.mode || value
         this.modeOverride = this.permission
-        const saved = storedPermission(this.permission, this.cwd)
-        if (saved && this.permission === value) save('lastPermission', saved)
-      } else {
-        if (key === 'model') {
-          const target = value && value !== 'default' ? value : this.configuredModel || 'default'
+        if (this.permission === value) rememberPermission(value, this.cwd, save)
+      }
+      let changedModel = false
+      while (this.choice.model !== undefined || this.choice.effort !== undefined) {
+        const { model, effort } = this.choice
+        if (model !== undefined) {
+          const target = model && model !== 'default' ? model : this.configuredModel || 'default'
           const r = await this.control({ subtype: 'set_model', model: target })
           if (generation !== this.generation) return
-          this.model = value === 'default' ? '' : value
+          this.model = model === 'default' ? '' : model
           this.actualModel =
-            r?.model || this.models.find((m) => m.value === value)?.resolvedModel || value
+            r?.model || this.models.find((m) => m.value === model)?.resolvedModel || model
+          changedModel = true
           this.context = null
           this.summary = null
           if (this.effort) {
@@ -936,10 +1144,11 @@ class Workspace {
               subtype: 'apply_flag_settings',
               settings: { effortLevel: this.savedLevel() },
             })
+            if (generation !== this.generation) return
             this.effort = ''
           }
-        } else {
-          const level = value === 'default' || value === 'auto' ? '' : value
+        } else if (effort !== undefined) {
+          const level = effort === 'default' || effort === 'auto' ? '' : effort
           await this.control({
             subtype: 'apply_flag_settings',
             settings: { effortLevel: level || this.savedLevel() },
@@ -949,10 +1158,16 @@ class Workspace {
           this.actualEffort = level
         }
         await this.syncSettings()
-        if (key === 'model' && generation === this.generation) void this.refreshContext()
+        if (generation !== this.generation) return
+        if (model !== undefined && this.choice.model === model)
+          this.choice = { effort: this.choice.effort }
+        else if (model === undefined && this.choice.model === undefined && this.choice.effort === effort)
+          this.choice = {}
       }
+      if (changedModel) void this.refreshContext()
     } catch (e) {
-      if (generation === this.generation)
+      if (generation === this.generation) {
+        this.choice = {}
         this.fail(
           key === 'permission'
             ? t(
@@ -961,6 +1176,7 @@ class Workspace {
               )
             : e,
         )
+      }
     } finally {
       if (generation === this.generation) this.configuring = false
     }
@@ -1009,6 +1225,7 @@ class Workspace {
     const id = newId()
     this.sideId = id
     this.sideRetryEvent = null
+    this.sideStarted = Date.now()
     this.sidePending = question
     if (this.sideDraft.trim() === question) this.sideDraft = ''
     this.publishDraft()
@@ -1035,7 +1252,7 @@ class Workspace {
         this.sideId = ''
         this.sidePending = ''
         this.sideRetryEvent = null
-        if (!this.sideError) this.completeIfIdle()
+        if (!this.sideError) this.completeIfIdle(this.sideHistory.at(-1)?.response)
         if (this !== active) this.releaseIdle()
       }
     }
@@ -1087,6 +1304,7 @@ class Workspace {
     })
   }
   async turn(prompt: Prompt, steer = false) {
+    this.retriedIdleExit = false
     this.publishDraft()
     this.error = ''
     this.acknowledge()
@@ -1113,6 +1331,7 @@ class Workspace {
     try {
       await this.send(message)
       if (generation !== this.generation) return
+      this.sentPrompt = true
       this.append({ ...message, timestamp: new Date().toISOString() })
       this.flush()
       this.checkpoints = [
@@ -1241,7 +1460,8 @@ class Workspace {
         this.status = 'ready'
         this.actualModel = this.models.find((m) => m.value === 'default')?.resolvedModel || ''
         void this.syncSettings()
-        void this.refreshContext()
+        if (this.view === 'history') this.recordLandingVersion()
+        else void this.refreshContext()
         const waiting = this.waiting.splice(0)
         for (const run of waiting) run()
       } else {
@@ -1275,10 +1495,29 @@ class Workspace {
     }
     if (['ccg_error', 'ccg_exit'].includes(m.type)) {
       if (this.status === 'off') return
-      if (m.error || this.busy || this.status === 'starting')
+      if (
+        m.type === 'ccg_exit' &&
+        this === active &&
+        this.view === 'chat' &&
+        this.status === 'ready' &&
+        !this.hasActivity() &&
+        !this.configuring &&
+        !this.stopping &&
+        !this.rewindPending &&
+        !this.retriedIdleExit &&
+        !this.fork
+      ) {
+        this.retriedIdleExit = true
+        void this.disconnect()
+        this.ensureConnected()
+        return
+      }
+      const interrupted = !this.stopping && (this.running || this.connectingSend)
+      if (m.error || interrupted || this.status === 'starting')
         this.fail(m.error || t('Claude Code 已退出', 'Claude Code exited'))
       this.recover()
       void this.disconnect()
+      if (interrupted) this.report('action')
       return
     }
     if (m.type === 'system') {
@@ -1295,7 +1534,7 @@ class Workspace {
         this.context = null
         void this.refreshContext()
       }
-      if (m.subtype === 'init') {
+      if (m.subtype === 'init' && !m.parent_tool_use_id) {
         this.meta = m
         this.actualModel = m.model || this.actualModel
         if ('effort' in m) this.actualEffort = m.effort || ''
@@ -1303,10 +1542,9 @@ class Workspace {
         if (!m.parent_tool_use_id) void this.nameFirstTurn()
         this.fork = false
         this.forkSource = this.resumeAt = ''
-        this.permission = m.permissionMode || this.permission
         this.mcp = m.mcp_servers || []
       }
-      if (m.permissionMode) this.permission = m.permissionMode
+      if (m.permissionMode && !m.parent_tool_use_id) this.permission = m.permissionMode
       if (m.subtype === 'status') this.activity = m.status || ''
 
       if (m.subtype === 'api_retry' && !m.parent_tool_use_id) this.retryEvent = m
@@ -1320,10 +1558,22 @@ class Workspace {
       }
       // A terminal task_updated patch can arrive before (or instead of) the receipt.
       const task = this.tasks[m.task_id]
-      if (task?.subtype === 'task_notification' && task !== previous[m.task_id]) {
-        const prior = previous[m.task_id]
-        if (prior && prior.subtype !== 'task_notification' && task.status === 'completed')
-          this.completeIfIdle()
+      const finished = (id: string) =>
+        previous[id] &&
+        previous[id].subtype !== 'task_notification' &&
+        this.tasks[id]?.subtype === 'task_notification'
+      if (task && finished(m.task_id)) {
+        if (task.status === 'completed') this.completeIfIdle()
+        else if (task.status === 'failed' && !this.running) this.report('action')
+        if (this !== active) this.releaseIdle()
+      } else if (
+        m.subtype === 'background_tasks_changed' &&
+        this.tasks !== previous &&
+        Object.keys(previous).some(finished)
+      ) {
+        if (Object.keys(previous).some((id) => finished(id) && this.tasks[id].status === 'failed'))
+          this.report('action')
+        else this.completeIfIdle()
         if (this !== active) this.releaseIdle()
       }
       if (
@@ -1379,7 +1629,7 @@ class Workspace {
         m.type,
       )
     )
-      this.append(m)
+      this.append(m.type === 'user' && !m.timestamp ? { ...m, ccgReceivedAt: Date.now() } : m)
   }
   private canRewind() {
     if (
@@ -1495,7 +1745,8 @@ class Workspace {
   }
   show(p: Panel | 'tasks' | 'status' | 'mcp') {
     if (p === 'rewind') return this.openRewind()
-    if (p === 'settings' || (p === 'status' && !this.info)) void kernel.refresh()
+    if (p === 'settings') void kernel.refresh('cached')
+    else if (p === 'status' && !this.info) void kernel.refresh()
     if (p === 'tasks' || p === 'status') {
       this.panel = ''
       this.side = p
@@ -1562,6 +1813,9 @@ let active = $state.raw(new Workspace())
 const tabs = $derived([active, ...parked])
 const status = $derived(sessionStatus(tabs, navigation.lang))
 export const ui = {
+  get foreground() {
+    return navigation.foreground
+  },
   get status() {
     return status
   },
@@ -1578,6 +1832,7 @@ export const ui = {
 let ready = false
 let draining = false
 let requested = false
+let pendingNotice = ''
 async function drain() {
   requested = true
   if (!ready || draining || active.view === 'native' || active.panel) return
@@ -1595,5 +1850,10 @@ async function drain() {
   }
 }
 export function resumeLaunches() {
+  if (pendingNotice && !active.panel && active.view !== 'native' && !active.rewindPending) {
+    const tab = [active, ...parked].find((w) => String(w.key) === pendingNotice)
+    pendingNotice = ''
+    if (tab) void active.switchTo(tab)
+  }
   if (requested) void drain()
 }

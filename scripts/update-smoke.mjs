@@ -55,15 +55,27 @@ async function makeMock() {
   const source = [
     "$ErrorActionPreference = 'Stop'",
     "$out = Join-Path $env:USERPROFILE '.local\\bin\\claude.exe'",
-    "Add-Type -Language CSharp -OutputAssembly $out -OutputType ConsoleApplication -TypeDefinition @'",
+    "Add-Type -Language CSharp -ReferencedAssemblies System.dll,System.Web.Extensions.dll -OutputAssembly $out -OutputType ConsoleApplication -TypeDefinition @'",
     'using System;',
     'using System.IO;',
     'using System.Threading;',
     'public class TestCLI {',
     '  public static int Main(string[] args) {',
-    '    if (args.Length != 1) return 2;',
     '    Directory.SetCurrentDirectory(AppDomain.CurrentDomain.BaseDirectory);',
     '    string version = File.ReadAllText("version.txt").Trim();',
+    '    if (Array.IndexOf(args, "--safe-mode") >= 0) {',
+    '      var json = new System.Web.Script.Serialization.JavaScriptSerializer();',
+    '      string line;',
+    '      while ((line = Console.ReadLine()) != null) {',
+    '        var input = json.Deserialize<System.Collections.Generic.Dictionary<string,object>>(line);',
+    '        if ((string)input["type"] != "control_request") return 2;',
+    '        var receipt = new { subtype = "success", request_id = input["request_id"],',
+    '          response = new { claude_code_version = version, applied = new { model = "mock" } } };',
+    '        Console.WriteLine(json.Serialize(new { type = "control_response", response = receipt }));',
+    '      }',
+    '      return 0;',
+    '    }',
+    '    if (args.Length != 1) return 2;',
     '    if (args[0] == "--version") { Console.WriteLine(version); return 0; }',
     '    if (args[0] != "update") return 2;',
     '    File.AppendAllText("updates.txt", "update\\n");',
@@ -106,6 +118,7 @@ async function checkSettings(page, compiled) {
   const dialog = page.locator('dialog[open]')
   const version = dialog.locator('.kernel-version')
   const button = dialog.locator('.kernel-update')
+  const check = dialog.locator('.kernel-check')
   const status = dialog.locator('.kernel-status')
   const capture = (name) =>
     page.screenshot({
@@ -117,14 +130,17 @@ async function checkSettings(page, compiled) {
     const { bounds, overflow } = await dialog.evaluate(async (root) => {
       await document.fonts.ready
       // Wait for the dialog's entrance, never for the infinite spinner inside the button.
-      await Promise.all(root.getAnimations().map((animation) => animation.finished))
+      const panel = root.querySelector('.pad')
+      await Promise.all(
+        [...root.getAnimations(), ...panel.getAnimations()].map((animation) => animation.finished),
+      )
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       const rect = (node) => {
         const { x, y, width, height } = node.getBoundingClientRect()
         return { x, y, width, height }
       }
-      const parts = ['.kernel', '.kernel-version', '.kernel-update', '.kernel-status']
-      const bounds = { dialog: rect(root) }
+      const parts = ['.kernel', '.kernel-version', '.kernel-check', '.kernel-update', '.kernel-status']
+      const bounds = { dialog: rect(panel) }
       const overflow = []
       for (const selector of parts) {
         const node = root.querySelector(selector)
@@ -192,21 +208,52 @@ async function checkSettings(page, compiled) {
     await dialog.locator('.kernel-update:disabled').waitFor()
   }
   async function finished(message, count) {
-    await dialog.locator('.kernel-update:enabled').waitFor()
     await status.filter({ hasText: message }).waitFor()
     await verify(latest, count)
   }
 
   await page.locator('header .history-button').waitFor()
   assert.equal(await page.locator('.composer').count(), 0, 'Expected global history only')
+  // Stub just the version lookup. Local version discovery and updates still use
+  // the real Rust bridge and the disposable CLI above.
+  await page.evaluate((latest) => {
+    const original = window.fetch
+    const endpoint = window.__TAURI_INTERNALS__.convertFileSrc('check_cli_update', 'ipc')
+    window.lookups = []
+    window.available = latest
+    window.fetch = async (url, init) => {
+      if (String(url) !== endpoint) return original(url, init)
+      window.lookups.push(JSON.parse(init.body))
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      return new Response(JSON.stringify(window.available), {
+        headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
+      })
+    }
+  }, latest)
   if (process.argv.includes('--english')) await page.setViewportSize({ width: 520, height: 800 })
   await open()
   await dialog
     .getByText(process.argv.includes('--english') ? 'English' : '简体中文', { exact: true })
     .click()
   await verify(initial, 0)
+  await status.filter({ hasText: latest }).waitFor()
   await checkLayout('idle')
   await capture('kernel-before')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  await open()
+  await dialog.locator('.kernel-check:enabled').waitFor()
+  assert.equal(await page.evaluate(() => window.lookups.length), 1)
+  await status.filter({ hasText: latest }).waitFor()
+  await check.click()
+  await check.locator('.spin').waitFor()
+  await checkLayout('checking')
+  await dialog.locator('.kernel-check:enabled').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.lookups), [
+    { channel: 'latest' },
+    { channel: 'latest' },
+  ])
+  await verify(initial, 0)
   const width = await button.evaluate((el) => el.offsetWidth)
   await update(initial, 0)
   await checkLayout('updating')
@@ -220,6 +267,7 @@ async function checkSettings(page, compiled) {
   await checkLayout('reopened during update')
   await capture('kernel-updating')
   await finished(/已更新|Updated/i, 1)
+  assert.ok(await button.isDisabled())
   await checkLayout('updated')
   await capture('kernel-update')
   await button.hover()
@@ -229,15 +277,23 @@ async function checkSettings(page, compiled) {
     .waitFor()
   await checkLayout('with hint')
   await page.mouse.move(1, 1)
-  await status.filter({ hasText: /更新内核|Update CLI/ }).waitFor()
+  await status.filter({ hasText: /已是最新|Up to date/ }).waitFor()
   await checkLayout('ready again')
-  await update(latest, 1)
-  await finished(/已是最新|Up to date/i, 2)
+  assert.ok(await button.isDisabled())
+  await check.click()
+  await dialog.locator('.kernel-check:enabled').waitFor()
+  assert.ok(await button.isDisabled())
+  await verify(latest, 1)
   await checkLayout('up to date')
   await capture('kernel-current')
+  await page.evaluate(() => {
+    window.available = '9.8.3'
+  })
+  await check.click()
+  await status.filter({ hasText: '9.8.3' }).waitFor()
   await writeFile(fail, '1')
-  await update(latest, 2)
-  await finished(/重试|Retry/i, 3)
+  await update(latest, 1)
+  await finished(/重试|Retry/i, 2)
   await checkLayout('failure')
   await capture('kernel-failure')
   await button.hover()
@@ -249,8 +305,9 @@ async function checkSettings(page, compiled) {
   await capture('kernel-detail')
   await page.mouse.move(1, 1)
   await unlink(fail)
-  await update(latest, 3)
-  await finished(/已是最新|Up to date/i, 4)
+  await update(latest, 2)
+  await finished(/已是最新|Up to date/i, 3)
+  assert.ok(await button.isDisabled())
   await checkLayout('retry')
 }
 

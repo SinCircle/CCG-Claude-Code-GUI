@@ -1,6 +1,6 @@
 // Test the final row at the actual WebView scroll boundary, including 150% scaling.
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync, realpathSync, utimesSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { desktopSmoke } from './desktop-smoke.mjs'
 
@@ -13,6 +13,12 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
     const path = join(dir, item)
     if (!readFileSync(path, 'utf8').includes('项目的文档') || count >= 4) continue
     const date = new Date(Date.now() - (40 + count++) * 3600000)
+    // History is ordered by the last chat message, not by metadata writes.
+    assert.equal(realpathSync.native(path), path)
+    const row = JSON.parse(readFileSync(path, 'utf8'))
+    assert.equal(row.type, 'user')
+    row.timestamp = date.toISOString()
+    writeFileSync(path, JSON.stringify(row) + '\n')
     utimesSync(path, date, date)
   }
   await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
@@ -28,6 +34,12 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
   assert.equal(await projects.count(), 5)
   const gaps = []
   async function check(name) {
+    await page.waitForFunction(() =>
+      document
+        .querySelector('.history')
+        ?.getAnimations({ subtree: true })
+        .every((a) => a.effect?.getComputedTiming().endTime === Infinity || a.playState === 'finished'),
+    )
     await list.evaluate((el) => {
       el.scrollTop = el.scrollHeight
     })
@@ -35,7 +47,7 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
     await page.waitForTimeout(160)
     const bounds = await more.evaluate((el) => {
       const nav = el.closest('.history'),
-        list = el.parentElement
+        list = el.closest('.items')
       const b = el.getBoundingClientRect()
       const visible = list.getBoundingClientRect()
       const range = document.createRange()

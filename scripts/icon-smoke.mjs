@@ -222,8 +222,11 @@ try {
   // loop where a longitude leaves the visible hemisphere.
   const projection = await page.locator('[data-tool="WebSearch"] .globe').evaluate((grid) => {
     const animation = grid.getAnimations()[0]
-    const coords = (path) => getComputedStyle(path).d.split('M').slice(1).map((arc) =>
-      arc.match(/-?[\d.]+/g).map(Number))
+    const coords = (path) =>
+      getComputedStyle(path)
+        .d.split('M')
+        .slice(1)
+        .map((arc) => arc.match(/-?[\d.]+/g).map(Number))
     const [north, south] = coords(grid.previousElementSibling)
     if (!(north[13] < north[1] && south[13] > south[1])) throw Error('Inverted latitude curvature')
     const limb = Math.acos(1 / 4)
@@ -235,9 +238,9 @@ try {
       const arcs = coords(grid)
       if (arcs.length !== 3) throw Error('Missing meridian')
       arcs.forEach((arc, i) => {
-        const angle = Math.max(-limb, Math.min(limb, (i - 1.5 + phase) * Math.PI / 3))
+        const angle = Math.max(-limb, Math.min(limb, ((i - 1.5 + phase) * Math.PI) / 3))
         // The midpoint of each four-cubic arc is the equator intersection.
-        const dx = 6.5 * Math.sqrt(15) * Math.sin(angle) / (4 - Math.cos(angle))
+        const dx = (6.5 * Math.sqrt(15) * Math.sin(angle)) / (4 - Math.cos(angle))
         maxError = Math.max(maxError, Math.hypot(arc[12] - 8 - dx, arc[13] - 8))
         if (Math.abs(arc[1] + arc[25] - 16) > 0.002) throw Error('Meridian lost polar symmetry')
       })
@@ -277,6 +280,7 @@ try {
     'WebSearch',
     'EnterPlanMode',
     'Workflow',
+    'mcp__client__tool',
     'Write',
   ]
   const cycle = Array.from({ length: 9 }, (_, i) => i * 200)
@@ -308,61 +312,72 @@ try {
     }, times)
     const path = audit ? '.qa/icons-audit.png' : '.qa/icons-frames.png'
     const png = await target.locator('article').screenshot({ path })
-    return target.evaluate(async ({ url, audit }) => {
-      const image = new Image()
-      image.src = url
-      await image.decode()
-      const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
-      context.canvas.width = image.width
-      context.canvas.height = image.height
-      context.drawImage(image, 0, 0)
-      const size = 16 * devicePixelRatio
-      const origin = document.querySelector('article').getBoundingClientRect()
-      const mask = (svg) => {
-        const { x, y } = svg.getBoundingClientRect()
-        const left = Math.round((x - origin.x) * devicePixelRatio)
-        const top = Math.round((y - origin.y) * devicePixelRatio)
-        const pixels = context.getImageData(left, top, size, size).data
-        return Array.from({ length: size * size }, (_, i) => pixels[i * 4] < 205)
-      }
-      if (audit) {
-        // At 2x the outer pixel band measures exactly half a CSS pixel.
-        // Log antialiased contacts for visual review without failing the run.
-        const contacts = {}
-        for (const svg of document.querySelectorAll('article svg')) {
-          const edge = mask(svg).filter((ink, i) =>
-            ink && (i < size || i >= size * (size - 1) || i % size === 0 || i % size === size - 1)
-          ).length
-          if (edge) (contacts[svg.dataset.tool] ??= []).push((svg.dataset.ms ?? 'idle') + ':' + edge)
+    return target.evaluate(
+      async ({ url, audit }) => {
+        const image = new Image()
+        image.src = url
+        await image.decode()
+        const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+        context.canvas.width = image.width
+        context.canvas.height = image.height
+        context.drawImage(image, 0, 0)
+        const size = 16 * devicePixelRatio
+        const origin = document.querySelector('article').getBoundingClientRect()
+        const mask = (svg) => {
+          const { x, y } = svg.getBoundingClientRect()
+          const left = Math.round((x - origin.x) * devicePixelRatio)
+          const top = Math.round((y - origin.y) * devicePixelRatio)
+          const pixels = context.getImageData(left, top, size, size).data
+          return Array.from({ length: size * size }, (_, i) => pixels[i * 4] < 205)
         }
-        return contacts
-      }
-      const masks = (name) =>
-        Array.from(document.querySelectorAll('article svg[data-tool="' + name + '"]'), mask)
-      const diff = (a, b) => a.filter((ink, i) => ink !== b[i]).length
-      const ps = masks('PowerShell')
-      const difference = masks('Bash').map((ink, i) => diff(ink, ps[i]))
-      const loops = ['Bash', 'PowerShell', 'WebSearch', 'ListAgents', 'WebFetch', 'EnterPlanMode'].map(
-        (name) => {
+        if (audit) {
+          // At 2x the outer pixel band measures exactly half a CSS pixel.
+          // Log antialiased contacts for visual review without failing the run.
+          const contacts = {}
+          for (const svg of document.querySelectorAll('article svg')) {
+            const edge = mask(svg).filter(
+              (ink, i) =>
+                ink && (i < size || i >= size * (size - 1) || i % size === 0 || i % size === size - 1),
+            ).length
+            if (edge) (contacts[svg.dataset.tool] ??= []).push((svg.dataset.ms ?? 'idle') + ':' + edge)
+          }
+          return contacts
+        }
+        const masks = (name) =>
+          Array.from(document.querySelectorAll('article svg[data-tool="' + name + '"]'), mask)
+        const diff = (a, b) => a.filter((ink, i) => ink !== b[i]).length
+        const ps = masks('PowerShell')
+        const difference = masks('Bash').map((ink, i) => diff(ink, ps[i]))
+        const loops = [
+          'Bash',
+          'PowerShell',
+          'WebSearch',
+          'ListAgents',
+          'WebFetch',
+          'EnterPlanMode',
+          'mcp__client__tool',
+        ].map((name) => {
           const at = (ms) =>
             mask(document.querySelector('article svg[data-tool="' + name + '"][data-ms="' + ms + '"]'))
           const start = at(0)
           const seams = [1800, 3600, 5400].map((ms) => diff(start, at(ms)))
           return { name, seams, motion: diff(at(1800), at(2400)) }
-        },
-      )
-      const coverage = masks('Retry').map((mask) => {
-        const sectors = new Set()
-        const center = (size - 1) / 2
-        mask.forEach((ink, k) => {
-          const x = (k % size) - center,
-            y = Math.floor(k / size) - center
-          if (ink && Math.hypot(x, y) >= size / 4) sectors.add(Math.floor((Math.atan2(y, x) * 12) / Math.PI))
         })
-        return sectors.size
-      })
-      return { coverage, difference, loops }
-    }, { url: 'data:image/png;base64,' + png.toString('base64'), audit })
+        const coverage = masks('Retry').map((mask) => {
+          const sectors = new Set()
+          const center = (size - 1) / 2
+          mask.forEach((ink, k) => {
+            const x = (k % size) - center,
+              y = Math.floor(k / size) - center
+            if (ink && Math.hypot(x, y) >= size / 4)
+              sectors.add(Math.floor((Math.atan2(y, x) * 12) / Math.PI))
+          })
+          return sectors.size
+        })
+        return { coverage, difference, loops }
+      },
+      { url: 'data:image/png;base64,' + png.toString('base64'), audit },
+    )
   }
   const audit = await browser.newPage({
     viewport: { width: 600, height: 880 },

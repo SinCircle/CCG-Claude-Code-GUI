@@ -1,15 +1,47 @@
 import { normalize } from './claude'
 
-// Only a successful user selection may set the next launch mode. A temporary
-// plan transition or the UI's placeholder while connecting must not change it.
+// A display snapshot never grants permissions. In particular it cannot
+// establish consent for bypass, even if the CLI reported it as active.
 const modes = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'])
+const selectionKey = 'globalPermission'
+type Read = (key: string) => string
+type Write = (key: string, value: string) => void
 
-export function storedPermission(mode: string, cwd: string): string {
-  if (mode === 'bypassPermissions' && cwd) return 'bypass:' + normalize(cwd)
-  return modes.has(mode) ? mode : ''
+export function globalBypassConfirmed(load: Read) {
+  return load(selectionKey) === 'bypassPermissions'
 }
 
-export function launchPermission(value: string, cwd: string): string {
-  if (cwd && value === 'bypass:' + normalize(cwd)) return 'bypassPermissions'
-  return modes.has(value) ? value : ''
+export function projectPermission(cwd: string, load: Read) {
+  if (!cwd) return ''
+  const choice = load(selectionKey)
+  if (choice) return modes.has(choice) || choice === 'bypassPermissions' ? choice : ''
+
+  // Before the first global choice, honor old bypass confirmations only in
+  // their original directory. Never write back a value inferred at startup.
+  const path = normalize(cwd)
+  const local = load('permission:' + path)
+  const last = load('lastPermission')
+  if (path && (local || last) === 'bypass:' + path) return 'bypassPermissions'
+  if (modes.has(last)) return last
+  return modes.has(local) ? local : ''
+}
+
+// Only an explicit selection acknowledged by the CLI reaches this path.
+export function rememberPermission(mode: string, cwd: string, save: Write) {
+  if (cwd && (modes.has(mode) || mode === 'bypassPermissions')) save(selectionKey, mode)
+}
+
+export type Toolbar = { permission: string; model: string; effort: string }
+export function readToolbar(cwd: string, load: Read): Toolbar | undefined {
+  try {
+    const data = JSON.parse(load('toolbar:' + normalize(cwd)) || 'null')
+    if (data && typeof data.model === 'string' && typeof data.effort === 'string')
+      return {
+        permission: modes.has(data.permission) ? data.permission : '',
+        model: data.model,
+        effort: data.effort,
+      }
+  } catch {
+    /* Ignore a stale display cache. */
+  }
 }

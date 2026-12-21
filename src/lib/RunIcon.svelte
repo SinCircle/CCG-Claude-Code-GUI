@@ -16,10 +16,11 @@
     state: 'running' | 'paused' | 'completed' | 'stopped' | 'history' | 'queued' | 'cached' | 'skipped'
     label: string
   } = $props()
-  // All visible indicators share the document clock, including late arrivals
-  // and elements just made visible by expanding a phase.
-  function align(event: AnimationEvent) {
-    for (const animation of (event.target as Element).getAnimations()) {
+  // Align before the first paint. animationstart also covers previously hidden
+  // icons, changes of state and re-enabling motion while the icon is mounted.
+  function align(node: HTMLElement) {
+    if (state !== 'running') return
+    for (const animation of node.getAnimations({ subtree: true })) {
       if (
         animation instanceof CSSAnimation &&
         animation.animationName === 'spin' &&
@@ -30,7 +31,14 @@
   }
 </script>
 
-<span class="run-icon" role="img" aria-label={label} title={label} onanimationstart={align}>
+<span
+  class="run-icon"
+  role="img"
+  aria-label={label}
+  title={label}
+  use:align
+  onanimationstart={(event) => align(event.currentTarget)}
+>
   {#if state === 'running'}<LoaderCircle class="spin" size={14} />
   {:else if state === 'completed'}<Check size={15} />
   {:else if state === 'paused'}<CirclePause size={14} />

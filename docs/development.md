@@ -30,31 +30,38 @@ npm run desktop
 ## 本地检查
 
 - `npm run check` 和 `npm test` 检查界面类型、事件合并、授权和附件。
+- `npm test -- src/lib/activity.test.ts src/lib/fold/fileLinks.test.ts` 单独检查活动归类、短任务过滤及中英文文件名识别。
 - `.\scripts\msvc.cmd cargo test --release --manifest-path src-tauri/Cargo.toml` 测试历史与通信适配。
 - `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-explorer-menu.ps1` 在内存中模拟资源管理器菜单注册和恢复。
 
 ## 桌面与集成测试
 
-需要本机 Claude Code、Edge 和 WebView2。桌面测试会打开独立的测试窗口。涉及本机 CLI 的集成测试使用临时目录和本地模拟响应。建议逐项运行。
+需要本机 Claude Code、Edge 和 WebView2。桌面测试会打开独立的测试窗口。涉及模型请求的集成测试使用临时目录和本地模拟响应。建议逐项运行。
 
 - `.\scripts\msvc.cmd cargo test --release --manifest-path src-tauri/Cargo.toml bridge:: -- --include-ignored` 使用本机 CLI 和临时目录的模拟模型接口。
-- `node scripts/ui-smoke.mjs release/ccg.exe` 用 WebView2 和本地模拟接口验证完整窗口交互。测试使用独立的临时目录。
-- `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新、版本复查与失败重试。
+- `node scripts/landing-smoke.mjs release/ccg.exe` 用模拟 CLI 验证全局历史页自动初始化、读取设置和隔离参数，检查进入项目时释放连接，全程不发送消息。
+- `node scripts/startup-smoke.mjs release/ccg.exe` 用本机 CLI 和本地模拟接口验证已信任目录自动连接、未信任目录取消与确认，以及首次发送复用连接。
+- `node scripts/ui-smoke.mjs release/ccg.exe` 用 WebView2 和本地模拟接口验证窗口交互，包括单项和多项后台活动默认折叠、详情跳转、展开后的首行和缩进对齐。
+- `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新检查、缓存、版本复查与失败重试。
+- `node scripts/permission-restart.mjs release/ccg.exe` 用同一隔离配置重复启动，逐帧检查工具栏，核对普通模式和绕过权限模式在不同受信任项目中的实际 CLI 启动参数。
+- `node scripts/zoom-smoke.mjs release/ccg.exe` 验证窗口缩放限制、触摸平移与图片、PDF 独立缩放。
 - `node scripts/polish-smoke.mjs release/ccg.exe` 验证中英文初始化、权限菜单居中和侧栏展开。
-- `node scripts/explorer-switch-smoke.mjs` 在独立浏览器中模拟资源管理器菜单读写，检查浅色和深色开关的键盘操作、悬停及对齐。
+- `node scripts/explorer-switch-smoke.mjs` 在 `npm run build` 后运行。在独立浏览器中检查资源管理器菜单、系统通知开关和状态反馈。
 - `node scripts/compact-history-smoke.mjs release/ccg.exe` 在隔离目录中验证压缩后打开会话能恢复上文和工具详情，并排除已回退的消息。
 - `node scripts/tool-motion-smoke.mjs release/ccg.exe` 在 WebView2 里逐帧检查工具提示的上滚、渐变、计数位置和完成后的折叠。
 - `node scripts/tool-layout-smoke.mjs release/ccg.exe` 检查长路径、命令展开和窄窗换行。
+- `node scripts/pin-smoke.mjs release/ccg.exe` 检查置顶、取消、搜索与跨视图显示，核对会话时间保持不变。
 - `node scripts/sidebar-stability-smoke.mjs release/ccg.exe` 检查逐字输入、清空、切换、恢复和发送时的侧栏变化。
 - `node scripts/sidebar-edge-smoke.mjs release/ccg.exe` 检查侧栏末行在不同窗口宽度与高度下完整可见。
 - `node scripts/icon-smoke.mjs` 检查工具图标的连续循环、静止态及减少动态效果，生成离线动效预览和七组分帧对照。
 - `node scripts/stream-smoke.mjs release/ccg.exe` 检查实时汇报、正文动画、减少动画设置和文件名预览。
-- `node scripts/background-smoke.mjs release/ccg.exe` 验证隐藏、最小化、恢复、审批、跨会话通知、任务栏角标、项目切换和草稿，测试时禁用实际系统弹窗。
-- `node scripts/document-smoke.mjs release/ccg.exe` 用临时文件验证行内引用、命令提示、文档预览和图片缩放。
+- `node scripts/preview-switch-smoke.mjs` 在无界面 Edge 中回放连续写入，逐帧检查文件名与内容同步、高度过渡及减少动态效果。
+- `node scripts/background-smoke.mjs release/ccg.exe` 验证隐藏、最小化、恢复、审批、前后台标题、按会话通知、任务栏角标、项目切换和草稿，测试时禁用实际系统弹窗。
+- `node scripts/document-smoke.mjs release/ccg.exe` 用临时文件验证行内引用、命令提示、默认应用打开请求、文档预览和图片缩放。
 - `node scripts/image-mentions-smoke.mjs release/ccg.exe` 检查多图插入、移除与编号、发送顺序和编辑恢复。
 - `node scripts/title-smoke.mjs release/ccg.exe` 检查输入与自动标题的切换、会话恢复和工具等待时不同宽度的单行布局。
-- `node scripts/history-restart.mjs release/ccg.exe` 使用临时配置和测试会话，验证重启后保留左栏视图及折叠状态。
-- `node scripts/benchmark.mjs release/ccg.exe` 用独立 WebView2 配置测量窗口启动，只读取本机历史信息。
+- `node scripts/history-restart.mjs release/ccg.exe` 使用临时配置和测试会话，验证重启后保留置顶列表、左栏视图及折叠状态。
+- `node scripts/benchmark.mjs release/ccg.exe` 用独立 WebView2 配置和本机历史记录测量窗口启动，不发送消息。
 
 ## 代码位置
 

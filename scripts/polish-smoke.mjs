@@ -1,6 +1,6 @@
 // Windows: node scripts/polish-smoke.mjs [path-to-ccg.exe]
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync, realpathSync, utimesSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { desktopSmoke } from './desktop-smoke.mjs'
 
@@ -9,6 +9,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   const mode = page.locator('.composer .bar .mode')
   const options = page.locator('.composer .floating button.option')
   async function ready() {
+    await page.locator('.composer .model[aria-busy="false"]').waitFor({ timeout: 25000 })
     await model.locator('.ellipsis').filter({ hasText: 'Sonnet 5.5' }).waitFor({ timeout: 25000 })
     await model
       .locator('.effort')
@@ -18,7 +19,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   }
 
   async function checkSetup(zh) {
-    const setup = zh ? '正在初始化…' : 'Setting up...'
+    const setup = await model.getAttribute('title')
     // Attach before opening a fresh workspace. The first CLI might already
     // be running by the time WebView2 accepts the debugging connection.
     await model.evaluate((previous) => {
@@ -40,19 +41,14 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
       }
     })
     await page.keyboard.press('Control+n')
-    await model.getByText(setup, { exact: true }).waitFor()
+    await page.locator('.composer .model[aria-busy="true"]').waitFor()
     assert.equal(await model.getAttribute('title'), setup)
-    assert.equal(await model.locator('.effort').count(), 0)
+    assert.equal(await model.locator('.effort').count(), 1)
     // Capture immediately. The normal screenshot helper waits for animations.
     if (!zh) await page.screenshot({ path: '.qa/setup.png', scale: 'device' })
     await ready()
     const labels = await page.evaluate(() => window.readModelLabels())
-    assert.equal(labels[0], setup)
-    assert.ok(
-      labels.slice(1).every((label) => label.includes('Sonnet 5.5')),
-      JSON.stringify(labels),
-    )
-    assert.ok(labels.length >= 2)
+    assert.deepEqual(labels, ['Sonnet 5.5'])
   }
 
   async function checkPermissions(zh) {
@@ -113,6 +109,12 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
     .find((path) => readFileSync(path, 'utf8').includes(title))
   assert.ok(file)
   const old = new Date(Date.now() - 96 * 3600000)
+  // History is ordered by the last chat message, not by metadata writes.
+  assert.equal(realpathSync.native(file), file)
+  const row = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(row.type, 'user')
+  row.timestamp = old.toISOString()
+  writeFileSync(file, JSON.stringify(row) + '\n')
   utimesSync(file, old, old)
   await page.keyboard.press('Control+h')
   const history = page.locator('.history')

@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { Minus, Plus, X, Maximize } from 'lucide-svelte'
   import { t } from './session.svelte'
 
   let viewer: HTMLDialogElement
-  let image = $state<{ src: string; alt: string; w: number; h: number }>()
+  type Photo = { src: string; alt: string; w: number; h: number }
+  let image = $state.raw<Photo>()
+  let pending: Photo | undefined
+  let smoothZoom = $state(false)
   let scale = $state(1)
   let x = $state(0),
     y = $state(0)
@@ -14,7 +17,8 @@
   let startX = 0,
     startY = 0
   const fit = $derived(image ? Math.min((width - 48) / image.w, (height - 120) / image.h, 3) : 1)
-  function reset() {
+  function reset(animate = false) {
+    smoothZoom = animate
     x = y = 0
     scale = 1
     dragging = false
@@ -26,24 +30,65 @@
     x = Math.max(-limitX, Math.min(limitX, dx))
     y = Math.max(-limitY, Math.min(limitY, dy))
   }
-  function zoom(factor: number, cx = 0, cy = 0) {
+  function zoom(factor: number, cx = 0, cy = 0, animate = true) {
+    smoothZoom = animate
     const before = scale
     scale = Math.max(1, Math.min(16, scale * factor))
     pan(cx - ((cx - x) * scale) / before, cy - ((cy - y) * scale) / before)
   }
-  function open(event: MouseEvent) {
+  function afterFade() {
+    return Promise.allSettled(viewer.getAnimations().map((a) => a.finished))
+  }
+  async function releaseImage() {
+    const previous = image
+    await afterFade()
+    if (viewer && !viewer.open && !pending && image === previous) image = undefined
+  }
+  async function open(event: MouseEvent) {
     if (event.defaultPrevented || !(event.target instanceof Element)) return
-    const trigger = event.target.closest('[data-zoomable]')
+    const ref = event.target.closest<HTMLElement>('[data-image-ref]')
+    const trigger = ref
+      ? ref
+          .closest('article')
+          ?.querySelector('.images [data-image="' + Number(ref.dataset.image) + '"] .thumb')
+      : event.target.closest('[data-zoomable]')
     const img = trigger?.querySelector('img')
     if (!img || !img.naturalWidth || !img.naturalHeight) return
     event.preventDefault()
     event.stopPropagation()
-    reset()
-    image = { src: img.currentSrc || img.src, alt: img.alt, w: img.naturalWidth, h: img.naturalHeight }
-    viewer.showModal()
+    const src = img.currentSrc || img.src
+    const next = { src, alt: img.alt, w: img.naturalWidth, h: img.naturalHeight }
+    pending = next
+    // A second click can arrive while the previous bitmap is still visible.
+    // Reverse in place for the same picture, or finish fading before swapping.
+    if (image && image.src !== src) await afterFade()
+    if (pending !== next) return
+    if (image?.src !== src) {
+      reset()
+      image = next
+      await tick()
+    }
+    if (pending !== next) return
+    const bitmap = viewer?.querySelector('img')
+    const ready = await bitmap?.decode().then(
+      () => true,
+      () => false,
+    )
+    if (pending !== next) return
+    pending = undefined
+    if (ready && viewer?.isConnected && trigger?.isConnected) viewer.showModal()
+    else image = undefined
   }
   function key(event: KeyboardEvent) {
-    if (!viewer.open) return
+    if (!viewer.open) {
+      if (pending && event.key === 'Escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        pending = undefined
+        void releaseImage()
+      }
+      return
+    }
     event.stopImmediatePropagation()
     switch (event.key) {
       case 'Escape':
@@ -57,7 +102,7 @@
         zoom(1 / 1.3)
         break
       case '0':
-        reset()
+        reset(true)
         break
       default:
         return
@@ -73,7 +118,7 @@
       'wheel',
       (e) => {
         e.preventDefault()
-        zoom(Math.exp(-e.deltaY * 0.002), e.clientX - width / 2, e.clientY - height / 2)
+        zoom(Math.exp(-e.deltaY * 0.002), e.clientX - width / 2, e.clientY - height / 2, false)
       },
       { passive: false, signal },
     )
@@ -88,6 +133,7 @@
         e.target.setPointerCapture(e.pointerId)
         startX = e.clientX - x
         startY = e.clientY - y
+        smoothZoom = false
         dragging = true
       },
       { signal },
@@ -104,20 +150,23 @@
       'dblclick',
       (e) => {
         if (e.target instanceof HTMLImageElement)
-          scale > 1 ? reset() : zoom(2, e.clientX - width / 2, e.clientY - height / 2)
+          scale > 1 ? reset(true) : zoom(2, e.clientX - width / 2, e.clientY - height / 2)
       },
       { signal },
     )
-    return () => listeners.abort()
+    return () => {
+      pending = undefined
+      listeners.abort()
+    }
   })
 </script>
 
-<svelte:window bind:innerWidth={width} bind:innerHeight={height} onresize={reset} />
+<svelte:window bind:innerWidth={width} bind:innerHeight={height} onresize={() => reset()} />
 <dialog
   bind:this={viewer}
   class="image-viewer"
   aria-label={t('查看图片', 'Image viewer')}
-  onclose={() => (image = undefined)}
+  onclose={releaseImage}
 >
   <button
     class="close"
@@ -132,9 +181,11 @@
       draggable="false"
       src={image.src}
       alt={image.alt}
+      class:smoothZoom
       class:dragging
       class:large={scale > 1}
       style:width={image.w * fit + 'px'}
+      style:height={image.h * fit + 'px'}
       style:transform={'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')'}
     />
     <div class="tools">
@@ -149,7 +200,7 @@
       <button
         title={t('适应窗口', 'Fit to window')}
         aria-label={t('适应窗口', 'Fit to window')}
-        onclick={reset}
+        onclick={() => reset(true)}
       >
         <Maximize size={15} />
       </button>
@@ -167,29 +218,40 @@
 
 <style>
   .image-viewer {
-    background: transparent;
-    border: 0;
-    padding: 0;
-    width: 100vw;
-    height: 100vh;
-    max-width: none;
-    max-height: none;
-    overflow: hidden;
     color: white;
     touch-action: none;
+    --veil: rgb(12 12 13 / 85%);
+    opacity: 0;
+    transition:
+      opacity var(--modal-time) var(--ease-out),
+      display var(--modal-time) allow-discrete,
+      overlay var(--modal-time) allow-discrete;
   }
   .image-viewer[open] {
-    display: grid;
-    place-items: center;
+    opacity: 1;
   }
-  .image-viewer::backdrop {
-    background: rgb(12 12 13 / 85%);
+  .image-viewer[open] img {
+    scale: 1;
+  }
+  @starting-style {
+    .image-viewer[open] {
+      opacity: 0;
+    }
+    .image-viewer[open] img {
+      scale: 0.982;
+    }
   }
   img {
     display: block;
+    scale: 0.982;
+    transition: scale var(--modal-time) var(--ease-out);
+    background: #242423;
     user-select: none;
     cursor: zoom-in;
     max-width: none;
+  }
+  img.smoothZoom {
+    transition-property: scale, transform;
   }
   img.large {
     cursor: grab;

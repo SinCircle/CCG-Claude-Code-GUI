@@ -164,9 +164,25 @@
     />
     <path class="motion page" />
   {:else if name.startsWith('mcp__') || name === 'MCP'}
-    <path d="M2.5 1.5h11" />
-    <path d="M5.5 3v4m5-4v4m-7 0h9v1a4.5 4.5 0 0 1-9 0zM8 12.5v2" />
-    <path class="motion pins" d="M8 10.5V1.5" pathLength="1" />
+    <!-- Interlocked MCP strokes on a 16 px grid. The centre join stays
+         fixed while a short break travels along each continuous strand. -->
+    <g class="protocol">
+      <path
+        class="motion strand"
+        pathLength="1"
+        d="M2 7.6 7.5 2.1a1.945 1.945 0 0 1 2.75 2.75L6.125 8.975"
+      />
+      <path
+        class="motion strand return"
+        pathLength="1"
+        d="M11.625 6.225 7.5 10.35A1.945 1.945 0 0 1 4.75 7.6L8.875 3.475"
+      />
+      <path
+        class="motion strand outbound"
+        pathLength="1"
+        d="M10.25 4.85A1.945 1.945 0 0 1 13 7.6l-4.9 4.9q-.5.5 0 1l1.05 1.05"
+      />
+    </g>
   {:else if name === 'Retry'}
     <g class="motion retry">
       <path d="M2.3 6A6 6 0 0 1 13.5 6M13.5 3.65V6h-3.25" />
@@ -187,7 +203,6 @@
   .branch,
   .expand,
   .attention,
-  .pins,
   .terminal-window {
     display: none;
   }
@@ -345,13 +360,23 @@
       animation-name: scroll;
     }
     .active .attention,
-    .active .expand,
-    .active .pins {
+    .active .expand {
       display: block;
       stroke-linecap: butt;
       stroke-dasharray: 0.58 1.42;
       animation-name: radiate;
       animation-timing-function: cubic-bezier(0.42, 0.07, 0.2, 0.97);
+    }
+    .active .strand {
+      stroke-dasharray: 0.82 0.18;
+      animation-name: flow;
+      animation-timing-function: cubic-bezier(0.38, 0.2, 0.32, 0.94);
+    }
+    .active .strand.return {
+      animation-delay: -1.2s;
+    }
+    .active .strand.outbound {
+      animation-delay: -0.6s;
     }
     .active .stop {
       stroke-dasharray: 0.81 0.19;

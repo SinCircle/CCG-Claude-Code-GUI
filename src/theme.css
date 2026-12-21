@@ -2,30 +2,35 @@
   box-sizing: border-box;
 }
 :root {
+  --ease-out: cubic-bezier(0.22, 0.72, 0.2, 1);
   --bg: #f9f9f7;
   --panel: #fcfcfb;
   --ink: #2d2d2b;
-  --muted: #747471;
-  --subtle: #8c8c89;
+  --muted: #5e5e5b;
+  --subtle: #696966;
   --line: #e5e5e2;
   --hover: #eeeeec;
   --accent: #c05b38;
+  --accent-text: #a44627;
   --red: #ba3c3c;
   --green: #32724d;
   --shadow: 0 8px 30px #17171707, 0 2px 6px #17171704;
   --menu-shadow: 0 6px 32px #31271916, 0 2px 7px #31271907;
   --sans: 'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
-  --mono: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  --mono: 'Cascadia Code', 'Cascadia Mono', Consolas, 'Noto Sans SC', 'Microsoft YaHei UI', monospace;
   font-family: var(--sans);
   color: var(--ink);
   background: var(--bg);
   font-size: 14px;
   line-height: 1.5;
   --width: 736px;
-  --activity: #949492;
+  --activity: #6e6e6b;
+  --meta-font: 400 12px/18px var(--sans);
+  --ui-font: 400 13px/20px var(--sans);
+  --heading-weight: 600;
   --body: 400 14px/1.6 var(--sans);
   --fold-font: 400 13.5px/22px var(--sans);
-  --gutter: clamp(31px, 5.1vw, 64px);
+  --gutter: clamp(31px, 3vw, 44px);
   -webkit-font-smoothing: antialiased;
 }
 :root.dark {
@@ -39,6 +44,7 @@
   --line: #403f3a;
   --hover: #36352f;
   --accent: #ef9773;
+  --accent-text: var(--accent);
   --red: #ff9185;
   --green: #92cea2;
   --shadow: 0 6px 26px #0001;
@@ -51,6 +57,9 @@
 }
 .syntax :is(.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-tag, .hljs-meta) {
   color: color-mix(in srgb, #a1508c 72%, var(--ink));
+}
+:root.dark .syntax :is(.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-tag, .hljs-meta) {
+  color: color-mix(in srgb, #a1508c 64%, var(--ink));
 }
 .syntax :is(.hljs-attr, .hljs-title, .hljs-type, .hljs-name, .hljs-selector-class) {
   color: color-mix(in srgb, #3579b3 72%, var(--ink));
@@ -83,6 +92,11 @@ textarea {
   background: none;
   padding: 0;
 }
+input::placeholder,
+textarea::placeholder {
+  color: var(--subtle);
+  opacity: 1;
+}
 button {
   cursor: pointer;
   display: inline-flex;
@@ -93,8 +107,8 @@ button {
   white-space: nowrap;
   border-radius: 8px;
   transition:
-    background-color 0.13s,
-    color 0.13s;
+    background-color 130ms var(--ease-out),
+    color 130ms var(--ease-out);
 }
 button:hover {
   background: var(--hover);
@@ -152,8 +166,13 @@ button.secondary:hover,
 button.soft:hover {
   background: var(--line);
 }
+/* A danger button needs a solid fill independent of the theme's red text. */
 button.danger {
-  background: var(--red);
+  background: #b43838;
+  color: white;
+}
+button.danger:hover {
+  background: #9e2d2d;
   color: white;
 }
 button.selected {
@@ -258,14 +277,15 @@ button.fold-toggle:focus-visible {
   height: 22px;
   flex: none;
   opacity: 0;
-  transition:
-    opacity 130ms ease,
-    transform 160ms ease;
+  transition: opacity 130ms var(--ease-out);
+}
+.fold-toggle > .arrow svg {
+  transition: transform 160ms var(--ease-out);
 }
 .fold-toggle:is(:hover, :focus-visible, [aria-expanded='true']) > .arrow {
   opacity: 1;
 }
-.fold-toggle[aria-expanded='true'] > .arrow {
+.fold-toggle[aria-expanded='true'] > .arrow svg {
   transform: rotate(180deg);
 }
 @media (hover: none) {
@@ -279,7 +299,50 @@ button.fold-toggle:focus-visible {
   }
 }
 .spin {
-  animation: spin 1s linear infinite;
+  animation: spin 1.8s cubic-bezier(0.42, 0.31, 0.58, 0.69) infinite;
+}
+/* Composite the veil and its contents together. Keep alignment even after
+   close() removes [open], while the top layer is still fading out. */
+dialog {
+  --modal-time: 150ms;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: var(--veil);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  transition:
+    display var(--modal-time) allow-discrete,
+    overlay var(--modal-time) allow-discrete;
+}
+dialog[open] {
+  --modal-time: 220ms;
+  display: grid;
+}
+dialog::backdrop {
+  background: transparent;
+}
+dialog:not([open]),
+dialog[inert],
+.floating[inert],
+.context-menu[inert] {
+  pointer-events: none;
+}
+[role='tooltip'] {
+  translate: 0 3px;
+  transition:
+    opacity 125ms var(--ease-out),
+    translate 175ms var(--ease-out),
+    visibility 125ms;
+}
+button:is(:hover, :focus-visible) + [role='tooltip']:not([aria-hidden='true']) {
+  translate: none;
 }
 @keyframes appear {
   from {
@@ -292,7 +355,8 @@ button.fold-toggle:focus-visible {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  dialog::backdrop {
     animation: none !important;
     transition: none !important;
   }
@@ -308,26 +372,18 @@ button.file-link {
   text-align: inherit;
   white-space: normal;
   overflow-wrap: anywhere;
+  user-select: text;
+}
+.file-link {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
   text-underline-offset: 0.19em;
   text-decoration-thickness: 1px;
-  user-select: text;
 }
 button.file-link:hover {
   text-decoration-color: currentColor;
   background: transparent;
 }
-button.file-link.mention {
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
-  border-radius: 5px;
-  padding: 1px 4px;
-  text-decoration: none;
-}
-button.file-link.mention:hover {
-  background: color-mix(in srgb, var(--ink) 10%, transparent);
-}
-
 button.file-link:focus-visible {
   outline: 1px solid var(--muted);
   outline-offset: 2px;

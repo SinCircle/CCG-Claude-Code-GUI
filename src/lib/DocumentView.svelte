@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
+  import type { Preview } from './documentTypes'
   import { invoke } from '@tauri-apps/api/core'
   import { FolderOpen, RotateCw, Copy, Check, WrapText } from 'lucide-svelte'
   import { t, ui } from './session.svelte'
@@ -6,12 +8,7 @@
   import { fileLanguage } from './syntax'
   import { lineCount, numberedSource, wrapLimit } from './numberedSource'
 
-  let { path, cwd }: { path: string; cwd: string } = $props()
-  type Preview = {
-    path: string
-    kind: 'text' | 'image' | 'pdf' | 'docx' | 'large' | 'directory' | 'binary'
-    content: string
-  }
+  let { path, cwd, expandPanel }: { path: string; cwd: string; expandPanel: Snippet } = $props()
   let file = $state.raw<Preview>()
   let error = $state('')
   let reload = $state(0)
@@ -52,13 +49,6 @@
         return t('无法读取文件。', 'Unable to read this file.')
     }
   }
-  async function reveal() {
-    try {
-      await invoke('reveal_document', { cwd, path })
-    } catch (e) {
-      ui.app.fail(message(String(e)))
-    }
-  }
   async function copy() {
     const value = location
     try {
@@ -71,34 +61,18 @@
       ui.app.fail(t('无法复制路径。', 'Could not copy path.'))
     }
   }
-  async function docxText(base64: string) {
-    const { unzipSync } = await import('fflate')
-    const data = Uint8Array.from(atob(base64), (v) => v.charCodeAt(0))
-    const part = 'word/document.xml'
-    const xml = unzipSync(data, {
-      filter: (entry) => entry.name === part && entry.originalSize <= 8 * 1024 * 1024,
-    })[part]
-    if (!xml) throw Error('read_failed')
-    const text = new TextDecoder().decode(xml)
-    if (text.includes('<!DOCTYPE')) throw Error('read_failed')
-    const dom = new DOMParser().parseFromString(text, 'application/xml')
-    if (dom.querySelector('parsererror')) throw Error('read_failed')
-    return Array.from(dom.getElementsByTagNameNS('*', 'p'), (p) =>
-      Array.from(p.getElementsByTagNameNS('*', 't'), (n) => n.textContent).join(''),
-    ).join('\n')
-  }
   $effect(() => {
     void reload
     let stale = false
-    file = undefined
+    const initial = ui.app.takePreview(path)
+    file = initial
     source = false
     wrap = false
     error = ''
     if (area) area.scrollTop = area.scrollLeft = 0
+    if (initial) return
     invoke<Preview>('preview_document', { path, cwd })
-      .then(async (result) => {
-        if (stale) return
-        if (result.kind === 'docx') result.content = await docxText(result.content)
+      .then((result) => {
         if (!stale) file = result
       })
       .catch((e) => {
@@ -112,7 +86,7 @@
 
 <div class="preview">
   <div class="tools">
-    <span class="ellipsis" title={location}>{location}</span>
+    <span class="ellipsis" title={location}><bdi dir="ltr">{location}</bdi></span>
     {#if markdown}<button onclick={() => (source = !source)}>
         {source ? t('预览', 'Preview') : t('源文', 'Source')}
       </button>{/if}
@@ -134,9 +108,14 @@
     <button class="icon" title={t('复制路径', 'Copy path')} onclick={copy}>
       {#if copied === location}<Check size={14} />{:else}<Copy size={14} />{/if}
     </button>
-    <button class="icon" title={t('在资源管理器中显示', 'Show in Explorer')} onclick={reveal}>
+    <button
+      class="icon"
+      title={t('在资源管理器中显示', 'Show in Explorer')}
+      onclick={() => ui.app.revealDocument(path)}
+    >
       <FolderOpen size={15} />
     </button>
+    {#if ui.app.side === 'document'}{@render expandPanel()}{/if}
   </div>
   <div class="body" class:code={!!code} bind:this={area}>
     {#if error}<p>{message(error)}</p>
@@ -148,9 +127,6 @@
       {#await import('./PdfPreview.svelte') then viewer}
         <viewer.default content={file.content} />
       {:catch}<p>{message('read_failed')}</p>{/await}
-    {:else if file.kind === 'docx'}
-      <small>{t('正文预览', 'Text preview')}</small>
-      <div class="docx">{file.content}</div>
     {:else if markdown && !source}
       <Markdown text={file.content} lang={ui.app.lang} />
     {:else if code}
@@ -160,7 +136,7 @@
       {:else}<p>{t('空文件', 'Empty file')}</p>{/if}
     {:else}
       <p>{message(file.kind)}</p>
-      <button class="reveal" onclick={reveal}>
+      <button class="reveal" onclick={() => ui.app.revealDocument(path)}>
         <FolderOpen size={15} />{t('在资源管理器中显示', 'Show in Explorer')}
       </button>
     {/if}
@@ -191,7 +167,6 @@
     flex: 1;
     direction: rtl;
     text-align: left;
-    unicode-bidi: plaintext;
     user-select: text;
   }
   .tools button {
@@ -205,8 +180,7 @@
     padding: 17px 19px 28px;
     user-select: text;
   }
-  p,
-  small {
+  p {
     color: var(--muted);
     font-size: 13px;
   }
@@ -268,12 +242,6 @@
     background: var(--bg);
     font-size: 11.5px;
     line-height: inherit;
-  }
-  .docx {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font: var(--body);
-    margin-top: 12px;
   }
   .picture,
   .picture:hover {

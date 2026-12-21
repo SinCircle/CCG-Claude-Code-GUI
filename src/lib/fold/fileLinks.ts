@@ -1,9 +1,26 @@
+import { invoke } from '@tauri-apps/api/core'
+import { opensExternally } from '../documentTypes'
+
 const drive = /^[a-z]:[\\/]/i
 const explicit = /^(?:\.{1,2}[\\/]|\/(?!\/))/
 const extension = /\.[a-z0-9][a-z0-9_+-]{0,19}$/i
-const imageExtension = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i
+export const imageExtension = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i
+// Without a directory or an explicit Markdown destination, a dot alone
+// could be a version, host name or property access. Recognize common files.
+const documentExtension =
+  /\.(?:pdf|tex|bib|typ|txt|md|markdown|jsonl?|ya?ml|toml|xml|css|py|tsx?|jsx?|mjs|cjs|svelte|rs|cpp|hpp|java|ps1|sql|bin|dat|iso|dll)$/i
+function bareFile(name: string) {
+  if (imageExtension.test(name)) return true
+  return (
+    (documentExtension.test(name) || opensExternally(name)) &&
+    /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}\p{Pd}_.+ ()（）【】·]{1,254}$/u.test(name) &&
+    !/^(?:node|next|vue|react|express|three|nuxt)\.js$/i.test(name)
+  )
+}
+// A hyphenated title followed by a space (Pre-lab Report.pdf) is not by
+// itself a PowerShell command. Match the verb as well as the hyphen.
 const shell =
-  /^(?:(?:[$>]|PS>)\s+|(?:cd|ls|cat|type|echo|dir|git|rg|cp|mv|rm|start|open|node|npm|pnpm|yarn|pip|python[.\d]*|py|bash|sh|cmd|pwsh|powershell|[a-z]+-[a-z]+)\s+)/i
+  /^(?:[$>]|PS>|cd|ls|cat|type|echo|dir|git|rg|cp|mv|rm|start|open|node|npm|pnpm|yarn|pip|python[.\d]*|py|bash|sh|cmd|pwsh|powershell|(?:pdf|xe|lua)?latex|latexmk|pandoc|(?:get|set|add|out|read|write|find|select|test|invoke|import|export|new|remove|copy|move|rename|start|stop|clear|convertto|convertfrom)-[a-z]+)\s+/i
 
 // Only accept an entire code span or link destination. Never turn one
 // argument of a command into a button, nor interpret remote shares as local.
@@ -34,7 +51,7 @@ export function localFile(raw: string, link = false) {
   if (!name || name === '.' || name === '..') return
   if (!absolute && !explicit.test(path)) {
     const root = path.split(/[\\/]/, 1)[0]
-    if (!extension.test(name) || (!link && (root === path || /\s/.test(root)))) return
+    if (!extension.test(name) || (!link && (root === path ? !bareFile(name) : /\s/.test(root)))) return
     if (root !== path && /^[\w-]+\.[a-z]{2,}$/i.test(root)) return
   }
   if (!link && !extension.test(name) && /\s/.test(name)) return
@@ -51,12 +68,26 @@ export function inlineImagePath(path: string) {
   )
 }
 
+export async function projectImage(cwd: string | undefined, path: string) {
+  if (!cwd || !inlineImagePath(path)) return
+  const src = await invoke<string>('inline_image', { cwd, path })
+  if (/^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,/i.test(src)) return src
+}
+
 // In prose a suffix provides an unambiguous end, even following a space or
 // before Chinese punctuation. Bound the scan per candidate on long messages.
-const start =
-  /(?<![\w./\\@#?=&+-])(?:[a-z]:[\\/]|\.\.?[\\/]|\.?[\w-]+[\\/]|(?<!\p{Script=Han})\p{Script=Han}+[\\/]|(?<!\p{Script=Han})([\w\p{Script=Han}-][\w.\p{Script=Han}-]{0,250}\.(?:png|jpe?g|gif|webp|avif|bmp))(?=$|\.(?![\w-])|[\s,:;!?'"，。！？；、“”‘’）)\]}】》]))/giu
-const file =
-  /^[^<>"|?*\r\n，。！？；、“”‘’]{1,2048}?\.[a-z0-9][a-z0-9_+-]{0,19}(?=$|\.(?![\w-])|[\s,:;!?'"，。！？；、“”‘’）)\]}】》]|[\p{Script=Han}])/iu
+const pathStart = /[a-z]:[\\/]|\.\.?[\\/]|\.?[\w-]+[\\/]|(?<!\p{Script=Han})\p{Script=Han}+[\\/]/u
+// Only include spaces in an unqualified name if the author delimited it.
+const quoted = /(?<=["'“‘《【])[^\\/"'”’》】\r\n]{1,250}\.[a-z][a-z0-9]{0,11}(?=["'”’》】])/
+const unquoted =
+  /(?<![\p{L}\p{M}\p{N}\p{Pd}])[\p{L}\p{N}_-][\p{L}\p{M}\p{N}\p{Pd}._]{0,250}\.[a-z][a-z0-9]{0,11}/u
+const end = /$|\.(?![\w-])|[\s,:;!?'"，。！？：；、“”‘’（）)\]}【】《》]|\((?!\))/
+const bareName = `(${quoted.source}|${unquoted.source})(?=${end.source})`
+const start = new RegExp(String.raw`(?<![\w./\\@#?=&+%-])(?:${pathStart.source}|${bareName})`, 'giu')
+const file = new RegExp(
+  String.raw`^[^<>"|?*\r\n，。！？；、“”‘’]{1,2048}?\.[a-z0-9][a-z0-9_+-]{0,19}(?=${end.source}|\p{Script=Han})`,
+  'iu',
+)
 
 export function proseFiles(text: string) {
   const matches: { index: number; path: string }[] = []
@@ -76,10 +107,10 @@ export function proseFiles(text: string) {
       .trimStart()
     if (shell.test(before) || /(?:^|\s)\S*[:=]\/\/\S*$/.test(before)) continue
     const raw = candidate[1] || file.exec(text.slice(index, index + 2049))?.[0]
-    if (!raw || (!drive.test(raw) && !explicit.test(raw) && /\s/.test(raw))) continue
+    if (!raw || (!candidate[1] && !drive.test(raw) && !explicit.test(raw) && /\s/.test(raw))) continue
     if (/^[ \t]+(?:--?\w|&&|[|<>])/.test(text.slice(index + raw.length, index + raw.length + 20)))
       continue
-    const path = localFile(raw, !!candidate[1])
+    const path = localFile(raw)
     if (path) matches.push({ index, path })
   }
   return matches

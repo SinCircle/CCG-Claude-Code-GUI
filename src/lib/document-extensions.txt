@@ -1,0 +1,3 @@
+pdf txt md markdown tex bib typ log json jsonl xml yaml yml toml css
+png jpg jpeg gif webp avif bmp
+c h cpp hpp cs rs java go svelte vue jsx tsx sql

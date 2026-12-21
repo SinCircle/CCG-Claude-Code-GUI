@@ -1,5 +1,8 @@
-//! Portable CCG uses the application's own notification-area icon. No shell
-//! registration, shortcut, helper process, or other application's identity.
+//! Prefer native Windows notifications and keep Explorer's balloon queue as
+//! a fallback on systems without a working WinRT notification service.
+mod toast;
+pub use toast::{identify, shutdown};
+
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -14,6 +17,7 @@ use windows_sys::Win32::UI::Shell::{
 const MAX_PENDING: usize = 8;
 const EXPIRY: Duration = Duration::from_secs(90);
 
+#[derive(Clone)]
 struct Notice {
     key: String,
     title: [u16; 64],
@@ -75,7 +79,8 @@ pub(crate) fn wide<const N: usize>(text: &str) -> [u16; N] {
     let mut result = [0; N];
     let mut offset = 0;
     for ch in text.trim().chars() {
-        if matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+        if matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffe}' | '\u{ffff}')
+        {
             continue;
         }
         let ch = if ch.is_control() { ' ' } else { ch };
@@ -87,6 +92,11 @@ pub(crate) fn wide<const N: usize>(text: &str) -> [u16; N] {
         offset = end;
     }
     result
+}
+
+fn fallback(app: &AppHandle, notice: Notice) -> Result<(), String> {
+    NOTICES.with_borrow_mut(|queue| queue.enqueue(notice));
+    show_next(app)
 }
 
 fn show_next(app: &AppHandle) -> Result<(), String> {
@@ -120,6 +130,12 @@ fn show_next(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn open(app: &AppHandle, key: String) {
+    // Route to the owning conversation before activation clears its badge.
+    let _ = app.emit("notification-open", key);
+    crate::tray::show(app);
+}
+
 pub fn event(app: &AppHandle, code: u32) {
     if !matches!(
         code,
@@ -128,11 +144,38 @@ pub fn event(app: &AppHandle, code: u32) {
         return;
     }
     if let Some(key) = NOTICES.with_borrow_mut(|queue| queue.finish(code)) {
-        // Route to the owning conversation before activation clears its badge.
-        let _ = app.emit("notification-open", key);
-        crate::tray::show(app);
+        open(app, key);
     }
     let _ = show_next(app);
+}
+
+// Acknowledging one session must not affect another window's notification.
+#[tauri::command]
+pub fn clear_notification(app: AppHandle, key: String) -> Result<(), String> {
+    if std::env::var_os("CCG_TEST_DISABLE_NOTIFICATIONS").is_some() {
+        return app
+            .emit("ccg-notification-cleared", key)
+            .map_err(|e| e.to_string());
+    }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        toast::dismiss(&handle, &key);
+        let current = NOTICES.with_borrow_mut(|queue| {
+            queue.pending.retain(|p| p.key != key);
+            queue.current.as_ref().is_some_and(|(id, _)| id == &key)
+        });
+        if current {
+            if let Some(mut data) = crate::tray::data(&handle) {
+                // Empty NIF_INFO dismisses only this icon's balloon. Wait for
+                // the shell's completion before assigning another click target.
+                data.uFlags = NIF_INFO;
+                unsafe {
+                    Shell_NotifyIconW(NIM_MODIFY, &data);
+                }
+            }
+        }
+    })
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -151,7 +194,10 @@ pub async fn notify_session(
     }
     if std::env::var_os("CCG_TEST_DISABLE_NOTIFICATIONS").is_some() {
         return app
-            .emit("ccg-notification-test", key)
+            .emit(
+                "ccg-notification-test",
+                serde_json::json!({ "key":key, "title":title, "body":body }),
+            )
             .map_err(|e| e.to_string());
     }
     let notice = Notice {
@@ -163,8 +209,12 @@ pub async fn notify_session(
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        NOTICES.with_borrow_mut(|queue| queue.enqueue(notice));
-        let _ = tx.try_send(show_next(&handle));
+        let result = match toast::show(&handle, &notice) {
+            Ok(()) => Ok(()),
+            Err(toast::Failure::Disabled) => Err("notifications_disabled".into()),
+            Err(toast::Failure::Unavailable) => fallback(&handle, notice),
+        };
+        let _ = tx.try_send(result);
     })
     .map_err(|e| e.to_string())?;
     rx.recv().await.ok_or("Notification window closed")?

@@ -30,7 +30,7 @@ it('edits and removes mentions atomically, even across identical filenames', () 
   // Typing at the very start or deleting the gap must not expose a drive path.
   const joined = view.edit('Review@a.ts @a.ts', 6)
   expect(mentions(joined.text).files.map((file) => file.path)).toEqual(['src/a.ts', 'lib/a.ts'])
-  expect(mentions(view.edit('@a.ts@a.ts', 5).text).value).toBe('@a.ts@a.ts')
+  expect(mentions(view.edit('@a.ts@a.ts', 5).text).value).toBe('@a.ts @a.ts')
   expect(view.edit('', 0).text).toBe('')
 })
 

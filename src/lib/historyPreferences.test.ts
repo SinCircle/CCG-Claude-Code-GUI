@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
-import { readHistory } from './historyPreferences'
+import { describe, expect, it, vi } from 'vitest'
+import { pinGroup, pinnedSessions, readHistory, readPins, setPinned } from './historyPreferences'
 import { historyPage, historyRows } from './historyRows'
+import { search } from './claude'
 
 describe('history sidebar', () => {
   it('folds idle chats and whole projects only after three full days', () => {
@@ -49,5 +50,56 @@ describe('history sidebar', () => {
     )
     expect(value.mode).toBe('recents')
     expect([...value.collapsed]).toEqual(['d:/test/demo', 'd:/work/demo'])
+  })
+
+  it('keeps pins across modes, search and the three-day cutoff without changing recency', () => {
+    const now = Date.UTC(2026, 11, 20)
+    const entries = ['pinned', 'other', 'regular', 'archive'].map((id, i) => ({
+      id,
+      title: 'Title ' + id,
+      cwd: ['C:/A', 'C:/B', 'c:/a', 'C:/C'][i],
+      updated: now - (i === 3 ? 96 : i) * 3600000,
+    }))
+    const before = structuredClone(entries)
+    const pins = new Set(['pinned', 'missing', 'archive'])
+    const groups = historyRows(entries, now, (id) => id === 'pinned', false, pins)
+    expect(groups.pinned.map((s) => s.id)).toEqual(['archive', 'pinned'])
+    expect(groups.all.recent.map((s) => s.id)).toEqual(['other', 'regular'])
+    expect(groups.recent.map((g) => g.key)).toEqual(['c:/a', 'c:/b'])
+    // The active pin belongs to the pinned header only, never the project summary.
+    expect(groups.recent[0].recent.map((s) => s.id)).toEqual(['regular'])
+    expect(groups.recent.flatMap((g) => g.recent)).toEqual([entries[2], entries[1]])
+    expect(groups.older).toEqual([])
+    expect(groups.all.older).toEqual([])
+
+    const results = historyRows(search(entries, 'archive'), now, () => false, true, pins)
+    expect(results.pinned).toEqual([entries[3]])
+    expect(results.recent).toEqual([])
+    expect([...pins]).toEqual(['pinned', 'missing', 'archive'])
+    expect(entries).toEqual(before)
+    pins.delete('archive')
+    expect(historyRows(entries, now, () => false, false, pins).all.older).toEqual([entries[3]])
+  })
+
+  it('persists stable IDs in pin order and keeps the pinned disclosure independent of folders', () => {
+    for (const raw of [null, '{', 'null', '123', '{}']) expect(readPins(raw)).toEqual([])
+    expect(readPins('["", "draft:1", 3, null, "s1"]')).toEqual(['s1'])
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', { setItem: (k: string, v: string) => store.set(k, v) })
+    try {
+      setPinned('draft:1', true)
+      expect(store.size).toBe(0)
+      setPinned('s1', true)
+      setPinned('s2', true)
+      setPinned('s1', true)
+      expect(readPins(store.get('cf:pinnedSessions')!)).toEqual(['s1', 's2'])
+      setPinned('s1', false)
+      expect(readPins(store.get('cf:pinnedSessions')!)).toEqual(['s2'])
+      const { collapsed } = readHistory(JSON.stringify({ collapsed: [pinGroup, 'C:/Pinned'] }))
+      expect([...collapsed]).toEqual([pinGroup, 'c:/pinned'])
+    } finally {
+      pinnedSessions.clear()
+      vi.unstubAllGlobals()
+    }
   })
 })

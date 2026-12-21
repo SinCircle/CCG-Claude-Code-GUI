@@ -1,8 +1,7 @@
 // node scripts/document-smoke.mjs [path-to-ccg.exe]
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { strToU8, zipSync } from 'fflate'
 import { desktopSmoke } from './desktop-smoke.mjs'
 
 const source = [
@@ -26,26 +25,6 @@ const powershell = [
   'Write-Output "$project $label $summary"',
 ].join('\r\n')
 const markdown = '# 恢复检查\n\n- 草稿保留\n- 阅读位置不变'
-const docxText = '会话恢复检查完成。'
-
-function smallDocx() {
-  return zipSync({
-    '[Content_Types].xml': strToU8(
-      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
-    ),
-    '_rels/.rels': strToU8(
-      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
-    ),
-    'word/document.xml': strToU8(
-      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>' +
-        docxText +
-        '</w:t></w:r></w:p></w:body></w:document>',
-    ),
-  })
-}
 
 function smallPdf() {
   // ASCII only, so object positions and stream lengths are byte offsets.
@@ -72,8 +51,23 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   writeFileSync(join(docs, 'session state.js'), source)
   writeFileSync(join(docs, 'restore preview.ps1'), powershell)
   writeFileSync(join(docs, 'review notes.md'), markdown)
-  writeFileSync(join(docs, 'review draft.docx'), smallDocx())
   writeFileSync(join(docs, 'review summary.pdf'), smallPdf())
+  const binary = join(docs, 'capture.bin')
+  const customText = '这是自定义格式的纯文本。\nPreserve this line.'
+  writeFileSync(binary, Buffer.from([0x43, 0x43, 0x47, 0, 0x01, 0x02]))
+  writeFileSync(join(docs, 'custom.ccgnote'), customText)
+  const slides = '汇报 slides.pptx'
+  const external = [
+    slides,
+    'old deck.ppt',
+    'review draft.docx',
+    'results.xlsx',
+    'clip.mp4',
+    'archive.zip',
+    'page.html',
+    'table.csv',
+  ]
+  for (const name of external) writeFileSync(join(docs, name), '')
   copyFileSync('src-tauri/icons/icon.png', join(docs, 'project icon.png'))
 
   const input = page.locator('.composer textarea')
@@ -123,14 +117,23 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     rows.evaluateAll((nodes, key) => nodes.map((node) => node.getAttribute(key)), attr)
   assert.equal(await input.inputValue(), display)
   assert.deepEqual(await attributes(mark, 'title'), paths)
+  const decoration = (locator) =>
+    locator.first().evaluate((el) => {
+      const style = getComputedStyle(el)
+      return [style.textDecorationLine, style.textDecorationThickness, style.textDecorationColor]
+    })
+  const inputDecoration = await decoration(mark)
+  assert.deepEqual(inputDecoration.slice(0, 2), ['underline', '1px'])
   await screenshot('mentions')
   await input.press('Enter')
   const links = page.locator('.thread .prose .file-link')
-  await links.nth(5).waitFor({ timeout: 25000 })
+  await links.nth(readdirSync(docs).length - 1).waitFor({ timeout: 25000 })
   await page.locator('.thread .status').waitFor({ state: 'hidden' })
   assert.equal(await prompt.innerText(), display)
   assert.deepEqual(await attributes(prompt.locator('.file-link'), 'data-file-path'), paths)
 
+  assert.deepEqual(await decoration(prompt.locator('.file-link')), inputDecoration)
+  assert.deepEqual(await decoration(links), inputDecoration)
   await prompt.hover()
   await page.locator('.thread article.user button.edit-message').click()
   const cancel = page.locator('.composer button.cancel-edit')
@@ -163,24 +166,126 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   await screenshot('inline-image-zoom')
   await page.keyboard.press('Escape')
   await enlarged.waitFor({ state: 'hidden' })
+
+  // The mock reply lists the fixture directory. Remove the external targets
+  // before clicking so even an IPC fallback cannot open a desktop application.
+  for (const name of external) unlinkSync(join(docs, name))
+  const menu = page.locator('.context-menu')
+  const openDefault = menu.locator('[data-action="open-default"]')
+  const view = page.locator('#view-document')
+  const intercepted = await page.evaluateHandle(() => {
+    const original = window.fetch
+    const calls = []
+    const reveals = []
+    const endpoints = new Map([
+      [window.__TAURI_INTERNALS__.convertFileSrc('open_document', 'ipc'), calls],
+      [window.__TAURI_INTERNALS__.convertFileSrc('reveal_document', 'ipc'), reveals],
+    ])
+    window.fetch = async (url, init) => {
+      const log = endpoints.get(String(url))
+      if (!log) return original(url, init)
+      log.push(JSON.parse(init.body))
+      return new Response('null', {
+        headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
+      })
+    }
+    return { calls, reveals, restore: () => (window.fetch = original) }
+  })
+  try {
+    const calls = () => intercepted.evaluate((stub) => stub.calls)
+    const expected = external.map((name) => ({ cwd, path: join(docs, name) }))
+    for (const name of external) {
+      await link(name).click()
+      await link(name).click({ button: 'right' })
+      await openDefault.waitFor()
+      const actions = await attributes(menu.locator('[data-action]'), 'data-action')
+      assert.equal(actions[0], 'open-default', name)
+      assert.ok(!actions.includes('preview-file'), name)
+      assert.ok(actions.includes('reveal-file') && actions.includes('copy-path'), name)
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+    }
+    assert.deepEqual(await calls(), expected)
+    assert.equal(await page.locator('#tab-document').count(), 0)
+
+    await link(slides).click({ button: 'right' })
+    await openDefault.waitFor()
+    await screenshot('document-open-default')
+    await openDefault.click()
+    await menu.waitFor({ state: 'hidden' })
+    expected.push({ cwd, path: join(docs, slides) })
+    assert.deepEqual(await calls(), expected)
+    assert.equal(await page.locator('#tab-document').count(), 0)
+
+    // Unknown extensions must reach the native reader. Only the binary
+    // should be handed off to Explorer, without first opening a preview tab.
+    const reveals = () => intercepted.evaluate((stub) => stub.reveals)
+    assert.deepEqual(await reveals(), [])
+    const bin = link('capture.bin')
+    assert.equal(await bin.getAttribute('data-file-path'), binary)
+    await bin.click()
+    await page.waitForFunction((stub) => stub.reveals.length > 0, intercepted)
+    assert.deepEqual(await reveals(), [{ cwd, path: binary }])
+    assert.equal(await page.locator('#tab-document').count(), 0)
+    await link('custom.ccgnote').click()
+    assert.equal(await view.locator('.document-source').textContent(), customText)
+
+    await link('project icon.png').click()
+    const image = view.locator('.body img')
+    await image.waitFor()
+    await image.evaluate((el) => el.decode())
+    assert.ok(await image.evaluate((el) => el.naturalWidth > 0))
+    await link('review summary.pdf').click()
+    await view.locator('canvas').first().waitFor()
+    assert.deepEqual(await calls(), expected, 'Internal previews launched a default application')
+    assert.deepEqual(await reveals(), [{ cwd, path: binary }])
+  } finally {
+    await intercepted.evaluate((stub) => stub.restore())
+    await intercepted.dispose()
+  }
+  for (const target of [link('review summary.pdf'), preview]) {
+    await target.click({ button: 'right' })
+    await openDefault.waitFor()
+    assert.ok(await openDefault.isEnabled())
+    for (const id of ['preview-file', 'reveal-file', 'copy-path']) {
+      await menu.locator('[data-action="' + id + '"]:enabled').waitFor()
+    }
+    await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'hidden' })
+  }
   const js = link('session state.js')
   assert.equal(await js.getAttribute('data-file-path'), join(docs, 'session state.js'))
   assert.equal(await js.innerText(), 'session state.js')
   await js.click({ button: 'right' })
-  const menu = page.locator('.context-menu')
-  for (const id of ['copy-path', 'reveal-file']) {
+  for (const id of ['preview-file', 'copy-path', 'reveal-file']) {
     await menu.locator('[data-action="' + id + '"]:enabled').waitFor()
   }
+  assert.equal(await openDefault.count(), 0)
   await screenshot('document-menu')
   await page.keyboard.press('Escape')
   await menu.waitFor({ state: 'hidden' })
   await js.click()
-  const view = page.locator('#view-document')
   const raw = view.locator('.document-source')
   await raw.waitFor()
   assert.equal(await raw.textContent(), source)
   await page.mouse.move(2, 2)
   await screenshot('document')
+  const expand = view.locator('.tools > .expand-panel:last-child')
+  assert.equal(await page.locator('.expand-panel').count(), 1)
+  const tools = await view.locator('.tools .icon').evaluateAll((buttons) =>
+    buttons.map((el) => {
+      const { x, y, height } = el.getBoundingClientRect()
+      return { x, center: y + height / 2 }
+    }),
+  )
+  assert.ok(
+    tools.every((b, i) => Math.abs(b.center - tools[0].center) <= 0.5 && (!i || b.x > tools[i - 1].x)),
+  )
+  await expand.click()
+  await page.locator('aside.expanded #view-document').waitFor()
+  await expand.click()
+  await page.locator('aside.expanded').waitFor({ state: 'hidden' })
+  assert.equal(await raw.textContent(), source)
 
   const ps = link('restore preview.ps1')
   assert.equal(await ps.getAttribute('data-file-path'), join(docs, 'restore preview.ps1'))
@@ -225,15 +330,6 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   await view.locator('h1').filter({ hasText: '恢复检查' }).waitFor()
   await view.locator('.tools button:not(.icon)').click()
   assert.equal(await raw.textContent(), markdown)
-  await link('review draft.docx').click()
-  await view.locator('.docx').filter({ hasText: docxText }).waitFor()
-  await link('project icon.png').click()
-  const image = view.locator('.body img')
-  await image.waitFor()
-  await image.evaluate((el) => el.decode())
-  assert.ok(await image.evaluate((el) => el.naturalWidth > 0))
-  await link('review summary.pdf').click()
-  await view.locator('canvas').first().waitFor()
   assert.equal(await page.locator('#tab-document').count(), 1)
   assert.equal(await page.locator('.toast').count(), 0)
 })

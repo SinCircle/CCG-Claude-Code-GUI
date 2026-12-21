@@ -1,3 +1,5 @@
+import { eventTime } from './fold/time'
+
 // Foreground checklist tools are distinct from the CLI's background task events.
 export type ChecklistItem = {
   id: string
@@ -7,6 +9,8 @@ export type ChecklistItem = {
   activeForm?: string
   owner?: string
   blockedBy?: string[]
+  started?: number
+  duration_ms?: number
 }
 
 type Items = Map<string, ChecklistItem>
@@ -49,7 +53,21 @@ function readList(output: string, items: Items) {
   return rows
 }
 
-function replace(items: Items, rows: unknown, legacy: boolean) {
+function timing(item: ChecklistItem, previous?: ChecklistItem, at?: number) {
+  if (item.status === 'in_progress') {
+    item.started = previous?.started ?? at
+    delete item.duration_ms
+  } else {
+    if (item.status === 'completed' && previous?.started != null && at != null)
+      item.duration_ms = Math.max(0, at - previous.started)
+    else if (item.status === 'completed' && previous?.duration_ms != null)
+      item.duration_ms = previous.duration_ms
+    else delete item.duration_ms
+    delete item.started
+  }
+}
+
+function replace(items: Items, rows: unknown, legacy: boolean, at?: number) {
   if (!Array.isArray(rows)) return
   const snapshot: Items = new Map()
   for (const [index, row] of rows.entries()) {
@@ -63,13 +81,15 @@ function replace(items: Items, rows: unknown, legacy: boolean) {
     if (old?.activeForm) item.activeForm = old.activeForm
     details(item, row)
     if (Array.isArray(row.blockedBy)) item.blockedBy = ids(row.blockedBy)
+    const prior = items.get(id)
+    timing(item, legacy && prior?.subject !== subject ? undefined : prior, at)
     snapshot.set(id, item)
   }
   items.clear()
   for (const [id, item] of snapshot) items.set(id, item)
 }
 
-function update(items: Items, input: any, receipt: any, output: string) {
+function update(items: Items, input: any, receipt: any, output: string, at?: number) {
   const match = /^Updated task #(\S+)(?:\s|$)/i.exec(output)
   if (receipt?.success !== true && !match) return
   const id = idOf(receipt?.taskId ?? match?.[1] ?? input.taskId)
@@ -84,7 +104,10 @@ function update(items: Items, input: any, receipt: any, output: string) {
   }
   const item = items.get(id)
   if (!item) return
-  if (validStatus(status)) item.status = status
+  if (validStatus(status)) {
+    item.status = status
+    timing(item, item, at)
+  }
   if (text(input.subject)) item.subject = text(input.subject)
   details(item, input)
   if (Array.isArray(input.addBlockedBy)) {
@@ -159,12 +182,13 @@ export class ChecklistIndex {
           : text(block.content)
         if (/^(?:<tool_use_error>|Error:|Task not found)/i.test(output)) continue
         changed = true
+        const at = eventTime(event.timestamp) ?? event.ccgReceivedAt
         if (name === 'TaskList') {
-          replace(items, receipt?.tasks ?? readList(output, items), false)
+          replace(items, receipt?.tasks ?? readList(output, items), false, at)
         } else if (name === 'TodoWrite') {
-          replace(items, receipt?.newTodos ?? input.todos, true)
+          replace(items, receipt?.newTodos ?? input.todos, true, at)
         } else if (name === 'TaskUpdate') {
-          update(items, input, receipt, output)
+          update(items, input, receipt, output, at)
         } else {
           const created = receipt?.task
           const match = /^Task #(\S+) created successfully:\s*([\s\S]*)$/i.exec(output)
@@ -189,6 +213,15 @@ export class ChecklistIndex {
     }
     return this.snapshot
   }
+}
+
+// An old in_progress entry is a reminder, not evidence that a process is
+// still running. Its wall clock must not restart on resume or a later turn.
+export function currentChecklist(items: ChecklistItem[], turnStart?: number) {
+  const stale = (item: ChecklistItem) =>
+    item.started != null && (turnStart == null || item.started < turnStart)
+  if (!items.some(stale)) return items
+  return items.map((item) => (stale(item) ? { ...item, started: undefined } : item))
 }
 
 export function checklist(events: readonly any[]): ChecklistItem[] {

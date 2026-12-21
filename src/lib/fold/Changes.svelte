@@ -14,10 +14,10 @@
     preview?: ReturnType<typeof writePreview>
   } = $props()
 
-  const data = $derived(compact ? (preview ?? writePreview(item, '')) : undefined)
+  const data = $derived(preview ?? (compact ? writePreview(item, '') : undefined))
   const lines = $derived(data?.lines ?? changeLines(item))
   let limit = $state(650)
-  const shown = $derived(data ? lines.slice(-7) : lines.slice(0, limit))
+  const shown = $derived(compact ? lines.slice(-7) : lines.slice(0, limit))
   const hidden = $derived(lines.length - shown.length)
 </script>
 

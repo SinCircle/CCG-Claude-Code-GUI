@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
+  import { listen } from '@tauri-apps/api/event'
+  import { traySessions } from './lib/sessionStatus'
+  import { surface } from './lib/motion'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import {
     PanelLeft,
@@ -14,8 +17,6 @@
     Copy,
     AlertCircle,
     PanelRight,
-    Maximize2,
-    Minimize2,
   } from 'lucide-svelte'
   import { ui, t, desktop } from './lib/session.svelte'
   const app = $derived(ui.app)
@@ -38,10 +39,19 @@
   let width = $state(innerWidth)
   const history = $derived(app.view !== 'native' && app.historyOpen)
   const overlay = $derived(width < 800 || (!!app.side && width < 1160))
+  const drawer = $derived(history && overlay)
+  let sidebar = $state.raw<ReturnType<typeof History>>()
+  let drawerOrigin: HTMLElement | null = null
+  $effect.pre(() => {
+    // Capture the editor (including side chat) before inert removes its focus.
+    const from = document.activeElement
+    drawerOrigin = drawer && from instanceof HTMLElement && from.closest('.workspace') ? from : null
+  })
+  $effect(() => {
+    if (drawer && !app.booting && !app.panel && !document.activeElement?.closest('.history'))
+      sidebar?.focusSearch()
+  })
   const sideLabel = $derived(app.side ? t('收起侧栏', 'Close panel') : t('侧聊', 'Side chat'))
-  const expandLabel = $derived(
-    app.sideExpanded ? t('还原侧栏', 'Restore panel') : t('最大化侧栏', 'Maximize panel'),
-  )
   function openLink(event: MouseEvent) {
     const path =
       event.target instanceof Element &&
@@ -57,9 +67,20 @@
           ?.focus({ preventScroll: true }),
       )
   }
-  function closeHistory() {
+  async function closeHistory() {
+    const origin = drawerOrigin
     app.setHistoryVisible(false)
-    document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
+    await tick()
+    if (history || app.panel) return
+    const target =
+      origin?.isConnected && !origin.closest('[inert]')
+        ? origin
+        : document.querySelector<HTMLElement>(
+            app.sideExpanded ? 'aside [role="tab"][aria-selected="true"]' : '.composer textarea',
+          )
+    target?.focus({ preventScroll: true })
+    if (document.activeElement === document.body)
+      document.querySelector<HTMLElement>('.history-button')?.focus({ preventScroll: true })
   }
   function toggleHistory() {
     if (history) closeHistory()
@@ -77,7 +98,7 @@
   const name = $derived(basename(project))
   const sessionTitle = $derived(app.title.trim())
   const caption = $derived(sessionTitle || name || (app.view === 'chat' ? t('新会话', 'New chat') : ''))
-  const winTitle = $derived(summary || app.title || name || 'CCG')
+  const winTitle = $derived((!ui.foreground && summary) || caption || 'CCG')
   function switchFolder(step: number) {
     const i = folders.indexOf(app)
     const next = folders[(i + step + folders.length) % folders.length]
@@ -98,10 +119,31 @@
       void invoke('tray_status', {
         title: summary ? 'CCG · ' + summary : 'CCG',
         unread,
-        lang: app.lang,
+        menu: {
+          zh: app.lang === 'zh',
+          notifications: app.notifications,
+          blocked: !!app.panel || app.view === 'native' || app.rewindPending || app.booting,
+          sessions: traySessions(ui.tabs, app.lang),
+        },
       }).catch((e) => console.warn('Tray status unavailable', e))
   })
+  function searchChats() {
+    if (!history) app.history(app.view === 'history' ? app.scope : '')
+    void tick().then(() => sidebar?.focusSearch(true))
+  }
   onMount(() => {
+    const menu = desktop
+      ? listen<string>('tray-action', ({ payload }) => {
+          if (payload === 'notifications') {
+            app.setNotifications(!app.notifications)
+            return
+          }
+          if (app.panel || app.view === 'native' || app.rewindPending || app.booting) return
+          if (payload === 'new') void app.newChat()
+          if (payload === 'search') searchChats()
+          if (payload === 'settings') app.show('settings')
+        })
+      : undefined
     const update = () => (dark = osTheme.matches)
     osTheme.addEventListener('change', update)
     const unlisten = win?.onResized(async () => {
@@ -115,6 +157,7 @@
     return () => {
       osTheme.removeEventListener('change', update)
       void unlisten?.then((f) => f())
+      void menu?.then((f) => f())
     }
   })
   function shortcuts(e: KeyboardEvent) {
@@ -170,12 +213,7 @@
     }
     if (k === 'k') {
       e.preventDefault()
-      if (!history) app.history(app.view === 'history' ? app.scope : '')
-      void tick().then(() => {
-        const input = document.querySelector<HTMLInputElement>('.history .searchbox input')
-        input?.focus()
-        input?.select()
-      })
+      searchChats()
     }
     if (k === 'w') {
       e.preventDefault()
@@ -202,6 +240,9 @@
           onclick={toggleHistory}
         >
           <PanelLeft size={17} />
+          {#if unread && !history}
+            <span class="unread-dot" role="img" aria-label={summary}></span>
+          {/if}
         </button>
         <button class="icon" title={t('新会话', 'New chat') + '  Ctrl+N'} onclick={() => app.newChat()}>
           <SquarePen size={17} />
@@ -215,16 +256,6 @@
     {/if}
     <div class="drag" data-tauri-drag-region></div>
     {#if app.view === 'chat'}
-      {#if app.side}
-        <button
-          class="icon expand-panel"
-          aria-label={expandLabel}
-          title={expandLabel}
-          onclick={() => (app.sideExpanded = !app.sideExpanded)}
-        >
-          {#if app.sideExpanded}<Minimize2 size={15} />{:else}<Maximize2 size={15} />{/if}
-        </button>
-      {/if}
       <button
         class="icon side-button"
         aria-expanded={!!app.side}
@@ -269,23 +300,26 @@
       {@const Native = component.default}<Native />
     {:catch e}<p>{String(e)}</p>{/await}
   {:else}
-    <main class:split={app.side || history}>
+    <main>
       {#if history}
         {#if overlay}<button
             class="scrim"
+            transition:surface={'scrim'}
             aria-label={t('收起历史', 'Close history')}
             onclick={closeHistory}
           ></button>{/if}
-        <History />
+        <History bind:this={sidebar} />
       {/if}
-      {#if app.view === 'history'}
-        <div class="landing"><Recent /></div>
-      {:else}
-        {#key app.key}
-          <Chat />
-          {#if app.side}<SidePanel />{/if}
-        {/key}
-      {/if}
+      <div class="workspace" inert={drawer}>
+        {#if app.view === 'history'}
+          <div class="landing"><Recent /></div>
+        {:else}
+          {#key app.key}
+            <Chat />
+            <SidePanel />
+          {/key}
+        {/if}
+      </div>
     </main>
   {/if}
 </div>
@@ -293,7 +327,7 @@
 <ContextMenu />
 <ImageViewer />
 {#if app.error && !app.panel}
-  <div class="toast" role="alert">
+  <div class="toast" role="alert" transition:surface={'toast'}>
     <AlertCircle size={18} />
     <div>{app.error}</div>
     <button class="icon" aria-label={t('关闭', 'Close')} onclick={() => (app.error = '')}>
@@ -303,12 +337,26 @@
 {/if}
 
 <style>
+  /* Preserve ordinary scrolling on runtimes without WebView2's pinch setting. */
+  :global(html) {
+    touch-action: pan-x pan-y;
+  }
+  .history-button {
+    position: relative;
+  }
+  .history-button .unread-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    box-shadow: 0 0 0 2px var(--bg);
+  }
   .invisible {
     visibility: hidden;
   }
   .layout {
     --history-width: clamp(244px, 25vw, 296px);
     --history-bg: color-mix(in srgb, var(--bg) 42%, var(--hover));
+    --history-motion: 210ms var(--ease-out);
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -323,27 +371,42 @@
     user-select: none;
   }
   .left-actions {
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex: none;
     align-items: center;
-    gap: 3px;
+    justify-content: space-between;
+    width: 90px;
     height: 100%;
-    padding: 0 10px 0 14px;
+    padding: 0 11px 0 14px;
+    transition: width var(--history-motion);
+  }
+  /* Slide the divider with the drawer while both buttons stay reachable. */
+  .left-actions::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: -1;
+    width: var(--history-width);
+    background: var(--history-bg);
+    box-shadow: inset -1px 0 var(--line);
+    translate: -100% 0;
+    transition: translate var(--history-motion);
+  }
+  .withHistory:not(.overlay) .left-actions::before {
+    translate: none;
   }
   .withHistory:not(.overlay) .left-actions {
-    background: var(--history-bg);
-    border-right: 1px solid var(--line);
-    flex: 0 0 var(--history-width);
-    justify-content: space-between;
+    width: var(--history-width);
   }
   .withHistory:not(.overlay) main {
-    --history-space: var(--history-width);
+    padding-inline-start: var(--history-width);
   }
   .left-actions .icon:hover {
     background: var(--line);
   }
-  .side-button,
-  .expand-panel {
+  .side-button {
     border-radius: 50%;
   }
   .side-button[aria-expanded='true'] {
@@ -365,19 +428,19 @@
     border-radius: 0;
   }
   .overlay main :global(.history) {
-    position: absolute;
-    inset: 0 auto 0 0;
     z-index: 17;
     box-shadow: 6px 10px 24px #0000000c;
   }
   main {
+    overflow-x: clip;
+    transition: padding-inline-start var(--history-motion);
     flex: 1;
     display: flex;
     min-height: 0;
     position: relative;
   }
-  main.split {
-    --gutter: clamp(31px, 3vw, 44px);
+  .workspace {
+    display: contents;
   }
   .back {
     font-size: 13px;
@@ -391,6 +454,7 @@
   }
   .caption {
     padding-inline: 4px;
+    transition: padding-left var(--history-motion);
     font-weight: 500;
     font-size: 13px;
   }

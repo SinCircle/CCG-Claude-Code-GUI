@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { surface } from './motion'
   import { invoke } from '@tauri-apps/api/core'
   import {
+    ExternalLink,
     FileText,
     ClipboardPaste,
     CodeXml,
@@ -10,6 +12,8 @@
     Link2,
     MessageSquare,
     Pencil,
+    Pin,
+    PinOff,
     Redo2,
     Scissors,
     Search,
@@ -20,6 +24,8 @@
     Undo2,
   } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
+  import { canPin, pinnedSessions, setPinned } from './historyPreferences'
+  import { canOpenDocument, opensExternally } from './documentTypes'
   import { editingActions, menuAxis, menuIndex, textField } from './context-menu'
 
   type Item = {
@@ -100,18 +106,19 @@
     const path = target.closest<HTMLElement>('.file-link[data-file-path], .inline-image[data-file-path]')
       ?.dataset.filePath
     if (path) {
-      add('preview-file', FileText, t('在侧栏预览', 'Preview in side panel'), () =>
-        app.openDocument(path),
+      if (!opensExternally(path)) {
+        add('preview-file', FileText, t('在侧栏预览', 'Preview in side panel'), () =>
+          app.openDocument(path),
+        )
+      }
+      if (canOpenDocument(path)) {
+        add('open-default', ExternalLink, t('用默认应用打开', 'Open with default app'), () =>
+          app.openExternal(path),
+        )
+      }
+      add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), () =>
+        app.revealDocument(path),
       )
-      add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), async () => {
-        try {
-          await invoke('reveal_document', { path, cwd: app.cwd })
-        } catch {
-          app.fail(
-            t('无法定位文件，请确认路径仍然有效。', 'Could not locate this file. Check the path.'),
-          )
-        }
-      })
       add('copy-path', Copy, t('复制路径', 'Copy path'), write(path), '', false, true)
       add(
         'copy-filename',
@@ -200,7 +207,9 @@
       if (edit && !edit.disabled)
         add('edit-message', Pencil, t('编辑消息', 'Edit message'), () => edit.click())
 
-      const row = target.closest<HTMLButtonElement>('.history .session .main, .recent-item')
+      const row =
+        target.closest('.history .session')?.querySelector<HTMLButtonElement>('.main') ||
+        target.closest<HTMLButtonElement>('.recent-item')
       const project = target.closest('.history .project')
       const folder =
         project?.querySelector<HTMLButtonElement>('.folder') ||
@@ -220,6 +229,15 @@
           '',
           row.disabled || app.loading,
         )
+        if (session && canPin(session.id)) {
+          const pinned = pinnedSessions.has(session.id)
+          add(
+            pinned ? 'unpin' : 'pin',
+            pinned ? PinOff : Pin,
+            pinned ? t('取消置顶', 'Unpin chat') : t('置顶', 'Pin chat'),
+            () => setPinned(session.id, !pinned),
+          )
+        }
         add('copy-title', Copy, t('复制标题', 'Copy title'), write(title), '', !title)
       }
       if (cwd) {
@@ -273,8 +291,11 @@
       element.popover = 'manual'
       element.showPopover()
     }
-    element.style.left = menuAxis(menu.x, element.offsetWidth, innerWidth) + 'px'
-    element.style.top = menuAxis(menu.y, element.offsetHeight, innerHeight) + 'px'
+    const x = menuAxis(menu.x, element.offsetWidth, innerWidth)
+    const y = menuAxis(menu.y, element.offsetHeight, innerHeight)
+    element.style.left = x + 'px'
+    element.style.top = y + 'px'
+    element.style.transformOrigin = menu.x - x + 'px ' + (menu.y - y) + 'px'
     if (menu.keyboard) highlight(menuIndex(menu.items, -1, 'Home'))
     return { destroy: () => element.remove() }
   }
@@ -360,6 +381,7 @@
       role="menu"
       aria-label={t('快捷菜单', 'Context menu')}
       use:position={popup}
+      transition:surface|global={'context'}
     >
       {#each popup.items as item, i (item.id)}
         {#if item.divider}<div class="divider" role="separator"></div>{/if}

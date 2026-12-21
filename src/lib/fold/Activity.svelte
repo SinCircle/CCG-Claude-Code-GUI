@@ -1,15 +1,17 @@
 <script lang="ts">
   import { ChevronDown, Ellipsis } from 'lucide-svelte'
   import { liveAction, liveCaption, summarize, toolGlyph, toolName, writeTool } from './detail'
-  import { previewCount, previewFile, previewTitle, writePreview } from './preview'
-  import { toolMotion } from './toolMotion.svelte'
+  import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
+  import RollingText from './RollingText.svelte'
   import Progress from '../Progress.svelte'
   import Mark from '../Mark.svelte'
-  import type { Group, Lang } from './feed'
+  import type { Action, Group, Lang } from './feed'
   import Tool from './Tool.svelte'
   import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
+  import { disclose } from '../motion'
+  import type { FollowCaption } from '../activity'
 
   let {
     group,
@@ -23,6 +25,7 @@
     open,
     toggle,
     oninspect,
+    followCaption,
   }: {
     group: Group
     lang: Lang
@@ -35,14 +38,36 @@
     open: boolean
     toggle: () => void
     oninspect?: () => void
+    followCaption?: FollowCaption
   } = $props()
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
-  const previewItem = $derived(current ?? last)
-  const preview = $derived(live && !status && !previewItem.error && writeTool(previewItem.name))
-  const changes = $derived(preview && !open ? writePreview(previewItem, cwd) : undefined)
-  const file = $derived(preview && open ? previewFile(previewItem, cwd) : changes?.file)
+  const destination = $derived(current ?? last)
+  const eligible = $derived(live && !status && !destination.error)
+  const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
+  const incoming = $derived(
+    eligible && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
+  )
+  const preview = $derived(!!image || !!incoming)
+  // A new tool_use starts with an empty JSON object. Keep the last complete
+  // name and its matching lines together until the next diff can be painted.
+  // Only bridge a short gap, never retain a preview beyond this live group.
+  let previous = $state.raw<{ item: Action; data: ReturnType<typeof writePreview> }>()
+  const gap = $derived(!!incoming && !incoming.lines.length && !destination.done)
+  $effect(() => {
+    if (gap) {
+      const timer = window.setTimeout(() => {
+        previous = undefined
+      }, 360)
+      return () => clearTimeout(timer)
+    }
+    previous = incoming?.lines.length ? { item: destination, data: incoming } : undefined
+  })
+  const held = $derived(gap ? previous : undefined)
+  const previewItem = $derived(held?.item ?? destination)
+  const changes = $derived(held?.data ?? incoming)
+  const file = $derived(image ?? changes?.file)
   const caption = $derived.by(() => {
     if (!live || status) return
     // A new diff must never sit under the previous file's name.
@@ -50,8 +75,22 @@
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
     return liveCaption(group, previewItem, lang, cwd)
   })
+  // Register once per live group. The footer reads the exact derived caption
+  // (including a held label) directly, without mirroring each stream update.
+  $effect.pre(() => {
+    if (live && !embedded && followCaption) return followCaption(() => caption)
+  })
   const others = $derived(
-    open ? group.actions.filter((a) => a.role !== 'thought' && (!preview || a !== previewItem)) : [],
+    open
+      ? group.actions.filter(
+          (a) =>
+            a.role !== 'thought' &&
+            (!preview ||
+              (a !== destination &&
+                a !== previewItem &&
+                (!previewItem.toolUseId || a.toolUseId !== previewItem.toolUseId))),
+        )
+      : [],
   )
   // The group remains live between calls and while expanded. Its children
   // represent individual tools, which stop moving as soon as they finish.
@@ -98,7 +137,7 @@
       type="button"
       class="summary fold-toggle"
       class:live
-      class:withCount={!!changes?.hidden}
+      class:withCount={!open && !!changes?.hidden}
       onclick={toggle}
       aria-expanded={open}
       aria-keyshortcuts={embedded ? undefined : 'Control+O'}
@@ -112,41 +151,36 @@
           <ToolIcon name={glyph} active={live} />
         {/if}
       </span>
-      <span
-        class="roll-window"
-        class:empty={!label}
-        use:toolMotion={() => (callId === undefined ? undefined : { id: callId, label, lang })}
-      >
-        <span class="roll-in">
-          {#if file}
-            <span class="label named">
-              {label.slice(0, -file.name.length)}<span class="filename ellipsis" title={file.path}>
-                <bdi>{file.name}</bdi>
-              </span>
+      {#snippet named()}
+        {#if file}
+          <span class="label named">
+            {label.slice(0, -file.name.length)}<span class="filename ellipsis" title={file.path}>
+              <bdi>{file.name}</bdi>
             </span>
-          {:else}
-            <span class="label ellipsis">{label}</span>
-          {/if}
-        </span>
-      </span>
+          </span>
+        {/if}
+      {/snippet}
+      <RollingText {label} {lang} id={callId} children={file ? named : undefined} />
       {#if live && !embedded}<Progress standalone={!label} />{/if}
       <span class="arrow"><ChevronDown size={13} /></span>
-      {#if changes?.hidden}
+      {#if !open && changes?.hidden}
         <span class="line-count" title={previewCount(changes.hidden, lang)}>
           <span class="full">{previewCount(changes.hidden, lang)}</span>
           <span class="short">{changes.hidden}{lang === 'zh' ? ' 行' : ' more'}</span>
         </span>
       {/if}
     </button>
-    <PreviewFrame visible={preview && (open || !!changes?.lines.length)}>
-      {#if changes}
+    <PreviewFrame visible={preview && (open || !!image || !!changes?.lines.length)} identity={callId}>
+      {#if image}
+        <Tool {lang} {cwd} item={previewItem} imagePreview={image} compact={!open} />
+      {:else if changes && !open}
         <Changes item={previewItem} {lang} compact preview={changes} />
       {:else}
-        <Tool {lang} {cwd} item={previewItem} preview />
+        <Tool {lang} {cwd} item={previewItem} preview={changes} />
       {/if}
     </PreviewFrame>
     {#if others.length}
-      <div class="items">
+      <div class="items" transition:disclose>
         {#each others as item}
           <Tool
             {lang}
@@ -184,47 +218,6 @@
     .short {
       display: inline;
     }
-  }
-  .roll-window {
-    position: relative;
-    min-width: 0;
-    height: 22px;
-    overflow: hidden;
-    white-space: nowrap;
-  }
-  .roll-window.empty {
-    margin-inline-end: -7px;
-  }
-  .roll-in,
-  .roll-in > .ellipsis {
-    display: block;
-  }
-  .roll-in,
-  .roll-window :global(.roll-out) {
-    height: 100%;
-    line-height: 22px;
-  }
-  .roll-window :global(.roll-out) {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: hidden;
-  }
-  .roll-window :global(.roll-out)::before {
-    content: attr(data-label);
-  }
-  .roll-window:has(:global(.roll-out)) {
-    --roll-fade: linear-gradient(to bottom, transparent, #000 23%, #000 77%, transparent);
-    mask-image: var(--roll-fade);
-  }
-  .roll-window:global(.resizing) {
-    mask-image:
-      var(--roll-fade, linear-gradient(#000, #000)), linear-gradient(to left, transparent, #000 10px);
-    mask-composite: intersect;
-    mask-repeat: no-repeat;
-  }
-  .roll-window:global(.resizing) .ellipsis {
-    text-overflow: clip;
   }
   .named {
     display: flex;

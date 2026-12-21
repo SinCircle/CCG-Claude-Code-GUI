@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { agentAnswer, agentReceipt, agentRows, runningAgents, updateTasks } from './agents'
 import { Feed } from './fold/feed'
 
@@ -23,6 +23,89 @@ const started = {
   task_id: 'task',
   run_id: 'v1',
 }
+
+afterEach(() => vi.restoreAllMocks())
+
+it('preserves incremental counters and excludes paused time without counting repeated snapshots twice', () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+  const progress = { subtype: 'task_progress', task_id: 'task' }
+  const update = { subtype: 'task_updated', task_id: 'task' }
+  const initial = updateTasks({}, { ...started, usage: { total_tokens: 812, tool_uses: 2 } })
+  clock.mockReturnValue(12_000)
+  let tasks = updateTasks(initial, { ...progress, usage: { total_tokens: 912 } })
+  tasks = updateTasks(tasks, {
+    ...update,
+    usage: { tool_uses: 3 },
+    patch: { usage: { duration_ms: 1800 } },
+  })
+  expect(tasks.task.usage).toEqual({ total_tokens: 912, tool_uses: 3, duration_ms: 1800 })
+  expect(initial.task.usage).toEqual({ total_tokens: 812, tool_uses: 2 })
+  tasks = updateTasks(tasks, { ...update, patch: { status: 'paused' } })
+  expect(tasks.task.usage.duration_ms).toBe(2000)
+  clock.mockReturnValue(19_000)
+  tasks = updateTasks(tasks, { ...progress, usage: { total_tokens: 912 } })
+  expect(tasks.task.usage.duration_ms).toBe(2000)
+  tasks = updateTasks(tasks, { ...update, patch: { status: 'running' } })
+  expect(tasks.task.started).toBe(17_000)
+  clock.mockReturnValue(20_000)
+  tasks = updateTasks(tasks, { ...update, patch: { status: 'completed' } })
+  expect(tasks.task.usage.duration_ms).toBe(3000)
+  clock.mockReturnValue(25_000)
+  tasks = updateTasks(tasks, { subtype: 'task_notification', task_id: 'task', status: 'completed' })
+  expect(tasks.task.usage).toEqual({ total_tokens: 912, tool_uses: 3, duration_ms: 3000 })
+  const restart = updateTasks(tasks, { ...started, run_id: 'v2' })
+  expect(restart.task.started).toBe(25_000)
+  expect(restart.task.usage).toBeUndefined()
+})
+
+it('anchors snapshots to reported elapsed time or first observation and freezes disappearing jobs', () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(50_000)
+  const snapshot = (tasks: unknown[]) => ({ subtype: 'background_tasks_changed', tasks })
+  const a = { task_id: 'a', run_id: '1', task_type: 'local_bash' }
+  const b = { task_id: 'b', task_type: 'local_agent' }
+  let tasks = updateTasks({}, snapshot([{ ...a, duration_ms: 8500 }, b]))
+  expect(tasks.a.started).toBe(41_500)
+  expect(tasks.b.started).toBe(50_000)
+  clock.mockReturnValue(52_000)
+  tasks = updateTasks(tasks, snapshot([a, b]))
+  expect(tasks.a.started).toBe(41_500)
+  expect(tasks.b.started).toBe(50_000)
+  tasks = updateTasks(tasks, snapshot([{ ...a, run_id: '2' }]))
+  expect(tasks.a.started).toBe(52_000)
+  expect(tasks.a.duration_ms).toBeUndefined()
+  expect(tasks.b.duration_ms).toBe(2000)
+})
+
+it('prefers agent invocation names and combines explicit usage with the saved result footer', () => {
+  const name = { ...started, agent_name: 'Reader', name: 'Agent' }
+  const tasks = updateTasks({}, name)
+  expect(agentRows([], tasks, [], true)[0].name).toBe('Reader')
+  const call = agent('call')
+  Object.assign(call.message.content[0].input, { name: 'Reviewer' })
+  expect(agentRows([call], tasks, [], true)[0].name).toBe('Reviewer')
+  const result = {
+    type: 'tool_result',
+    tool_use_id: 'call',
+    content: [
+      {
+        type: 'text',
+        text: 'OK\nagentId: ab12\n<usage>total_tokens: 604\ntool_uses: 4\nduration_ms: 7060</usage>',
+      },
+    ],
+  }
+  const saved = { type: 'user', message: { content: [result] } }
+  expect(agentRows([call, saved], {}, [], false)[0].usage).toEqual({
+    total_tokens: 604,
+    tool_uses: 4,
+    duration_ms: 7060,
+  })
+  const receipt = { ...saved, tool_use_result: { totalTokens: 655, totalDurationMs: 7082 } }
+  expect(agentRows([call, receipt], {}, [], false)[0].usage).toEqual({
+    total_tokens: 655,
+    tool_uses: 4,
+    duration_ms: 7082,
+  })
+})
 
 it('separates internal background receipts from actual results', () => {
   const receipt = [

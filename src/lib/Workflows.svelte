@@ -4,16 +4,19 @@
   import { SvelteMap } from 'svelte/reactivity'
   import { ChevronRight, Workflow } from 'lucide-svelte'
   import { count } from './claude'
+  import { disclose } from './motion'
   import { desktop, ui, t } from './session.svelte'
   import { phaseInfo, workerLabel, workerActionKey, type WorkflowView } from './workflows'
   import Agents from './Agents.svelte'
+  import StopAction from './StopAction.svelte'
   import RunIcon from './RunIcon.svelte'
+  import TaskMetrics from './TaskMetrics.svelte'
+  import { elapsedLabel } from './taskTime'
 
   const app = $derived(ui.app)
   const runs = $derived(app.workflows)
   const active = $derived(runs.find((r) => r.key === app.workflowId) || runs[0])
   const detail = $derived(!!app.workflowWorker && !!active && active.key === app.workflowId)
-  let confirm = $state('')
   let stopping = $state('')
   let collapsed = $state('')
   const choices = new SvelteMap<string, boolean>()
@@ -34,21 +37,12 @@
   function title(row: WorkflowView) {
     return row.title || row.name || t('工作流', 'Workflow')
   }
-  function elapsed(ms?: number) {
-    if (!ms) return ''
-    const s = Math.ceil(ms / 1000)
-    return s < 60 ? s + 's' : Math.floor(s / 60) + 'm' + (s % 60 ? ' ' + (s % 60) + 's' : '')
-  }
   function stats(row: WorkflowView) {
     return [
       row.state === 'running' || row.state === 'completed' ? '' : states[row.state],
       row.agents ? row.agents + t(' 个子代理', row.agents === 1 ? ' subagent' : ' subagents') : '',
-      row.tokens ? count(row.tokens) + ' tokens' : '',
-      row.tools ? row.tools + t(' 次工具调用', row.tools === 1 ? ' tool call' : ' tool calls') : '',
-      elapsed(row.duration),
-    ]
-      .filter(Boolean)
-      .join(' · ')
+      row.tools ? row.tools + t(' 次调用', row.tools === 1 ? ' tool call' : ' tool calls') : '',
+    ].filter(Boolean)
   }
   const descriptions = new SvelteMap<string, { key: string; label: string }>()
   const visibleCalls = $derived.by(() => {
@@ -144,24 +138,9 @@
       })
     }
   })
-  $effect(() => {
-    if (
-      app.side !== 'workflows' ||
-      active?.state !== 'running' ||
-      active?.taskId !== confirm ||
-      detail ||
-      collapsed === active?.key
-    )
-      confirm = ''
-  })
   async function stop(id: string) {
     if (stopping || app.status !== 'ready' || active?.state !== 'running' || active.taskId !== id) return
-    if (confirm !== id) {
-      confirm = id
-      return
-    }
     stopping = id
-    confirm = ''
     try {
       await app.control({ subtype: 'stop_task', task_id: id })
     } catch {
@@ -176,8 +155,15 @@
   <div class="workflows" bind:this={list} hidden={detail}>
     {#each runs as run (run.key)}
       {@const expanded = active.key === run.key && collapsed !== run.key}
+      {@const task = run.taskId ? app.tasks[run.taskId] : undefined}
+      {@const metrics = {
+        status: run.state,
+        started: task?.started,
+        duration_ms: run.duration ?? task?.duration_ms,
+        usage: { total_tokens: run.tokens },
+      }}
       <section>
-        <div class="heading">
+        <div class="heading" class:selected={expanded && runs.length > 1}>
           <button
             class="run side-row"
             aria-expanded={expanded}
@@ -186,91 +172,109 @@
             onclick={() => toggleRun(run)}
           >
             <span class="side-chevron"><ChevronRight size={13} /></span>
-            <span class="name">{title(run)}</span>
+            <span class="run-title">
+              <span class="name">{title(run)}</span>
+              {#if !expanded && (run.state === 'running' || run.state === 'paused')}
+                <TaskMetrics task={metrics} />
+              {/if}
+            </span>
             {#if run.state === 'running'}
               <RunIcon state="running" label={states.running} />
             {:else if !expanded && run.state !== 'completed'}<small>{states[run.state]}</small>{/if}
           </button>
           {#if expanded && run.state === 'running' && run.taskId && app.status === 'ready'}
-            <button class="stop-workflow" onclick={() => stop(run.taskId!)} disabled={!!stopping}>
-              {stopping === run.taskId
-                ? t('正在停止…', 'Stopping…')
-                : confirm === run.taskId
-                  ? t('确认停止', 'Confirm stop')
-                  : t('停止', 'Stop')}
-            </button>
+            <StopAction
+              id={run.taskId}
+              active={app.side === 'workflows' && !detail}
+              {stopping}
+              kind="stop-workflow"
+              question={t('停止此工作流？', 'Stop this workflow?')}
+              onstop={() => stop(run.taskId!)}
+            />
           {/if}
         </div>
         {#if expanded}
-          <div class="stats" data-state={run.state}>{stats(run)}</div>
-          {#each run.phases as phase (phase.index)}
-            {@const info = phaseInfo(run, phase)}
-            {@const phaseKey = run.key + '/' + phase.index}
-            {@const open = info.total > 0 && (choices.get(phaseKey) ?? info.defaultOpen)}
-            <div class="phase">
-              <button
-                class="phase-title side-row"
-                class:current={info.current}
-                disabled={!info.total}
-                aria-expanded={info.total ? open : undefined}
-                onclick={() => choices.set(phaseKey, !open)}
-              >
-                <span class="side-chevron">
-                  {#if info.total}<ChevronRight size={13} />{/if}
-                </span>
-                {#if phase.index > 0}<small class="index">
-                    {String(phase.index).padStart(2, '0')}
-                  </small>{/if}
-                <span class="ellipsis" title={phase.title || undefined}>
-                  {phase.title || t('子代理', 'Subagents')}
-                </span>
-                {#if info.total}
-                  <small class="fraction" title={t('已完成 / 子代理数', 'Completed / subagents')}>
-                    {info.done} / {info.total}
-                  </small>
-                {/if}
-                {#if info.current && !open}<RunIcon state="running" label={states.running} />
-                {:else if info.stopped}<RunIcon state="stopped" label={states.stopped} />
-                {/if}
-              </button>
-              {#if open}
-                <div class="workers">
-                  {#each phase.workers as worker (worker.index)}
-                    {@const label =
-                      workerLabel(phase.title, worker.name) || t('子代理 ', 'Subagent ') + worker.index}
-                    {@const actionKey = workerActionKey(app.id, run, worker)}
-                    {@const previous = actionKey ? descriptions.get(worker.id) : undefined}
-                    {@const action = previous?.key === actionKey ? previous.label : ''}
-                    {@const summary = action === worker.name || action === label ? '' : action}
-                    <button
-                      class="worker side-row"
-                      disabled={!worker.id}
-                      aria-label={[label, states[worker.state], summary].filter(Boolean).join(' · ')}
-                      class:running={worker.state === 'running'}
-                      title={[
-                        worker.name || label,
+          <div class="run-details" transition:disclose>
+            <div class="stats" data-state={run.state}>
+              {#each stats(run) as value}<span>{value}</span>{/each}
+              <TaskMetrics task={metrics} />
+            </div>
+            {#each run.phases as phase (phase.index)}
+              {@const info = phaseInfo(run, phase)}
+              {@const phaseKey = run.key + '/' + phase.index}
+              {@const open = info.total > 0 && (choices.get(phaseKey) ?? info.defaultOpen)}
+              <div class="phase">
+                <button
+                  class="phase-title side-row"
+                  class:current={info.current}
+                  disabled={!info.total}
+                  aria-expanded={info.total ? open : undefined}
+                  onclick={() => choices.set(phaseKey, !open)}
+                >
+                  <span class="side-chevron" class:numbered={phase.index > 0}>
+                    {#if info.total}<ChevronRight size={13} />{/if}
+                  </span>
+                  {#if phase.index > 0}<small class="index">
+                      {String(phase.index).padStart(2, '0')}
+                    </small>{/if}
+                  <span class="ellipsis" title={phase.title || undefined}>
+                    {phase.title || t('子代理', 'Subagents')}
+                  </span>
+                  {#if info.current && !open}<RunIcon state="running" label={states.running} />
+                  {:else if info.stopped}<RunIcon state="stopped" label={states.stopped} />
+                  {/if}
+                  {#if info.total}
+                    <small class="fraction" title={t('已完成 / 子代理数', 'Completed / subagents')}>
+                      {info.done} / {info.total}
+                    </small>
+                  {/if}
+                </button>
+                {#if open}
+                  <div class="workers" transition:disclose>
+                    {#each phase.workers as worker (worker.index)}
+                      {@const label =
+                        workerLabel(phase.title, worker.name) ||
+                        t('子代理 ', 'Subagent ') + worker.index}
+                      {@const actionKey = workerActionKey(app.id, run, worker)}
+                      {@const previous = actionKey ? descriptions.get(worker.id) : undefined}
+                      {@const action = previous?.key === actionKey ? previous.label : ''}
+                      {@const summary = action === worker.name || action === label ? '' : action}
+                      {@const sample = {
+                        status: worker.state,
+                        duration_ms: worker.duration,
+                        usage: { total_tokens: worker.tokens },
+                      }}
+                      {@const details = [
                         states[worker.state],
-                        elapsed(worker.duration),
                         summary !== states[worker.state] ? summary : '',
-                        worker.tokens ? count(worker.tokens) + ' tokens' : '',
+                        elapsedLabel({ duration_ms: worker.duration }),
+                        worker.tokens != null ? count(worker.tokens) + ' tokens' : '',
                       ]
                         .filter(Boolean)
                         .join(' · ')}
-                      onclick={(e) => inspect(e.currentTarget, worker.id, phaseKey)}
-                    >
-                      <span class="worker-title">
-                        <span class="label ellipsis">{label}</span>
-                        {#if summary}<small class="description ellipsis">{summary}</small>{/if}
-                      </span>
-                      {#if worker.state !== 'completed'}
-                        <RunIcon state={worker.state} label={states[worker.state]} />
-                      {/if}
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          {/each}
+                      <button
+                        class="worker side-row"
+                        disabled={!worker.id}
+                        aria-label={label + ' · ' + details}
+                        class:running={worker.state === 'running'}
+                        title={(worker.name || label) + ' · ' + details}
+                        onclick={(e) => inspect(e.currentTarget, worker.id, phaseKey)}
+                      >
+                        <span class="worker-title">
+                          <span class="label ellipsis">{label}</span>
+                          {#if summary}<small class="description ellipsis">{summary}</small>{/if}
+                          <TaskMetrics task={sample} />
+                        </span>
+                        {#if worker.state !== 'completed'}
+                          <RunIcon state={worker.state} label={states[worker.state]} />
+                        {/if}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
         {/if}
       </section>
     {:else}
@@ -292,13 +296,14 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
+    min-width: 0;
   }
   .workflows {
-    padding: 12px 10px 28px;
+    padding: 16px max(12px, (100% - var(--width)) / 2) 24px;
     overflow: auto;
     scrollbar-gutter: stable;
-    font-size: 13px;
-    line-height: 1.55;
+    overscroll-behavior: contain;
+    font: var(--ui-font);
     min-height: 0;
     flex: 1;
     font-variant-numeric: tabular-nums;
@@ -307,28 +312,32 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 9px;
     color: var(--muted);
-    margin: 24vh 8px 0;
+    height: 100%;
   }
   section + section {
-    border-top: 1px solid var(--line);
-    margin-top: 10px;
-    padding-top: 10px;
+    margin-top: 6px;
   }
   .heading {
     display: flex;
+    flex-wrap: wrap;
     align-items: start;
     gap: 4px;
+    border-radius: 8px;
+  }
+  .heading.selected {
+    background: color-mix(in srgb, var(--hover) 68%, transparent);
   }
   button {
     gap: 8px;
     justify-content: start;
     font-size: 13px;
     line-height: 20px;
-    padding: 6px 8px;
+    padding: 7px 8px;
     text-align: left;
-    color: var(--muted);
+    color: var(--ink);
     width: 100%;
     min-width: 0;
     border-radius: 7px;
@@ -338,49 +347,79 @@
     align-items: start;
   }
   .name {
-    flex: 1;
     text-overflow: ellipsis;
     overflow: hidden;
+    min-width: 0;
   }
   .run[aria-expanded='true'] .name {
-    font-weight: 560;
-    color: var(--ink);
+    font-weight: var(--heading-weight);
     white-space: normal;
     overflow-wrap: anywhere;
-    font-size: 14px;
+    line-height: 20px;
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
   }
+  .run-details {
+    display: flow-root;
+  }
   .stats:empty {
     display: none;
   }
   .stats {
-    padding: 0 8px 12px 30px;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 14px;
+    margin-inline: 30px 8px;
+    padding-block: 2px 10px;
+    overflow: clip;
     color: var(--muted);
     font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+  .stats > :global(span) {
+    position: relative;
+  }
+  /* Keep separators in the gap so a wrapped line never starts with a dot. */
+  .stats > :global(span)::before {
+    content: '·';
+    position: absolute;
+    inset-inline-start: -14px;
+    width: 14px;
+    text-align: center;
   }
   small {
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
   }
-  .stop-workflow {
-    width: auto;
-    margin: 2px 5px 0 0;
-    padding: 2px 10px;
-    border-radius: 16px;
-    border: 1px solid var(--line);
-    font-size: 12px;
-  }
   .phase {
-    margin-inline-start: 18px;
+    margin-inline-start: 22px;
   }
   .phase-title {
-    padding-block: 7px;
+    position: relative;
+    padding-block: 5px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: var(--heading-weight);
+  }
+  .phase-title.current {
     color: var(--ink);
-    font-weight: 500;
+  }
+  .index {
+    position: absolute;
+    inset-inline-start: 8px;
+    width: 14px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  /* A phase number and its disclosure share a column so that the worker
+     label is exactly one level deeper, including on narrow panels. */
+  .phase-title:not(:enabled:is(:hover, :focus-visible)) .numbered,
+  .phase-title:enabled:is(:hover, :focus-visible) .index {
+    opacity: 0;
   }
   .phase-title .ellipsis {
     flex: 1;
@@ -397,26 +436,21 @@
     font-variant-numeric: tabular-nums;
   }
   .workers {
-    margin: 0 0 6px 38px;
+    margin: 0 0 6px 44px;
   }
   .worker {
     align-items: flex-start;
     padding-block: 5px;
   }
+  .run-title,
   .worker-title {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-width: 0;
+    gap: 1px;
   }
   .description {
-    line-height: 17px;
-  }
-  .worker.running .label {
-    color: var(--ink);
-  }
-  .stop-workflow:enabled:is(:hover, :focus-visible) {
-    color: var(--ink);
-    background: var(--hover);
+    line-height: 18px;
   }
 </style>

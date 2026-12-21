@@ -38,7 +38,7 @@
       {/if}
     </svg>
   </button>
-  <div class="tip" hidden={hideTip || !!app.panel} role="tooltip" id="context-tip">
+  <div class="tip" aria-hidden={hideTip || !!app.panel} role="tooltip" id="context-tip">
     <span>{label}{ctx.estimated ? t(' · 估算', ' · estimated') : ''}</span>
     {#if ctx.percent != null}
       <b>
@@ -69,7 +69,7 @@
     height: 29px;
   }
   .warning {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .tip {
     pointer-events: none;
@@ -77,7 +77,7 @@
     z-index: 4;
     bottom: calc(100% + 5px);
     left: 50%;
-    transform: translateX(-50%) translateY(3px);
+    transform: translateX(-50%);
     padding: 8px 17px 9px;
     border-radius: 14px;
     background: var(--ink);
@@ -87,10 +87,6 @@
     text-align: center;
     opacity: 0;
     visibility: hidden;
-    transition:
-      opacity 0.13s,
-      transform 0.13s,
-      visibility 0.13s;
     font: 13px/1.55 var(--sans);
     font-variant-numeric: tabular-nums;
   }
@@ -101,10 +97,9 @@
   .tip span {
     opacity: 0.66;
   }
-  button:is(:hover, :focus-visible) + .tip {
+  button:is(:hover, :focus-visible) + .tip:not([aria-hidden='true']) {
     opacity: 1;
     visibility: visible;
-    transform: translateX(-50%);
     transition-delay: 0.16s;
   }
 </style>

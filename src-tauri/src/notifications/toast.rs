@@ -1,0 +1,442 @@
+//! The application is unpackaged. Register the display name and icon in the
+//! current user's volatile hive, never a startup command or a COM server.
+use super::{Notice, MAX_PENDING};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::VecDeque,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
+    time::{Duration, SystemTime},
+};
+use tauri::{AppHandle, Manager};
+use windows::{
+    core::{h, Error, IInspectable, Interface, HRESULT, HSTRING},
+    Data::Xml::Dom::XmlDocument,
+    Foundation::{DateTime, IReference, PropertyValue, TypedEventHandler},
+    Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED},
+    UI::Notifications::{
+        NotificationMirroring, NotificationSetting, ToastFailedEventArgs, ToastNotification,
+        ToastNotificationManager, ToastNotifier,
+    },
+};
+use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use winreg::{
+    enums::{KEY_QUERY_VALUE, KEY_SET_VALUE, REG_CREATED_NEW_KEY, REG_OPTION_VOLATILE},
+    HKCU,
+};
+
+const APP_ID: &str = "SinCircle.CCG.Desktop";
+// The title bar uses the registered identity, independent of ToastGeneric's
+// optional body image. Give this transparent, full-color mark its own URI
+// so Explorer need not reuse the old single-color glyph or dark tile.
+const NOTIFICATION_MARK: &[u8] = include_bytes!("../../icons/notification.png");
+const MARK_FILE: &str = "ccg-notification-color-v1.png";
+
+fn install_mark(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    let path = dir.join(MARK_FILE);
+    if std::fs::read(&path).as_deref().ok() != Some(NOTIFICATION_MARK) {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(&path, NOTIFICATION_MARK)?;
+    }
+    Ok(path)
+}
+
+pub fn identify() {
+    if std::env::var_os("CCG_TEST_DISABLE_NOTIFICATIONS").is_none() {
+        // SAFETY: the ID is a NUL-terminated, immutable string for this call.
+        unsafe { SetCurrentProcessExplicitAppUserModelID(HSTRING::from(APP_ID).as_ptr()) };
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Failure {
+    Disabled,
+    Unavailable,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        match error.code() {
+            // E_ACCESSDENIED and ERROR_ACCESS_DISABLED_BY_POLICY.
+            code if code == HRESULT::from_win32(5) || code == HRESULT::from_win32(1260) => {
+                Self::Disabled
+            }
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+struct Apartment;
+impl Apartment {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: CCG's WebView runs on an STA. Balance every successful
+        // initialization, including S_FALSE, on this same message-loop thread.
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        Ok(Self)
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() }
+    }
+}
+
+struct Client {
+    notifier: ToastNotifier,
+    _apartment: Apartment,
+}
+impl Client {
+    fn new(dir: Option<&Path>) -> Result<Self, Failure> {
+        let apartment = Apartment::new()?;
+        let (key, disposition) = HKCU
+            .create_subkey_with_options_flags(
+                format!(r"Software\Classes\AppUserModelId\{APP_ID}"),
+                REG_OPTION_VOLATILE,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        if disposition == REG_CREATED_NEW_KEY {
+            key.set_value("DisplayName", &"CCG")
+                .map_err(|_| Failure::Unavailable)?;
+        } else if key.get_value::<String, _>("DisplayName").ok().as_deref() != Some("CCG")
+            || key.get_raw_value("CustomActivator").is_ok()
+        {
+            return Err(Failure::Unavailable);
+        }
+        let _ = key.set_value("ShowInSettings", &1u32);
+        if let Some(icon) = dir.and_then(|dir| install_mark(dir).ok()) {
+            let _ = key.set_value("IconUri", &icon.as_os_str());
+            let _ = key.set_value("IconBackgroundColor", &"0");
+        }
+        Ok(Self {
+            notifier: ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())?,
+            _apartment: apartment,
+        })
+    }
+}
+
+struct Visible {
+    id: u64,
+    notice: Notice,
+    // Keep the event source alive alongside its in-process activation handler.
+    toast: ToastNotification,
+}
+thread_local! {
+    static CLIENT: OnceCell<Client> = const { OnceCell::new() };
+    static NEXT: Cell<u64> = const { Cell::new(0) };
+    static VISIBLE: RefCell<VecDeque<Visible>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn notifier(app: &AppHandle) -> Result<ToastNotifier, Failure> {
+    CLIENT.with(|slot| {
+        if slot.get().is_none() {
+            let _ = slot.set(Client::new(
+                app.path().app_local_data_dir().ok().as_deref(),
+            )?);
+        }
+        Ok(slot.get().unwrap().notifier.clone())
+    })
+}
+
+fn check(setting: NotificationSetting) -> Result<(), Failure> {
+    (setting == NotificationSetting::Enabled)
+        .then_some(())
+        .ok_or(Failure::Disabled)
+}
+
+fn take(id: u64) -> Option<Notice> {
+    let item = VISIBLE.with_borrow_mut(|items| {
+        let index = items.iter().position(|item| item.id == id)?;
+        items.remove(index)
+    })?;
+    Some(item.notice)
+}
+
+fn remember(item: Visible) -> Option<Visible> {
+    VISIBLE.with_borrow_mut(|items| {
+        let previous = items
+            .iter()
+            .position(|old| old.notice.key == item.notice.key);
+        let old = if let Some(index) = previous {
+            items.remove(index)
+        } else if items.len() >= MAX_PENDING {
+            items.pop_front()
+        } else {
+            None
+        };
+        items.push_back(item);
+        old
+    })
+}
+
+fn group() -> HSTRING {
+    format!("ccg{:x}", std::process::id()).into()
+}
+
+fn tag(key: &str) -> HSTRING {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{:016x}", hasher.finish()).into()
+}
+
+fn content(notice: &Notice) -> windows::core::Result<XmlDocument> {
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(h!(r#"<toast duration="short"><visual><binding template="ToastGeneric"><text hint-wrap="true" hint-maxLines="2"/><text hint-wrap="true" hint-maxLines="4"/></binding></visual><audio src="ms-winsoundevent:Notification.Default"/></toast>"#))?;
+    let nodes = doc.GetElementsByTagName(h!("text"))?;
+    for (i, value) in [&notice.title[..], &notice.body[..]].iter().enumerate() {
+        let end = value.iter().position(|c| *c == 0).unwrap_or(value.len());
+        let text = doc.CreateTextNode(&HSTRING::from_wide(&value[..end]))?;
+        nodes.Item(i as u32)?.AppendChild(&text)?;
+    }
+    Ok(doc)
+}
+
+// WinRT callbacks may arrive on a worker. Always consume the original
+// delivery once on CCG's main thread, never guess by the last active tab.
+fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
+    let main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(notice) = take(id) else { return };
+        match failure {
+            None => super::open(&main, notice.key),
+            Some(Failure::Unavailable) => {
+                if notifier(&main).and_then(|n| check(n.Setting()?)).is_ok() {
+                    let _ = super::fallback(&main, notice);
+                }
+            }
+            Some(Failure::Disabled) => {}
+        }
+    });
+}
+
+fn prepare(notice: &Notice) -> windows::core::Result<ToastNotification> {
+    let toast = ToastNotification::CreateToastNotification(&content(notice)?)?;
+    toast.SetTag(&tag(&notice.key))?;
+    toast.SetGroup(&group())?;
+    let _ = toast.SetNotificationMirroring(NotificationMirroring::Disabled);
+    let _ = toast.SetExpiresOnReboot(true);
+    // WinRT DateTime uses 100 ns ticks since 1601-01-01.
+    let expiry = SystemTime::now() + Duration::from_secs(4 * 3600);
+    if let Ok(since_epoch) = expiry.duration_since(SystemTime::UNIX_EPOCH) {
+        let value = PropertyValue::CreateDateTime(DateTime {
+            UniversalTime: 116_444_736_000_000_000 + (since_epoch.as_nanos() / 100) as i64,
+        })?;
+        toast.SetExpirationTime(&value.cast::<IReference<DateTime>>()?)?;
+    }
+    Ok(toast)
+}
+
+// Windows can return ERROR_NOT_FOUND for Setting until this sender's
+// first Show. Never enqueue a second balloon if the toast was accepted.
+fn submit(notifier: &ToastNotifier, toast: &ToastNotification) -> Result<(), Failure> {
+    notifier.Show(toast)?;
+    match notifier.Setting() {
+        Ok(setting) => check(setting),
+        Err(error) => match Failure::from(error) {
+            Failure::Disabled => Err(Failure::Disabled),
+            Failure::Unavailable => Ok(()),
+        },
+    }
+}
+
+pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
+    let notifier = notifier(app)?;
+    let toast = prepare(notice)?;
+    let id = NEXT.with(|next| next.replace(next.get() + 1));
+    let target = app.clone();
+    toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+        move |_, _| {
+            complete(&target, id, None);
+            Ok(())
+        },
+    ))?;
+    let target = app.clone();
+    toast.Failed(
+        &TypedEventHandler::<ToastNotification, ToastFailedEventArgs>::new(move |_, args| {
+            let error = args
+                .as_ref()
+                .and_then(|args| args.ErrorCode().ok())
+                .map(|hr| Failure::from(Error::from_hresult(hr)))
+                .unwrap_or(Failure::Unavailable);
+            complete(&target, id, Some(error));
+            Ok(())
+        }),
+    )?;
+    if let Some(previous) = remember(Visible {
+        id,
+        notice: notice.clone(),
+        toast: toast.clone(),
+    }) {
+        // Matching tags replace each other in Windows. Explicitly retire an
+        // unrelated toast when its in-memory click target is evicted.
+        if previous.notice.key != notice.key {
+            let _ = notifier.Hide(&previous.toast);
+        }
+    }
+    if let Err(error) = submit(&notifier, &toast) {
+        // A synchronous Failed callback may already have handled this ID.
+        if take(id).is_some() {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn dismiss(app: &AppHandle, key: &str) {
+    let item = VISIBLE.with_borrow_mut(|items| {
+        let index = items.iter().position(|item| item.notice.key == key)?;
+        items.remove(index)
+    });
+    let Some(item) = item else { return };
+    if let Ok(notifier) = notifier(app) {
+        let _ = notifier.Hide(&item.toast);
+    }
+    if let Ok(history) = ToastNotificationManager::History() {
+        let _ = history.RemoveGroupedTagWithId(&tag(key), &group(), &APP_ID.into());
+    }
+}
+
+pub fn shutdown() {
+    if CLIENT.with(|slot| slot.get().is_some()) {
+        let _retired = VISIBLE.take();
+        if let Ok(history) = ToastNotificationManager::History() {
+            let _ = history.RemoveGroupWithId(&group(), &APP_ID.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifications::wide;
+    use std::time::Instant;
+
+    #[test]
+    fn notification_mark_is_distinct_and_repairs_a_stale_copy() {
+        let dir = std::env::temp_dir().join(format!("ccg-toast-mark-{}", std::process::id()));
+        let file = install_mark(&dir).unwrap();
+        assert_ne!(NOTIFICATION_MARK, include_bytes!("../../icons/icon.png"));
+        assert_eq!(&NOTIFICATION_MARK[16..24], &[0, 0, 0, 96, 0, 0, 0, 96]);
+        assert_eq!(NOTIFICATION_MARK[25], 6); // RGBA
+        std::fs::write(&file, b"stale").unwrap();
+        assert_eq!(
+            std::fs::read(install_mark(&dir).unwrap()).unwrap(),
+            NOTIFICATION_MARK
+        );
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    // Build real WinRT objects in memory. No notifier, registration, or popup.
+    fn item(id: u64, key: &str) -> Visible {
+        let notice = Notice {
+            key: key.to_owned(),
+            title: wide("CCG · 会话完成"),
+            body: wide("A & <action/> 🧪\u{202e}"),
+            created: Instant::now(),
+        };
+        Visible {
+            id,
+            toast: prepare(&notice).unwrap(),
+            notice,
+        }
+    }
+
+    #[test]
+    fn toast_contains_only_literal_text_and_a_per_session_tag() {
+        let _runtime = Apartment::new().unwrap();
+        let toast = item(1, "private-session").toast;
+        let doc = toast.Content().unwrap();
+        let texts = doc.GetElementsByTagName(h!("text")).unwrap();
+        assert_eq!(texts.Length().unwrap(), 2);
+        assert_eq!(
+            texts.Item(1).unwrap().InnerText().unwrap(),
+            "A & <action/> 🧪"
+        );
+        assert_eq!(
+            doc.GetElementsByTagName(h!("action"))
+                .unwrap()
+                .Length()
+                .unwrap(),
+            0
+        );
+        assert!(!doc
+            .GetXml()
+            .unwrap()
+            .to_string()
+            .contains("private-session"));
+        assert_eq!(toast.Tag().unwrap(), tag("private-session"));
+        assert_ne!(toast.Tag().unwrap(), tag("other"));
+        assert_eq!(toast.Group().unwrap(), group());
+    }
+
+    #[test]
+    fn out_of_order_clicks_and_failures_resolve_each_delivery_once() {
+        let _runtime = Apartment::new().unwrap();
+        assert!(remember(item(1, "first")).is_none());
+        assert!(remember(item(2, "second")).is_none());
+        assert_eq!(remember(item(3, "first")).unwrap().id, 1);
+        assert!(take(1).is_none());
+        assert_eq!(take(3).unwrap().key, "first");
+        assert!(take(3).is_none());
+        assert_eq!(take(2).unwrap().key, "second");
+    }
+
+    #[test]
+    #[ignore = "submits a silent notification to the local Windows notification center"]
+    fn local_silent_notification() {
+        identify();
+        let client = Client::new(None).unwrap();
+        let toast = prepare(&Notice {
+            key: "local-silent-probe".into(),
+            title: wide("CCG"),
+            body: wide("系统通知测试"),
+            created: Instant::now(),
+        })
+        .unwrap();
+        toast.SetSuppressPopup(true).unwrap();
+        let history = ToastNotificationManager::History().unwrap();
+        let app_id = HSTRING::from(APP_ID);
+        let probe_tag = toast.Tag().unwrap();
+        let probe_group = toast.Group().unwrap();
+        let sent = submit(&client.notifier, &toast);
+        let probe_present = || {
+            std::thread::sleep(Duration::from_millis(100));
+            history.GetHistoryWithId(&app_id).is_ok_and(|items| {
+                items.into_iter().any(|row| {
+                    row.Group().as_ref().ok() == Some(&probe_group)
+                        && row.Tag().as_ref().ok() == Some(&probe_tag)
+                })
+            })
+        };
+        let found = (0..30).any(|_| probe_present());
+        history
+            .RemoveGroupedTagWithId(&probe_tag, &probe_group, &app_id)
+            .unwrap();
+        sent.unwrap();
+        assert!(found, "Windows did not retain the test notification");
+        assert!(
+            (0..30).any(|_| !probe_present()),
+            "Test notification was not withdrawn"
+        );
+    }
+
+    #[test]
+    fn policy_and_user_blocks_never_select_the_balloon_fallback() {
+        assert_eq!(check(NotificationSetting::Enabled), Ok(()));
+        for setting in [
+            NotificationSetting::DisabledForApplication,
+            NotificationSetting::DisabledForUser,
+            NotificationSetting::DisabledByGroupPolicy,
+            NotificationSetting::DisabledByManifest,
+        ] {
+            assert_eq!(check(setting), Err(Failure::Disabled));
+        }
+        for code in [5, 1260] {
+            assert_eq!(
+                Failure::from(Error::from_hresult(HRESULT::from_win32(code))),
+                Failure::Disabled
+            );
+        }
+    }
+}

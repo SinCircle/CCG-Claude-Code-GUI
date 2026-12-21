@@ -1,5 +1,6 @@
 // Real WebView2, Claude CLI and a loopback model. This only runs on explicit request.
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { existsSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -8,12 +9,119 @@ import { desktopSmoke } from './desktop-smoke.mjs'
 
 await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const input = page.locator('.composer textarea')
+  async function waitForMotion(locator) {
+    await locator.waitFor()
+    await locator.evaluate(async (el) => {
+      await new Promise(requestAnimationFrame)
+      const animations = el
+        .getAnimations({ subtree: true })
+        .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime))
+      await Promise.allSettled(animations.map((a) => a.finished))
+    })
+  }
+  // Check every painted frame, since the final position was already correct
+  // when the composer used to jump on queue and approval changes.
+  async function trackInputEdge() {
+    const finish = await page.evaluateHandle(() => {
+      let frame = 0
+      let drift = 0
+      const read = () =>
+        document.querySelector('.dock .composer .box, .dock > section')?.getBoundingClientRect().bottom
+      const start = read()
+      if (start === undefined) throw new Error('Composer not mounted')
+      function sample() {
+        const pos = read()
+        if (pos !== undefined) drift = Math.max(drift, Math.abs(pos - start))
+        frame = requestAnimationFrame(sample)
+      }
+      sample()
+      return () => {
+        cancelAnimationFrame(frame)
+        return drift
+      }
+    })
+    return async () => {
+      const delta = await finish.evaluate((stop) => stop())
+      await finish.dispose()
+      assert.ok(delta < 0.5, 'Lower edge moved by ' + delta + 'px')
+    }
+  }
   const summaries = page.locator('.thread .summary')
   const sideButton = page.locator('header .side-button')
   const closePanel = page.locator('header .side-button[aria-expanded=true]')
   const contextMenu = page.locator('.context-menu')
   const menuAction = (id) => contextMenu.locator('[data-action="' + id + '"]')
-  const activityButton = (id) => page.locator('.shelf [data-side="' + id + '"]')
+  const activity = page.locator('.surface .content > .activity-bar:last-child')
+  const activityButton = (id) => activity.locator('[data-side="' + id + '"]')
+  const activityGroup = activity.locator('.activity-details > .group')
+  const toggleActivity = activity.locator(':scope > .fold-toggle')
+  const activityHeader = () =>
+    toggleActivity.evaluate((toggle) => {
+      const { left, top, width, height } = toggle.getBoundingClientRect()
+      const bar = toggle.parentElement.getBoundingClientRect()
+      return { text: toggle.innerText, x: left - bar.left, y: top - bar.top, width, height }
+    })
+  async function expandActivity(id, category, count = 1) {
+    const entries = activityButton(id)
+    await toggleActivity.waitFor()
+    await waitForMotion(activity)
+    assert.equal(await toggleActivity.getAttribute('aria-expanded'), 'false')
+    assert.match(await toggleActivity.locator('.category').innerText(), category)
+    assert.equal(await toggleActivity.locator('.count').innerText(), String(count))
+    assert.equal(await activity.locator('.symbol, .entry, .detail, .task-metrics').count(), 0)
+    const collapsed = await activityHeader()
+    await toggleActivity.click()
+    await page.mouse.move(2, 2)
+    await entries.nth(count - 1).waitFor()
+    await waitForMotion(activity)
+    assert.equal(await toggleActivity.getAttribute('aria-expanded'), 'true')
+    assert.deepEqual(await activityHeader(), collapsed, 'Expansion must preserve the summary row')
+    assert.match(await toggleActivity.locator('.category').innerText(), category)
+    assert.equal(await toggleActivity.locator('.count').innerText(), String(count))
+    assert.equal(await toggleActivity.locator('.symbol').count(), 0)
+    assert.equal(await activityGroup.locator('.symbol svg:visible').count(), 1)
+    assert.equal(await activity.locator('[data-side]').count(), count)
+    assert.equal(await entries.count(), count)
+    return entries
+  }
+  async function expandTasks(count) {
+    const tasks = await expandActivity('tasks', /任务|Tasks/, count)
+    // Measure the text itself, including any offset from a separator or padding.
+    const { toggle, symbol, details } = await activity.evaluate((bar) => {
+      const toggle = bar.querySelector('.fold-toggle').getBoundingClientRect().toJSON()
+      const symbol = bar.querySelector('.group .symbol').getBoundingClientRect().toJSON()
+      const labels = bar.querySelectorAll('button[data-side="tasks"] .detail')
+      const details = Array.from(labels, (el) => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        return range.getBoundingClientRect().toJSON()
+      })
+      return { toggle, symbol, details }
+    })
+    assert.ok(
+      (await toggleActivity.getAttribute('aria-label'))?.trim() ||
+        (await toggleActivity.getAttribute('title'))?.trim(),
+      'The collapse button needs an accessible name',
+    )
+    assert.equal(
+      await activityGroup.locator('.category:visible, .count:visible, .heading:visible').count(),
+      0,
+    )
+    assert.equal(await activityGroup.count(), 1)
+    assert.equal(details.length, count)
+    const first = details[0]
+    assert.ok(first.top >= toggle.bottom, 'Task details must sit below the summary')
+    assert.ok(first.left >= symbol.right)
+    assert.ok(
+      Math.abs(first.top + first.height / 2 - symbol.top - symbol.height / 2) < 2,
+      'First task and icon should align',
+    )
+    for (const row of details.slice(1)) {
+      assert.ok(row.top > first.top)
+      assert.ok(Math.abs(row.left - first.left) < first.height * 0.05, 'Task text should align')
+    }
+    return tasks
+  }
   const history = page.locator('.history')
   const historyButton = page.locator('header .history-button')
   const search = history.locator('.searchbox input')
@@ -22,6 +130,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const modelButton = page.locator('.bar .model')
   const dividers = page.locator('.thread .time-divider')
   async function waitForCli() {
+    await page.locator('.composer .model[aria-busy="false"]').waitFor({ timeout: 20000 })
     await modelButton.filter({ hasText: 'Sonnet 5.5' }).waitFor({ timeout: 20000 })
     await modelButton.locator('.effort').waitFor()
   }
@@ -129,13 +238,17 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.equal(await input.inputValue(), draft)
   await input.fill('')
 
+  async function dismissDialog() {
+    await page.keyboard.press('Escape')
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+  }
   await page.keyboard.press('Control+,')
   await page.locator('.seg').last().locator('button').nth(2).click()
-  await page.keyboard.press('Escape')
+  await dismissDialog()
   await screenshot('dark-home')
   await page.keyboard.press('Control+,')
   await page.locator('.seg').last().locator('button').nth(1).click()
-  await page.keyboard.press('Escape')
+  await dismissDialog()
   console.log(
     'input ready',
     page.url(),
@@ -144,11 +257,12 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.keyboard.press('Control+,')
   await page.getByText('English', { exact: true }).click()
   await screenshot('settings')
-  await page.keyboard.press('Escape')
+  await dismissDialog()
+  const floating = page.locator('.floating')
   const checkAnchor = async (selector) => {
-    await sleep(190)
+    await waitForMotion(floating)
     const a = await page.locator(selector).boundingBox(),
-      b = await page.locator('.floating').boundingBox()
+      b = await floating.boundingBox()
     assert.ok(Math.abs(a.y - b.y - b.height - 6) < 2, JSON.stringify({ a, b }))
     assert.ok(b.y >= 46)
   }
@@ -158,10 +272,12 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await screenshot('permissions')
   await page.locator('.floating .option').filter({ hasText: 'Bypass permissions' }).click()
   await page.locator('dialog .danger').click()
+  await page.locator('dialog[open]').waitFor({ state: 'hidden' })
   await page.locator('.bar .mode').filter({ hasText: 'Bypass permissions' }).waitFor()
   await page.locator('.bar .mode').click()
   await page.locator('.floating button.option').first().click()
   await page.locator('.bar .mode').filter({ hasText: 'Default' }).waitFor()
+  await floating.waitFor({ state: 'hidden' })
   await historyButton.click()
   await history.locator('.session .main').first().waitFor()
   await history.locator('.heading button[title="Refresh"]:enabled').waitFor()
@@ -186,30 +302,56 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.equal(await localModel.getAttribute('title'), 'Local Model')
   assert.equal(await page.locator('.recent-item').count(), 3)
   await screenshot('model-choice')
-  await page
-    .locator('.steps button')
-    .filter({ hasText: /^Medium$/ })
-    .click()
-  await modelButton.locator('.effort').filter({ hasText: 'Medium' }).waitFor()
-  await modelButton.click()
+  const modelMenu = page.locator('.floating.choice')
+  const originalMenu = await modelMenu.elementHandle()
+  // Keep the pointer in the same popup throughout the CLI round trips.
+  async function chooseSetting(selector, label, display) {
+    await modelMenu.locator(selector).filter({ hasText: label }).click()
+    await display.filter({ hasText: label }).waitFor()
+    await modelMenu
+      .locator(selector + '[aria-pressed="true"]:enabled')
+      .filter({ hasText: label })
+      .waitFor()
+    assert.equal(await modelButton.getAttribute('aria-expanded'), 'true')
+    assert.ok(
+      await modelMenu.evaluate(
+        (menu, original) => menu === original && menu.matches(':hover'),
+        originalMenu,
+      ),
+      'The hovered model menu must survive a selection of ' + label,
+    )
+  }
+  await chooseSetting('.model-option', /^Opus\b/, modelButton.locator('.ellipsis'))
+  await chooseSetting('.model-option', /^Sonnet 5\.5\s*$/, modelButton.locator('.ellipsis'))
+  await chooseSetting('.steps button', /^\s*Medium\s*$/, modelButton.locator('.effort'))
   assert.equal(
     await page.locator('.floating .reset, .floating .custom, .floating .additional').count(),
     0,
   )
-  await page
-    .locator('.steps button')
-    .filter({ hasText: /^High$/ })
-    .click()
-  await modelButton.locator('.effort').filter({ hasText: 'High' }).waitFor()
+  await chooseSetting('.steps button', /^\s*High\s*$/, modelButton.locator('.effort'))
+  await originalMenu.dispose()
   assert.deepEqual(
     await page.evaluate(() => {
       window.historyObserver.disconnect()
       return window.historyMutations
     }),
     [],
-    'Effort changes must not mutate history rows',
+    'Model and effort changes must not mutate history rows',
   )
+  await page.mouse.move(2, 2)
+  await modelMenu.waitFor({ state: 'hidden' })
+  assert.equal(await modelButton.getAttribute('aria-expanded'), 'false')
   await closeHistory()
+  for (const dismiss of [
+    () => page.keyboard.press('Escape'),
+    () => input.click({ position: { x: 6, y: 8 } }),
+  ]) {
+    await modelButton.click()
+    await modelMenu.waitFor()
+    await dismiss()
+    await modelMenu.waitFor({ state: 'hidden' })
+    assert.equal(await modelButton.getAttribute('aria-expanded'), 'false')
+  }
   await page.locator('.tokens').hover()
   await page
     .locator('.tip')
@@ -220,20 +362,22 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.locator('.tokens').click()
   await page.locator('dialog .part').first().waitFor()
   await screenshot('context-details')
-  await page.keyboard.press('Escape')
+  await dismissDialog()
   await page.locator('.composer textarea').fill('/')
   await checkAnchor('.composer textarea')
   await screenshot('suggestions')
   assert.equal(await page.locator('.tip').isVisible(), false)
   await page.locator('.composer textarea').fill('')
+  await floating.waitFor({ state: 'hidden' })
   await page.keyboard.press('Control+,')
   await page.getByText('简体中文', { exact: true }).click()
-  await page.keyboard.press('Escape')
+  await dismissDialog()
   async function send(text) {
     await input.fill(text)
     await input.press('Enter')
   }
-  assert.equal(await page.locator('.shelf [data-side]').count(), 0)
+  assert.equal(await activity.count(), 0)
+  const checkReviewEdge = await trackInputEdge()
   await send('CCG_TEST')
   await page.getByText(/允许一次|Allow once/).waitFor({ timeout: 25000 })
   await screenshot('permit')
@@ -253,6 +397,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.match(await firstFold.locator('.label').innerText(), /^用时(?:不到)?\s*\d+(?:小时|分|秒)/)
   assert.equal(await summaries.count(), 1)
   await screenshot('fold')
+  await checkReviewEdge()
   await page.keyboard.press('Control+o')
   await page.locator('.thread .process-body > .tool').first().waitFor()
   assert.equal(await page.locator('.thread .process-body .summary').count(), 0)
@@ -263,8 +408,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await input.press('Escape')
   await input.press('Escape')
   await page.locator('dialog .entry').first().waitFor()
-  await page.keyboard.press('Escape')
-  await page.locator('dialog[open]').waitFor({ state: 'hidden' })
+  await dismissDialog()
   await send('/rewind')
   await page.locator('dialog .entry').first().click()
   await page.locator('dialog .restore-files').click()
@@ -465,9 +609,9 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.deepEqual(await closePanel.boundingBox(), anchor)
   assert.equal(await page.locator('.side-header [role=tab]').count(), 1)
   await screenshot('side-launcher')
-  await page.locator('header .expand-panel').click()
+  await page.locator('.side-header .expand-panel').click()
   assert.deepEqual(await closePanel.boundingBox(), anchor)
-  await page.locator('header .expand-panel').click()
+  await page.locator('.side-header .expand-panel').click()
   await send('/agents')
   const agentsTab = page.locator('#tab-agents')
   await agentsTab.click()
@@ -487,8 +631,13 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   for (const tab of ['tasks', 'monitor', 'question']) {
     if (tab === 'question') await page.locator('#tab-question').click()
     else if (tab === 'tasks') {
-      assert.equal((await activityButton(tab).innerText()).trim(), '2')
-      await activityButton(tab).click()
+      const entries = await expandTasks(2)
+      // Restored checklists may still say in_progress after a turn ended.
+      assert.equal(await entries.locator('.task-metrics').count(), 0)
+      assert.match(await entries.first().innerText(), /检查长会话滚动位置/)
+      assert.match(await entries.last().innerText(), /整理回归测试报告/)
+      assert.equal(await page.locator('.dock [data-side]').count(), 0)
+      await entries.last().click()
     } else await send('/' + tab)
     await page.locator('#tab-' + tab + '[aria-selected="true"]').waitFor()
     await agentDetail.waitFor({ state: 'hidden' })
@@ -629,6 +778,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   for (const folder of await folders.all()) {
     if ((await folder.getAttribute('aria-expanded')) === 'true') await folder.click()
   }
+  await entries.first().waitFor({ state: 'detached' })
   assert.equal(await entries.count(), 0)
   await page.mouse.move(2, 2)
   await screenshot('collapsed-projects')
@@ -652,6 +802,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await search.press('Escape')
   assert.equal(await search.inputValue(), '')
   assert.equal(await folders.count(), 8)
+  await entries.first().waitFor({ state: 'detached' })
   assert.equal(await entries.count(), 0)
   assert.deepEqual(await expanded(), [])
   await closeHistory()
@@ -749,11 +900,11 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.mouse.move(2, 2)
   await page.keyboard.press('Control+,')
   await page.locator('.seg').last().locator('button').nth(2).click()
-  await page.keyboard.press('Escape')
+  await dismissDialog()
   await screenshot('sample-dark')
   await page.keyboard.press('Control+,')
   await page.locator('.seg').last().locator('button').nth(1).click()
-  await page.keyboard.press('Escape')
+  await dismissDialog()
   await page.keyboard.press('Control+o')
   async function checkProgress(row) {
     await row.locator('.progress').waitFor({ timeout: 2500 })
@@ -952,10 +1103,11 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
 
   // Explicit queueing is local and reversible while the main reply is pending.
   const timeline = page.locator('.thread .timeline')
-  const queue = page.locator('.queue .row')
+  const queue = page.locator('.queue-slot:not([inert]) .row:not([inert])')
   const queued = '等这轮结束后，再帮我整理一份更新说明。'
   await send('整理一下本次改动的交互细节。')
   await timeline.locator('.status').waitFor()
+  const checkQueueEdge = await trackInputEdge()
   await input.fill(queued)
   await input.press('Control+Enter')
   const edit = queue.locator('button.edit').filter({ hasText: queued })
@@ -968,13 +1120,15 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.notEqual(await queueStyle(), normal, 'Queued message must highlight on hover')
   async function verifyQueueAlignment() {
     const edges = await queue.first().evaluate((row) => {
-      const shelf = document.querySelector('.composer .shelf').getBoundingClientRect()
+      const composer = document.querySelector('.composer')
+      const box = composer.getBoundingClientRect()
+      const inset = parseFloat(getComputedStyle(composer).getPropertyValue('--shelf-inset'))
       const highlight = row.getBoundingClientRect()
       const remove = row.querySelector('button.icon').getBoundingClientRect()
       return {
         width: highlight.width,
-        left: highlight.left - shelf.left,
-        right: highlight.right - shelf.right,
+        left: highlight.left - (box.left + inset),
+        right: highlight.right - (box.right - inset),
         removeInset: highlight.right - remove.right,
       }
     })
@@ -994,11 +1148,16 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     await input.press('Control+Enter')
   }
   assert.equal(await queue.count(), 5)
+  await waitForMotion(page.locator('.queue'))
   assert.ok(await page.locator('.queue').evaluate((e) => e.scrollHeight > e.clientHeight))
   await verifyQueueAlignment()
   for (let i = 0; i < 4; i++) await queue.last().locator('button.icon').click()
   await queue.locator('button.icon').click()
-  await queue.waitFor({ state: 'hidden' })
+  await page.locator('.queue').waitFor({ state: 'detached' })
+  await page
+    .locator('.dock')
+    .evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
+  await checkQueueEdge()
   await page.keyboard.press('Control+n')
   await waitForCli()
   await page.keyboard.press('Control+h')
@@ -1045,12 +1204,14 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.equal(await timeline.getByText(/后台活动|Background activity/).count(), 0)
 
   // A Monitor can start autonomous turns after the initial result, so run it last.
-  const monitor = page.locator('.shelf [data-side="monitor"].running')
-  assert.equal(await monitor.count(), 0)
+  assert.equal(await activity.count(), 0)
   await send('帮我留意一下预览服务的启动日志。')
-  await monitor.or(allow).first().waitFor()
+  await toggleActivity.or(allow).first().waitFor()
   if (await allow.isVisible()) await allow.click()
-  assert.equal((await monitor.innerText()).trim(), '1')
+  const monitor = await expandActivity('monitor', /监控|Monitor/)
+  assert.match(await monitor.innerText(), /观察本地预览服务的启动日志/)
+  assert.match(await monitor.locator('.task-metrics').innerText(), /\d+s/)
+  assert.equal(await activityButton('commands').count(), 0)
   await monitor.click()
   await page.locator('#tab-monitor[aria-selected="true"]').waitFor()
   await page
@@ -1066,6 +1227,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.ok(await monitor.isVisible())
   await stopJob.click()
   await monitor.waitFor({ state: 'hidden', timeout: 5000 })
+  await activity.waitFor({ state: 'detached' })
   await closePanel.click()
   assert.equal(await page.locator('.toast').count(), 0)
   // A real local Skill injects text using a synthetic user envelope.
@@ -1084,13 +1246,28 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.keyboard.press('Control+n')
   await waitForCli()
   const flowPrompt = 'CCG_WORKFLOW_TEST 请用工作流核对会话恢复与滚动体验。'
+  const flowStart = '工作流已启动，我会等两项检查完成后汇总结果。'
+  const flowAnswer = '会话恢复和滚动位置已检查，两个场景均通过。'
+  const flowReplies = timeline.locator(':scope > article:not(.user) .prose')
+  const flowDetails = timeline.locator('.process-body')
+  async function expandWorkflowReply() {
+    // The live CLI sends separate results. Replay has a task notification
+    // between the same two replies. Both should leave one answer visible.
+    await flowReplies.filter({ hasText: flowAnswer }).waitFor({ timeout: 20000 })
+    await firstFold.waitFor()
+    assert.equal(await summaries.count(), 1)
+    assert.deepEqual(await prompts.allTextContents(), [flowPrompt])
+    assert.deepEqual(await flowReplies.allInnerTexts(), [flowAnswer])
+    assert.equal(await timeline.getByText(flowStart, { exact: true }).count(), 0)
+    await input.press('Control+o')
+    await flowDetails.getByText(flowStart, { exact: true }).waitFor()
+    assert.equal(await flowDetails.count(), 1)
+    assert.deepEqual(await flowReplies.allInnerTexts(), [flowAnswer])
+  }
   await send(flowPrompt)
-  const workflow = activityButton('workflows')
-  await workflow.or(allow).first().waitFor({ timeout: 20000 })
+  await toggleActivity.or(allow).first().waitFor({ timeout: 20000 })
   if (await allow.isVisible()) await allow.click()
-  await workflow.waitFor()
-  assert.equal((await workflow.innerText()).trim(), '1')
-  assert.equal(await page.locator('.shelf [data-side]').count(), 1)
+  const workflow = await expandActivity('workflows', /工作流|Workflows/)
   await workflow.click()
   const flowTab = page.locator('#tab-workflows')
   const unread = flowTab.locator('.symbol.unread')
@@ -1120,6 +1297,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.equal(await unread.count(), 0)
   await workflows.locator('.worker.running').filter({ hasText: '整理检查结果' }).waitFor()
   assert.deepEqual(await phaseStates(), ['false', 'true'])
+  await waitForMotion(workflows)
   assert.match(await phases.first().innerText(), /2\s*\/\s*2/)
   assert.equal(await workers.count(), 1)
   await page.mouse.move(2, 2)
@@ -1127,7 +1305,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.locator('.side-header .open-question').click()
   await page.locator('#tab-question[aria-selected="true"]').waitFor()
   assert.equal(await unread.count(), 0, 'Leaving a running workflow is not an update')
-  await timeline.getByText('会话恢复和滚动位置已检查，两个场景均通过。').waitFor({ timeout: 20000 })
+  await timeline.getByText(flowAnswer).waitFor({ timeout: 20000 })
   await workflow.waitFor({ state: 'detached' })
   assert.deepEqual(await prompts.allTextContents(), [flowPrompt])
   await unread.waitFor()
@@ -1164,6 +1342,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.deepEqual(await phaseStates(), ['false', 'true'])
   const run = workflows.locator('.run')
   await run.click()
+  await phases.first().waitFor({ state: 'detached' })
   assert.equal(await phases.count(), 0)
   await run.click()
   assert.deepEqual(await phaseStates(), ['false', 'true'])
@@ -1175,7 +1354,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await checkWorkflowIsolation()
   assert.equal(await unread.count(), 0)
   await closePanel.click()
-  await page.keyboard.press('Control+o')
+  await expandWorkflowReply()
   const inspectFlow = page.locator('.thread .tool .inspect[aria-label="查看工作流"]').first()
   const flowDetail = inspectFlow.locator('xpath=../..')
   await flowDetail.locator('.line').first().click()
@@ -1190,7 +1369,12 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.keyboard.press('Control+h')
   await chooseSession('CCG_WORKFLOW_TEST')
   await closeHistory()
-  assert.equal(await page.locator('.shelf [data-side]').count(), 0)
+  assert.equal(await activity.count(), 0)
+  await expandWorkflowReply()
+  await input.press('Control+o')
+  await flowDetails.waitFor({ state: 'detached' })
+  await firstFold.waitFor()
+  assert.deepEqual(await flowReplies.allInnerTexts(), [flowAnswer])
   await send('/workflows')
   await workflows.locator('.stats[data-state="completed"]').waitFor()
   assert.deepEqual(await phaseStates(), ['false', 'false'])
@@ -1302,4 +1486,66 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     await sideInput.waitFor()
     await screenshot('narrow-panel')
   }
+  // A long single-category list should scroll independently of its summary.
+  await closePanel.click()
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const title = '检查后台活动折叠'
+  const subjects = [
+    '检查布局',
+    '核对快捷键',
+    '测试任务跳转',
+    ...Array.from({ length: 10 }, (_, i) => '核对第 ' + (i + 1) + ' 组测试结果'),
+    '整理报告',
+  ]
+  const sessionId = randomUUID()
+  let parentUuid = null
+  const transcript = [
+    ['user', title],
+    ['assistant', [{ type: 'tool_use', id: 'list', name: 'TaskList', input: {} }]],
+    [
+      'user',
+      [
+        {
+          type: 'tool_result',
+          tool_use_id: 'list',
+          content: subjects.map((name, i) => '#' + (i + 1) + ' [pending] ' + name).join('\n'),
+        },
+      ],
+    ],
+  ].map(([role, content]) => {
+    const row = {
+      type: role,
+      uuid: randomUUID(),
+      parentUuid,
+      sessionId,
+      cwd,
+      timestamp: new Date().toISOString(),
+      message: { role, content },
+    }
+    parentUuid = row.uuid
+    return JSON.stringify(row)
+  })
+  writeFileSync(join(fixtures, sessionId + '.jsonl'), transcript.join('\n') + '\n', { flag: 'wx' })
+  if (!(await history.isVisible())) await page.keyboard.press('Control+h')
+  await page.keyboard.press('F5')
+  await chooseSession(title)
+  await closeHistory()
+  const tasks = await expandTasks(subjects.length)
+  assert.deepEqual(await tasks.locator('.detail').allInnerTexts(), subjects)
+  await screenshot('activity-expanded')
+  const expandedHeader = await activityHeader()
+  await tasks.last().scrollIntoViewIfNeeded()
+  assert.ok(await activity.locator('.activity-details').evaluate((el) => el.scrollTop > 0))
+  assert.ok(
+    await toggleActivity.evaluate((toggle) => {
+      const { left, top, width, height } = toggle.getBoundingClientRect()
+      return toggle.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+    }),
+    'The summary should remain clickable after scrolling the list',
+  )
+  await toggleActivity.click()
+  await activity.locator('.activity-details').waitFor({ state: 'detached' })
+  assert.equal(await tasks.count(), 0)
+  assert.equal(await toggleActivity.getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(await activityHeader(), expandedHeader, 'Collapse must preserve the summary row')
 })

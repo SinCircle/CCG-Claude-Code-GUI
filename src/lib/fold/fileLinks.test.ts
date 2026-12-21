@@ -27,6 +27,73 @@ it('abbreviates standalone inline paths and preserves the original path in the b
   ])
 })
 
+it('links project filenames in code spans without including adjacent explanatory text', () => {
+  const pdf = '项目报告-示例数据-2025-01-01.pdf'
+  const note = '（1 页 A4，正文约占 70%）'
+  const text = '已生成 `' + pdf + '`' + note + '，源文件 `source.tex` 和 `材料-示例数据说明.md`。'
+  expect(paths(text)).toEqual([pdf, 'source.tex', '材料-示例数据说明.md'])
+  expect(html(text)).toContain('>' + pdf + '</button>' + note)
+  expect(paths('`Pre-lab Report.pdf`（A4）')).toEqual(['Pre-lab Report.pdf'])
+  expect(paths('`Optics — Report (v2).PDF`，`仪器 1（修订版）.docx`，`Résumé–2026.xlsx`。')).toEqual([
+    'Optics — Report (v2).PDF',
+    '仪器 1（修订版）.docx',
+    'Résumé–2026.xlsx',
+  ])
+  expect(paths('见 `report.pdf`、[源文件](source.tex) 和 [材料](材料-示例数据说明.md)。')).toEqual([
+    'report.pdf',
+    'source.tex',
+    '材料-示例数据说明.md',
+  ])
+})
+
+it('recognizes common binary file names for Explorer without enabling execution', () => {
+  expect(paths('输出 capture.bin、镜像.iso 和 core.dll。')).toEqual([
+    'capture.bin',
+    '镜像.iso',
+    'core.dll',
+  ])
+})
+
+it('recognizes documents handled by an external application even without a folder', () => {
+  expect(paths('演示.PPTX、汇报.ppsx、数据.xlsb、目录.ods、设计.psd、附件.zip。')).toEqual([
+    '演示.PPTX',
+    '汇报.ppsx',
+    '数据.xlsb',
+    '目录.ods',
+    '设计.psd',
+    '附件.zip',
+  ])
+})
+
+it('keeps Chinese and English punctuation outside bare names and paths in prose', () => {
+  const text = '输出：项目报告-示例数据-2025-01-01.pdf（1 页），source.tex；材料—示例数据说明.md。'
+  expect(paths(text)).toEqual(['项目报告-示例数据-2025-01-01.pdf', 'source.tex', '材料—示例数据说明.md'])
+  expect(paths('“My File.pdf” 和 《预习 报告.docx》、report.PDF (A4).')).toEqual([
+    'My File.pdf',
+    '预习 报告.docx',
+    'report.PDF',
+  ])
+  expect(paths('C:\\work\\report.pdf（1 页），docs/source.tex【源码】。')).toEqual([
+    'C:\\work\\report.pdf',
+    'docs/source.tex',
+  ])
+})
+
+it('does not reinterpret expressions, commands, web links or identifiers as project files', () => {
+  for (const example of [
+    '`3.14`、`v1.2.3`、`user.name`、`Node.js`、`www.example.org`',
+    'response.json()、`const x = report.pdf`、`*.pdf`',
+    '`xelatex source.tex` 和 `git add report.pdf`',
+    '`Get-Content notes.md` 和 `Start-Process report.pdf`',
+    'pdflatex report.tex',
+    'https://example.org/test.pdf?name=report.md',
+    '[`report.pdf`](https://example.org/report.pdf)',
+    'person@example.pdf、`person@example.md`',
+    '`file.pdf.exe`、report.pdf.exe',
+  ])
+    expect(paths(example), example).toEqual([])
+})
+
 it('preserves punctuation and prose between multiple paths including Chinese and spaces', () => {
   const pathsInText = [
     String.raw`D:\我的 文档\2025 报告 (v2).pdf`,
