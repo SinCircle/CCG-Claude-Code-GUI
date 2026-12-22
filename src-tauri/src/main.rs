@@ -12,6 +12,7 @@ mod native;
 mod notifications;
 mod settings;
 mod tray;
+mod update_progress;
 use std::{os::windows::process::CommandExt, path::Path, process::Command};
 use tauri::{Manager, WindowEvent};
 

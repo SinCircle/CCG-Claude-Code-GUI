@@ -32,6 +32,7 @@
   import Segmented from '../Segmented.svelte'
   import RunIcon from '../RunIcon.svelte'
   import Switch from './Switch.svelte'
+  import UpdateMeter from './UpdateMeter.svelte'
   import { kernel } from '../kernel.svelte'
   import { appUpdate } from '../appUpdate.svelte'
   import { chatWidth, messageSize } from '../appearance.svelte'
@@ -190,13 +191,13 @@
     >
       <span class="ccg-status" aria-live="polite" aria-atomic="true">
         {#if appUpdate.busy}
-          <RunIcon
-            state="running"
-            label={appUpdate.phase === 'downloading'
-              ? t('正在下载 CCG 更新', 'Downloading CCG')
+          <UpdateMeter
+            progress={appUpdate.progress}
+            fallback={appUpdate.phase === 'restarting'
+              ? 'restarting'
               : appUpdate.committing
-                ? t('正在安装 CCG 更新', 'Installing the CCG update')
-                : t('正在检查更新', 'Checking for updates')}
+                ? 'installing'
+                : 'checking'}
           />
         {:else if appUpdate.waiting}
           {t('现在更新', 'Update now')}
@@ -281,11 +282,9 @@
     >
       <span class="kernel-status" aria-live="polite" aria-atomic="true">
         {#if kernel.updating}
-          <RunIcon
-            state="running"
-            label={kernel.installing
-              ? t('正在安装 Claude Code', 'Installing Claude Code')
-              : t('正在更新内核', 'Updating Claude Code')}
+          <UpdateMeter
+            progress={kernel.progress}
+            fallback={kernel.installing ? 'installing' : 'updating'}
           />
         {:else if kernel.missing}
           {#if kernel.retry}
@@ -376,6 +375,10 @@
     background: transparent;
     color: var(--muted);
     opacity: 1;
+  }
+  button.settings-action[aria-busy='true'] {
+    opacity: 1;
+    cursor: progress;
   }
   .ccg-status,
   .kernel-status {

@@ -5,7 +5,8 @@ import { mount, unmount } from 'svelte'
 import { highlightCode } from '../syntax'
 import { invoke } from '@tauri-apps/api/core'
 import { basename } from '../claude'
-import ReferenceIcon, { referenceGlyph } from '../ReferenceIcon.svelte'
+import ReferenceIcon from '../ReferenceIcon.svelte'
+import { fileGlyph } from '../FileIcon.svelte'
 import type { Lang } from './feed'
 import { inlineImagePath, localFile, projectImage, proseFiles } from './fileLinks'
 import { proseMotion } from './proseMotion'
@@ -173,12 +174,12 @@ export function createParser(zh: boolean) {
 const parsers = { zh: createParser(true), en: createParser(false) }
 
 // Keep SVG out of the untrusted Markdown grammar. Capture the editor's
-// static markup once per Lucide glyph, never per path or streaming chunk.
-const icons = new Map<ReturnType<typeof referenceGlyph>, Node>()
+// static markup once per glyph, never per path or streaming chunk.
+const icons = new Map<ReturnType<typeof fileGlyph>, Node>()
 function decorateLinks(clean: DocumentFragment) {
   for (const link of clean.querySelectorAll<HTMLElement>('button.file-link[data-file-path],a[href]')) {
     const path = link.dataset.filePath ?? link.getAttribute('href')!
-    const glyph = referenceGlyph(path)
+    const glyph = fileGlyph(path)
     let icon = icons.get(glyph)
     if (!icon) {
       const target = document.createElement('span')

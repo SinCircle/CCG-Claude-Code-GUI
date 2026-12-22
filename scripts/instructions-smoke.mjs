@@ -112,7 +112,17 @@ try {
   const open = async () => {
     await settings.getByRole('button', { name: 'CCG instructions', exact: true }).click()
     await dialog.waitFor()
-    assert.ok((await dialog.innerText()).includes(config))
+    assert.match(await dialog.innerText(), /all projects/i)
+    assert.match(await dialog.innerText(), /CLAUDE\.md/)
+    assert.equal(await dialog.locator('summary').count(), 0)
+    assert.ok(
+      await dialog
+        .locator('pre')
+        .evaluate(
+          (el) =>
+            el.clientHeight > 0 && el.clientHeight < el.scrollHeight && el.clientWidth >= el.scrollWidth,
+        ),
+    )
   }
   const closed = () => settings.locator('dialog').waitFor({ state: 'detached' })
   const fixture = () => page.evaluate(() => window.fixture)
@@ -146,7 +156,6 @@ try {
   assert.deepEqual((await fixture()).copies, [])
   await open()
   await screenshot('instructions-en')
-  await dialog.locator('summary').click()
   const preview = await dialog.locator('pre').textContent()
   await action('Copy only').click()
   await closed()
@@ -216,11 +225,9 @@ try {
   await settings.getByRole('button', { name: 'CCG 适配提示词', exact: true }).click()
   await dialog.waitFor()
   await screenshot('instructions-zh-narrow')
-  await dialog.locator('summary').click()
   const zh = await dialog.locator('pre').textContent()
   assert.ok(zh.includes(config + '\\CLAUDE.md'))
   assert.match(zh, /<!-- CCG:START -->[\s\S]+<!-- CCG:END -->/)
-  await screenshot('instructions-zh-preview')
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await action('帮我处理').click()
   await page.waitForFunction(() => window.fixture.turns.length === 2)

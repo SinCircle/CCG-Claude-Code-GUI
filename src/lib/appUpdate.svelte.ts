@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { version } from '../../package.json'
 import { releaseCache, releaseForVersion, type Release } from './releaseCheck'
+import { invokeUpdate, type UpdateProgress } from './updateProgress'
 
 const preference = 'cf:ccgAutoUpdate'
 const interval = 12 * 60 * 60 * 1000
@@ -43,6 +44,7 @@ class AppUpdate {
     'idle' | 'checking' | 'downloading' | 'prompt' | 'waiting' | 'installing' | 'restarting'
   >('idle')
   release = $state.raw<Release>()
+  progress = $state.raw<UpdateProgress>()
   installed = $state('')
   error = $state.raw<readonly [string, string]>()
   private guard?: RestartGuard
@@ -131,7 +133,7 @@ class AppUpdate {
     this.error = undefined
     const expectedVersion = this.release.latest
     try {
-      const result = await invoke<Result>('download_ccg_update', { expectedVersion })
+      const result = await invokeUpdate<Result>(this, 'download_ccg_update', { expectedVersion })
       if (result.latest !== expectedVersion || result.available !== true) throw 'changed'
     } catch (e) {
       this.fail(e)

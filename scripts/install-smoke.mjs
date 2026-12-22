@@ -59,8 +59,10 @@ function mockDesktop({ scenario, mode }) {
         case 'check_cli_update':
           state.checks++
           return '9.1.2'
-        case 'install_cli':
-          state.installs.push(args)
+        case 'install_cli': {
+          const { progress, ...request } = args
+          state.installs.push(request)
+          progress.onmessage({ stage: 'downloading' })
           await new Promise((resolve, reject) => {
             state.finish = (success) => {
               delete state.finish
@@ -70,9 +72,14 @@ function mockDesktop({ scenario, mode }) {
           })
           installed = true
           return { info: { ...info }, result: 'installed' }
-        case 'update_cli':
-          state.updates.push(args)
+        }
+        case 'update_cli': {
+          const { progress, ...request } = args
+          state.updates.push(request)
+          progress.onmessage({ stage: 'installing', percent: 48 })
+          await new Promise((resolve) => (state.finishUpdate = resolve))
           return { info: { ...info, version: '9.1.2' }, result: 'updated' }
+        }
       }
     },
   }
@@ -147,7 +154,14 @@ async function run(browser, base, zh, scenario) {
   } else if (scenario === 'installed') {
     await button.filter({ hasText: '9.1.2' }).waitFor()
     await button.click()
+    const meter = button.getByRole('progressbar')
+    await meter.filter({ hasText: '48%' }).waitFor()
+    assert.equal(await meter.getAttribute('aria-valuenow'), '48')
+    await stable()
+    await capture('progress')
+    await page.evaluate(() => window.fixture.finishUpdate())
     await version.filter({ hasText: '9.1.2' }).waitFor()
+    assert.equal(await meter.count(), 0)
     assert.deepEqual(await calls(), [])
     assert.deepEqual(await page.evaluate(() => window.fixture.updates), [
       { expectedPath: 'D:\\Test User\\.local\\bin\\claude.exe' },
@@ -170,6 +184,9 @@ async function run(browser, base, zh, scenario) {
     await panel.waitFor({ state: 'hidden' })
     await open()
     assert.ok(await button.isDisabled())
+    const meter = button.getByRole('progressbar')
+    await meter.filter({ hasText: zh ? '下载中' : 'Downloading' }).waitFor()
+    assert.equal(await meter.getAttribute('aria-valuenow'), null)
     assert.deepEqual(await calls(), [{}])
     await finish(false)
     await button.filter({ hasText: /重试|retry/i }).waitFor()

@@ -90,9 +90,10 @@
   export async function canLeave() {
     if (saving || asking) return false
     if (!dirty) return true
-    const discard = await new Promise<boolean>((resolve) => (asking = resolve))
-    if (!discard) (field && (!name || !valid) ? field : editor)?.focus({ preventScroll: true })
-    return discard
+    // The native dialog restores focus to the control focused before showModal().
+    const target = field && (!name || !valid) ? field : editor
+    target?.focus({ preventScroll: true })
+    return new Promise<boolean>((resolve) => (asking = resolve))
   }
   function answer(discard: boolean) {
     asking?.(discard)

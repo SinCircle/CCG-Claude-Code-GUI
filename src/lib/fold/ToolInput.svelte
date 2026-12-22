@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ChevronRight, FileText } from 'lucide-svelte'
+  import { ChevronRight } from 'lucide-svelte'
+  import FileIcon from '../FileIcon.svelte'
   import { workflowMeta } from '../workflowMeta'
   import { formatValue, printable, type Action, type Lang } from './feed'
   import { toolInput, writeTool } from './detail'
@@ -147,7 +148,7 @@
     {/if}
     {#if scriptPath}
       <div class="path">
-        <FileText size={14} /><code>{scriptPath}</code><Copy {lang} text={scriptPath} />
+        <FileIcon path={scriptPath} /><code>{scriptPath}</code><Copy {lang} text={scriptPath} />
       </div>
     {/if}
     {#if script}
@@ -171,7 +172,7 @@
   </div>
 {/if}
 {#if file && shown !== fileKey}
-  <div class="path"><FileText size={14} /><code>{file}</code><Copy {lang} text={file} /></div>
+  <div class="path"><FileIcon path={file} /><code>{file}</code><Copy {lang} text={file} /></div>
 {/if}
 {#if command && shown !== 'command'}
   <CommandBlock {command} {lang} {review} />

@@ -191,7 +191,7 @@ await desktopSmoke(async ({ page, cwd, profile, env }) => {
         '搜索会话\tCtrl+K',
         marked ? '系统通知\t开' : '系统通知\t关',
         '设置\tCtrl+,',
-        '完全退出\tCtrl+Q',
+        '完全退出',
       ],
     )
     assert.equal(primary[3].marked, marked)

@@ -12,7 +12,6 @@ vi.mock('lucide-svelte', async () => ({
   ChevronDown: (await import('lucide-svelte/icons/chevron-down')).default,
   ChevronRight: (await import('lucide-svelte/icons/chevron-right')).default,
   PanelRightOpen: (await import('lucide-svelte/icons/panel-right-open')).default,
-  FileText: (await import('lucide-svelte/icons/file-text')).default,
   Terminal: (await import('lucide-svelte/icons/terminal')).default,
   WrapText: (await import('lucide-svelte/icons/wrap-text')).default,
   Ban: (await import('lucide-svelte/icons/ban')).default,

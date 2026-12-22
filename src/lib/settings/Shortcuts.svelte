@@ -8,6 +8,7 @@
         [t('搜索会话', 'Search chats'), 'Ctrl K'],
         [t('会话历史', 'Chat history'), 'Ctrl H'],
         [t('打开侧聊或收起右栏', 'Open side chat or close panel'), 'Ctrl B'],
+        [t('设置', 'Settings'), 'Ctrl ,'],
       ],
     },
     {
@@ -18,13 +19,6 @@
         [t('浏览输入历史', 'Input history'), '↑', '↓'],
         [t('关闭菜单或中断', 'Dismiss or interrupt'), 'Esc'],
         [t('清空草稿或回退', 'Clear draft or rewind'), 'Esc Esc'],
-      ],
-    },
-    {
-      title: t('应用', 'Application'),
-      rows: [
-        [t('设置', 'Settings'), 'Ctrl ,'],
-        [t('退出 CCG', 'Quit CCG'), 'Ctrl Q'],
       ],
     },
   ])

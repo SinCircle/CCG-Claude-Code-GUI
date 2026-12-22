@@ -38,7 +38,7 @@ npm run desktop
 - `node scripts/project-model-smoke.mjs` 验证模型与推理强度的独立选择、Max 回退处理，以及跨项目切换、历史会话和空闲重连时的生效值。
 - `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。
 - `node scripts/instructions-smoke.mjs` 在无头 Edge 中模拟剪贴板和会话，检查提示词、目录信任、失败重试及草稿保留。
-- `node scripts/app-update-smoke.mjs` 在无头 Edge 中模拟窗口焦点、更新接口和时钟，检查任务栏标题、后台会话、草稿、空闲计时与重启选择。
+- `node scripts/app-update-smoke.mjs` 在无头 Edge 中模拟窗口焦点、更新接口和时钟，检查任务栏标题、下载进度、后台会话、草稿、空闲计时与重启选择。
 - `.\scripts\msvc.cmd cargo test --manifest-path src-tauri/Cargo.toml app_update::tests::verify_github_release -- --ignored` 下载公开的稳定版到内存，验证发布信息和文件摘要，不安装或运行。
 
 ## 桌面与集成测试
@@ -50,7 +50,7 @@ npm run desktop
 - `node scripts/cli-compat-smoke.mjs release/ccg.exe` 模拟两种 CLI 参数支持情况，验证历史页隔离、项目重连及首次消息仅发送一次。
 - `node scripts/startup-smoke.mjs release/ccg.exe` 用本机 CLI 和本地模拟接口验证已信任目录自动连接、未信任目录取消与确认，以及首次发送复用连接。
 - `node scripts/ui-smoke.mjs release/ccg.exe` 用 WebView2 和本地模拟接口验证窗口交互，包括单项和多项后台活动默认折叠、详情跳转、展开后的首行和缩进对齐。
-- `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新检查、缓存、版本复查与失败重试。
+- `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新检查、缓存、下载进度、版本复查与失败重试。
 - `node scripts/permission-restart.mjs release/ccg.exe` 用同一隔离配置重复启动，逐帧检查工具栏，核对普通模式和绕过权限模式在不同受信任项目中的实际 CLI 启动参数。
 - `node scripts/zoom-smoke.mjs release/ccg.exe` 验证窗口缩放限制、触摸平移与图片、PDF 独立缩放。
 - `node scripts/polish-smoke.mjs release/ccg.exe` 验证中英文初始化、权限菜单居中和侧栏展开。

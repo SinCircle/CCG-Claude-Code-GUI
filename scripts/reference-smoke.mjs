@@ -57,7 +57,7 @@ try {
                 text:
                   '需要核对这段话。\n\n找到了：**Example Studio（现名 Example Media）**的动画。见 `notes.md`。\n\n存到 `' +
                   folder +
-                  '`。',
+                  '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。',
               },
             ],
           },
@@ -65,7 +65,7 @@ try {
       ]
       const data = document.createElement('canvas').toDataURL()
       app.draft = {
-        text: '看@"src/main.ts"[Image #1]和[Image #2]',
+        text: '看@"资料/代数.PDF"[Image #1]和[Image #2]',
         files: [
           { path: 'D:/测试/封面 图.png', name: '封面 图.png', data },
           { name: 'image.png', data },
@@ -84,8 +84,21 @@ try {
   await mirror.waitFor()
   assert.equal(await area.inputValue(), await mirror.textContent())
   assert.equal(await mirror.locator('.reference-icon svg').count(), 3)
-  assert.match(await area.inputValue(), /main\.ts.*封面 图\.png.*image-2/)
-  await page.locator('.thread .prose .file-link .reference-icon .lucide-file-text').waitFor()
+  assert.match(await area.inputValue(), /代数\.PDF.*封面 图\.png.*image-2/)
+  await mirror.locator('.reference-icon svg.ccg-file-pdf').waitFor()
+  const prose = page.locator('.thread .prose')
+  for (const [name, glyph] of [
+    ['notes.md', 'ccg-file-markdown'],
+    ['代数.PDF', 'ccg-file-pdf'],
+    ['讲义.docx', 'ccg-file-word'],
+    ['公式.tex', 'ccg-file-tex'],
+    ['摘录.txt', 'lucide-file-text'],
+  ]) {
+    const link = prose.locator(`[data-file-path="${name}"]`)
+    await link.locator('.reference-icon svg.' + glyph).waitFor()
+    assert.equal(await link.innerText(), name)
+    assert.equal(await link.textContent(), name)
+  }
   const directory = page.locator('.thread .prose .file-link:has(.lucide-folder)')
   assert.equal(await directory.innerText(), folder.split('\\').at(-2))
   assert.equal(await directory.getAttribute('title'), folder)
@@ -100,7 +113,7 @@ try {
     const { enhance } = await import('/src/lib/fold/markdown.ts')
     const body = document.createElement('div')
     const text =
-      '看`src/main.ts`、[文档](https://example.org/guide.pdf)、`D:\\Notes\\样本\\`、`./docs/`。' +
+      '看`资料/代数.PDF`、`src/main.ts`、[文档](https://example.org/guide.pdf)、`D:\\Notes\\样本\\`、`./docs/`。' +
       '\n\n<svg onload="alert(1)"></svg> [无效](javascript:alert(1))'
     const state = enhance(body, { text, lang: 'zh', streaming: true })
     const icons = [...body.querySelectorAll('.reference-icon svg')]
@@ -118,12 +131,18 @@ try {
     state.destroy()
     return result
   })
-  assert.equal(links.text, '看main.ts、文档、样本、docs。')
+  assert.equal(links.text, '看代数.PDF、main.ts、文档、样本、docs。')
   assert.deepEqual(
     links.paths,
-    ['src/main.ts', 'D:\\Notes\\样本\\', './docs/'].map((p) => [p, p]),
+    ['资料/代数.PDF', 'src/main.ts', 'D:\\Notes\\样本\\', './docs/'].map((p) => [p, p]),
   )
-  assert.deepEqual(links.types, ['lucide-file-code', 'lucide-globe', 'lucide-folder', 'lucide-folder'])
+  assert.deepEqual(links.types, [
+    'ccg-file-pdf',
+    'lucide-file-code',
+    'lucide-globe',
+    'lucide-folder',
+    'lucide-folder',
+  ])
   assert.ok(links.stable && links.same)
   assert.equal(links.unsafe, 0)
   const p = page.locator('.thread .prose p').first()
@@ -157,7 +176,9 @@ try {
   const origin = 'Main chat · assistant reply · after user request “Review” · paragraph 1'
   assert.equal(
     before,
-    '看@"src/main.ts"[Image #1]和[Image #2] [Quoted from ' + origin + ']\n> 需要核对这段话。\n[/quote] ',
+    '看@"资料/代数.PDF"[Image #1]和[Image #2] [Quoted from ' +
+      origin +
+      ']\n> 需要核对这段话。\n[/quote] ',
   )
   assert.ok(!(await area.inputValue()).includes('>'))
   assert.equal(await area.inputValue(), await mirror.textContent())
@@ -218,6 +239,9 @@ try {
   const last = page.locator('.prompt').last()
   await last.locator('[data-session-ref]').click()
   assert.equal(await last.locator('.reference-icon svg').count(), 5)
+  const pdf = last.locator('[data-file-path="资料/代数.PDF"]')
+  assert.equal(await pdf.locator('.reference-icon svg.ccg-file-pdf').count(), 1)
+  assert.equal(await pdf.textContent(), '代数.PDF')
   assert.equal(await last.innerText(), await last.textContent())
   assert.deepEqual(draftStyle.line.slice(0, 3), ['underline', 'none', '1px'])
   assert.ok(
@@ -227,7 +251,8 @@ try {
   assert.ok(draftStyle.gap >= 0 && draftStyle.height > 0.8)
   for (const ref of [
     last.locator('.file-link[data-image]'),
-    page.locator('.thread .prose .file-link'),
+    pdf,
+    prose.locator('[data-file-path="代数.PDF"]'),
   ]) {
     const style = await referenceStyle(ref)
     assert.deepEqual(style.line, draftStyle.line)

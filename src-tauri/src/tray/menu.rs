@@ -152,15 +152,7 @@ impl Menu {
             },
         );
         separator();
-        add(
-            QUIT,
-            MF_ENABLED,
-            if zh {
-                "完全退出\tCtrl+Q"
-            } else {
-                "Quit CCG\tCtrl+Q"
-            },
-        );
+        add(QUIT, MF_ENABLED, if zh { "完全退出" } else { "Quit CCG" });
     }
 
     pub(super) fn select(&self, choice: i32, app: &AppHandle) {

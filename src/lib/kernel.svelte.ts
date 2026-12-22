@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { invokeUpdate, type UpdateProgress } from './updateProgress'
 import {
   cachedRelease,
   installedVersion,
@@ -45,6 +46,7 @@ class Kernel {
   missing = $state(false)
   reading = $state(false)
   updating = $state(false)
+  progress = $state.raw<UpdateProgress>()
   checking = $state(false)
   checkFailed = $state(false)
   release = $state.raw<Release>()
@@ -140,8 +142,8 @@ class Kernel {
     this.result = ''
     try {
       const { info, result } = install
-        ? await invoke<Update>('install_cli')
-        : await invoke<Update>('update_cli', { expectedPath: path })
+        ? await invokeUpdate<Update>(this, 'install_cli')
+        : await invokeUpdate<Update>(this, 'update_cli', { expectedPath: path })
       if (!info?.version || !info.path) throw 'verify'
       this.missing = false
       this.info = info

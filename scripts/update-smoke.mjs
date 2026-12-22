@@ -79,7 +79,8 @@ async function makeMock() {
     '    if (args[0] == "--version") { Console.WriteLine(version); return 0; }',
     '    if (args[0] != "update") return 2;',
     '    File.AppendAllText("updates.txt", "update\\n");',
-    '    Thread.Sleep(1600);',
+    '    Console.WriteLine("Downloading Claude Code 37%");',
+    '    Thread.Sleep(2200);',
     '    if (File.Exists("fail-next")) { Console.Error.WriteLine("Mock update failed."); return 1; }',
     '    if (version == "9.8.2") Console.WriteLine("Claude Code is already up to date.");',
     '    else { File.WriteAllText("version.txt", "9.8.2"); Console.WriteLine("Updated to 9.8.2"); }',
@@ -140,7 +141,9 @@ async function checkSettings(page, compiled) {
       const top = panel.getBoundingClientRect().top
       const rect = (node) => {
         const { x, y, width, height } = node.getBoundingClientRect()
-        return { x, y: y - top, width, height }
+        // Subtracting two viewport coordinates after scrolling at fractional
+        // display scaling can introduce ~0.00002 CSS px of rounding noise.
+        return { x, y: Number((y - top).toFixed(3)), width, height }
       }
       const parts = [
         '.kernel',
@@ -283,8 +286,9 @@ async function checkSettings(page, compiled) {
   await settings.waitFor({ state: 'detached' })
   await open()
   assert.ok(await button.isDisabled(), 'Reopening settings should preserve the in-flight update')
-  await button.locator('.run-icon .spin').waitFor()
-  assert.equal((await button.innerText()).trim(), '')
+  const meter = button.getByRole('progressbar')
+  await meter.filter({ hasText: '37%' }).waitFor()
+  assert.equal(await meter.getAttribute('aria-valuenow'), '37')
   assert.equal(await button.evaluate((el) => el.offsetWidth), width)
   await checkLayout('reopened during update')
   await capture('kernel-updating')

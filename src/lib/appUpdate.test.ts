@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { Channel } from '@tauri-apps/api/core'
 import { version } from '../../package.json'
 
 const interval = 12 * 3_600_000
@@ -11,7 +12,7 @@ const current = { latest: version, available: false }
 const update = { latest, available: true }
 const installed = { latest, available: false }
 const check = ['check_ccg_update']
-const download = ['download_ccg_update', { expectedVersion: latest }]
+const download = ['download_ccg_update', { expectedVersion: latest, progress: expect.any(Channel) }]
 const restart = ['restart_ccg', { expectedVersion: latest }]
 const install = ['install_ccg_update', { expectedVersion: latest }]
 
@@ -23,9 +24,13 @@ async function fixture() {
     setItem: (key: string, value: string) => store.set(key, value),
     removeItem: (key: string) => store.delete(key),
   })
-  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('window', {
+    setTimeout,
+    clearTimeout,
+    __TAURI_INTERNALS__: { transformCallback: vi.fn() },
+  })
   const invoke = vi.fn()
-  vi.doMock('@tauri-apps/api/core', () => ({ invoke }))
+  vi.doMock('@tauri-apps/api/core', () => ({ invoke, Channel }))
   const { appUpdate } = await import('./appUpdate.svelte')
   return { updater: appUpdate, invoke, store }
 }
@@ -74,6 +79,33 @@ it('uses the cached result only for the same version and the remainder of the 12
   updater.start(idle)
   expect(updater.release).toBeUndefined()
   expect(invoke).not.toHaveBeenCalled()
+})
+
+it('tracks transfer bytes per attempt and discards late progress after failure or completion', async () => {
+  const { updater, invoke } = await fixture()
+  updater.start({ ...idle, blocked: () => true })
+  invoke.mockResolvedValueOnce(update).mockRejectedValueOnce('network')
+  await updater.check()
+  const first = updater.download()
+  const previous = invoke.mock.lastCall![1].progress
+  expect(updater.progress).toEqual({ stage: 'checking' })
+  const partial = { stage: 'downloading', received: 512, total: 2048 }
+  previous.onmessage(partial)
+  expect(updater.progress).toEqual(partial)
+  await first
+  expect(updater.progress).toBeUndefined()
+
+  invoke.mockResolvedValueOnce(update).mockResolvedValueOnce(update)
+  await updater.check()
+  const retry = updater.download()
+  const current = invoke.mock.lastCall![1].progress
+  current.onmessage({ stage: 'verifying' })
+  previous.onmessage(partial)
+  expect(updater.progress).toEqual({ stage: 'verifying' })
+  await retry
+  current.onmessage(partial)
+  expect(updater.phase).toBe('prompt')
+  expect(updater.progress).toBeUndefined()
 })
 
 it('opts in immediately, persists the switch, and updates automatically on the next 12-hour check', async () => {

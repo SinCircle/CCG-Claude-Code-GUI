@@ -43,11 +43,22 @@ pub(crate) fn get(
     limit: usize,
     seconds: u64,
 ) -> Result<Vec<u8>, &'static str> {
+    get_with_progress(host, path, limit, seconds, |_| {})
+}
+
+pub(crate) fn get_with_progress(
+    host: &str,
+    path: &str,
+    limit: usize,
+    seconds: u64,
+    mut received: impl FnMut(usize),
+) -> Result<Vec<u8>, &'static str> {
     request(
         host,
         path,
         limit,
         Instant::now() + Duration::from_secs(seconds),
+        &mut received,
     )
 }
 
@@ -56,6 +67,7 @@ fn request(
     path: &str,
     limit: usize,
     deadline: Instant,
+    received: &mut dyn FnMut(usize),
 ) -> Result<Vec<u8>, &'static str> {
     // All handles are synchronous, scoped to this worker, and closed in reverse
     // order. The HTTP status and body buffers remain live for their entire call.
@@ -127,7 +139,7 @@ fn request(
             let location =
                 String::from_utf16(&location[..size as usize / 2]).map_err(|_| "invalid")?;
             let path = release_path(&location).ok_or("invalid")?;
-            return request(RELEASE_HOST, path, limit, deadline);
+            return request(RELEASE_HOST, path, limit, deadline, received);
         }
         if status != 200 {
             return Err("network");
@@ -149,6 +161,7 @@ fn request(
                 return Err("invalid");
             }
             body.extend_from_slice(&buf[..count as usize]);
+            received(body.len());
         }
     }
 }

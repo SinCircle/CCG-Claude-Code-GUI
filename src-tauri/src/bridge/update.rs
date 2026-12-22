@@ -1,6 +1,7 @@
 //! The updater belongs to the same installed Claude CLI as our chat sessions.
 //! The webview can request an update, never choose an executable or arguments.
 use super::{claude_path, cli_info, Job};
+use crate::update_progress::{Progress, Stage};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -8,10 +9,11 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
+use tauri::ipc::Channel;
 
 static UPDATE: Mutex<()> = Mutex::new(());
 
@@ -42,7 +44,41 @@ pub fn check_cli_update(channel: String) -> Result<String, String> {
     release::fetch(&channel).map_err(str::to_owned)
 }
 
-fn drain(mut reader: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+// Only relay known stages and measured percentages. CLI output may contain
+// local paths and diagnostics, and some versions print no progress at all.
+fn progress_line(line: &str, previous: Stage) -> Option<Progress> {
+    let text = line.trim().to_ascii_lowercase();
+    let text = text.strip_prefix("ccg:").unwrap_or(&text);
+    let percent = text.split_once('%').and_then(|(prefix, _)| {
+        let digits = prefix
+            .trim_end()
+            .rsplit(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+            .next()?;
+        let value = digits.parse::<f64>().ok()?;
+        (0.0..=100.0).contains(&value).then_some(value as u8)
+    });
+    let label = text.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    let stage = match label.split(|c: char| !c.is_ascii_alphabetic()).next()? {
+        "checking" => Stage::Checking,
+        "downloading" => Stage::Downloading,
+        "installing" => Stage::Installing,
+        "updating" => Stage::Updating,
+        "verifying" => Stage::Verifying,
+        _ if percent.is_some() && !text.contains(|c: char| c.is_ascii_alphabetic()) => previous,
+        _ => return None,
+    };
+    Some(Progress {
+        percent,
+        ..stage.progress()
+    })
+}
+
+type Latest = Arc<Mutex<Option<Progress>>>;
+
+fn drain(
+    mut reader: impl Read + Send + 'static,
+    latest: Option<Latest>,
+) -> thread::JoinHandle<String> {
     thread::spawn(move || {
         // Drain both streams even when the installer prints progress continuously.
         let mut out = Vec::new();
@@ -51,7 +87,22 @@ fn drain(mut reader: impl Read + Send + 'static) -> thread::JoinHandle<String> {
             if n == 0 {
                 break;
             }
+            let start = out.len();
             out.extend_from_slice(&buf[..n]);
+            if let Some(latest) = &latest {
+                // Include the unfinished line from the previous pipe read.
+                let from = out[..start]
+                    .iter()
+                    .rposition(|b| matches!(b, b'\r' | b'\n'))
+                    .map_or(0, |i| i + 1);
+                let mut state = latest.lock().unwrap_or_else(|e| e.into_inner());
+                for line in String::from_utf8_lossy(&out[from..]).split(['\r', '\n']) {
+                    let stage = state.map_or(Stage::Updating, |p| p.stage);
+                    if let Some(event) = progress_line(line, stage) {
+                        *state = Some(event);
+                    }
+                }
+            }
             if out.len() > 16384 {
                 out.drain(..out.len() - 16384);
             }
@@ -118,7 +169,11 @@ fn outcome(success: bool, changed: bool, text: &str) -> Result<&'static str, &'s
 
 // Installation, update and verification share the hidden, bounded job. Never
 // run an installer in a user-selected project or accept commands from the UI.
-fn run(cmd: &mut Command, seconds: u64) -> Result<(bool, String, String), String> {
+fn run(
+    cmd: &mut Command,
+    seconds: u64,
+    progress: Option<&Channel<Progress>>,
+) -> Result<(bool, String, String), String> {
     cmd.env_remove("CLAUDECODE")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
@@ -128,10 +183,20 @@ fn run(cmd: &mut Command, seconds: u64) -> Result<(bool, String, String), String
         cmd.current_dir(home);
     }
     let (job, mut child) = Job::spawn(cmd).map_err(|_| "start")?;
-    let stdout = drain(child.stdout.take().ok_or("start")?);
-    let stderr = drain(child.stderr.take().ok_or("start")?);
+    let latest = progress.map(|_| Latest::default());
+    let stdout = drain(child.stdout.take().ok_or("start")?, latest.clone());
+    let stderr = drain(child.stderr.take().ok_or("start")?, latest.clone());
     let started = Instant::now();
+    let mut sent = None;
     let status = loop {
+        // Sample both pipes at the process polling rate, never block the readers on IPC.
+        if let (Some(latest), Some(progress)) = (&latest, progress) {
+            let snapshot = *latest.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(value) = snapshot.filter(|value| Some(*value) != sent) {
+                let _ = progress.send(value);
+                sent = snapshot;
+            }
+        }
         if let Some(status) = child.try_wait().map_err(|_| "failed")? {
             break status;
         }
@@ -151,7 +216,7 @@ fn run(cmd: &mut Command, seconds: u64) -> Result<(bool, String, String), String
 }
 
 pub(super) fn version(path: &Path) -> Result<String, String> {
-    let (ok, stdout, _) = run(Command::new(path).arg("--version"), 15)?;
+    let (ok, stdout, _) = run(Command::new(path).arg("--version"), 15, None)?;
     let version = stdout.trim();
     if !ok || version.is_empty() {
         return Err("verify".into());
@@ -186,14 +251,15 @@ fn installer(channel: &str) -> Result<Command, String> {
 }
 
 #[tauri::command(async)]
-pub fn install_cli() -> Result<Value, String> {
+pub fn install_cli(progress: Channel<Progress>) -> Result<Value, String> {
     let _lock = UPDATE.try_lock().map_err(|_| "busy")?;
     // A separate terminal may have installed Claude since Settings opened.
     if claude_path().is_ok() {
         return Err("changed".into());
     }
+    Stage::Checking.report(&progress);
     let mut cmd = installer(channel().unwrap_or("latest"))?;
-    let (ok, stdout, stderr) = run(&mut cmd, 600)?;
+    let (ok, stdout, stderr) = run(&mut cmd, 600, Some(&progress))?;
     if !ok {
         for code in ["network", "access", "integrity", "changed"] {
             if stderr
@@ -209,24 +275,28 @@ pub fn install_cli() -> Result<Value, String> {
             &(stdout + "\n" + &stderr).to_ascii_lowercase(),
         )?;
     }
+    Stage::Verifying.report(&progress);
     let info = cli_info().map_err(|_| "verify")?;
     Ok(json!({"info": info, "result": "installed"}))
 }
 
 #[tauri::command(async)]
-pub fn update_cli(expected_path: String) -> Result<Value, String> {
+pub fn update_cli(expected_path: String, progress: Channel<Progress>) -> Result<Value, String> {
     let _lock = UPDATE.try_lock().map_err(|_| "busy")?;
     let exe = claude_path().map_err(|_| "missing")?;
     if Path::new(&expected_path) != exe {
         return Err("changed".into());
     }
+    Stage::Checking.report(&progress);
     let before = cli_info()?;
     let mut cmd = Command::new(&exe);
-    let (ok, stdout, stderr) = run(cmd.arg("update"), 300)?;
+    Stage::Updating.report(&progress);
+    let (ok, stdout, stderr) = run(cmd.arg("update"), 300, Some(&progress))?;
     let text = (stdout + "\n" + &stderr).to_ascii_lowercase();
     if !ok {
         outcome(false, false, &text)?;
     }
+    Stage::Verifying.report(&progress);
     let info = cli_info().map_err(|_| "verify")?;
     if info["path"] != before["path"] || info["version"].as_str().unwrap_or_default().is_empty() {
         return Err("verify".into());
@@ -237,7 +307,44 @@ pub fn update_cli(expected_path: String) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::outcome;
+    use super::*;
+
+    #[test]
+    fn cli_progress_is_measured_and_does_not_forward_log_text() {
+        let event = |line| progress_line(line, Stage::Updating);
+        for line in ["Already up to date", "error: 90% available", "123%", "-1%"] {
+            assert_eq!(event(line), None);
+        }
+        assert_eq!(
+            event("ccg:downloading"),
+            Some(Stage::Downloading.progress())
+        );
+        assert_eq!(event("ccg:verifying"), Some(Stage::Verifying.progress()));
+        assert_eq!(event("ccg:installing"), Some(Stage::Installing.progress()));
+        assert_eq!(
+            serde_json::to_value(event("⠹ Installing to local/path (25.6%)")).unwrap(),
+            json!({"stage":"installing","percent":25})
+        );
+        assert_eq!(
+            serde_json::to_value(event("Downloading Claude Code…")).unwrap(),
+            json!({"stage":"downloading"})
+        );
+    }
+
+    #[test]
+    fn progress_tracks_partial_pipe_reads_and_preserves_the_output_tail() {
+        let latest = Latest::default();
+        let first = "x".repeat(17000) + "\nDownloa";
+        let second = "ding 2%\r[====] 86%\nfinished";
+        let stream = std::io::Cursor::new(first).chain(second.as_bytes());
+        let output = drain(stream, Some(latest.clone())).join().unwrap();
+        assert_eq!(output.len(), 16384);
+        assert!(output.ends_with("Downloading 2%\r[====] 86%\nfinished"));
+        assert_eq!(
+            serde_json::to_value(*latest.lock().unwrap()).unwrap(),
+            json!({"stage":"downloading","percent":86})
+        );
+    }
     #[test]
     fn update_results_require_evidence() {
         assert_eq!(outcome(true, true, "done"), Ok("updated"));

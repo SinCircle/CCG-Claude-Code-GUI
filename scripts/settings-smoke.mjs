@@ -163,6 +163,14 @@ try {
   })
   const draft = page.locator('.composer textarea').first()
   await draft.fill('keep my draft')
+  // No app shortcuts for quitting, hiding, or modified variants of Ctrl+K.
+  const unhandled = await draft.evaluate((el) => {
+    const plain = { bubbles: true, cancelable: true, ctrlKey: true }
+    return [{ key: 'q' }, { key: 'w' }, { key: 'K', shiftKey: true }, { key: 'k', altKey: true }]
+      .filter((keys) => el.dispatchEvent(new KeyboardEvent('keydown', { ...plain, ...keys })))
+      .map(({ key }) => key)
+  })
+  assert.deepEqual(unhandled, ['q', 'w', 'K', 'k'])
   await page.keyboard.press('Control+,')
   const filter = settings.locator('nav .filter input')
   await filter.fill('MCP')
@@ -254,6 +262,7 @@ try {
         const keys = await settings.locator('.shortcut kbd').allTextContents()
         assert.ok(keys.some((key) => key.trim() === 'Ctrl ,'))
         assert.ok(keys.some((key) => key.trim() === 'Ctrl H'))
+        assert.ok(!keys.some((key) => /^Ctrl [QW]$/.test(key.trim())))
       }
       await shot(id + width)
       assert.ok(

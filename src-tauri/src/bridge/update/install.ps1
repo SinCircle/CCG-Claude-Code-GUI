@@ -24,8 +24,10 @@ try {
     $directory = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('ccg-' + [Guid]::NewGuid().ToString('N')))
     $binary = Join-Path $directory.FullName 'claude.exe'
     $failure = 'network'
+    [Console]::WriteLine('ccg:downloading')
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$version/$platform/claude.exe" -MaximumRedirection 0 -OutFile $binary -TimeoutSec 480
     $failure = 'integrity'
+    [Console]::WriteLine('ccg:verifying')
     if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
     $signature = Get-AuthenticodeSignature -LiteralPath $binary
     if ($signature.Status -ne 'Valid' -or
@@ -38,6 +40,7 @@ try {
         throw 'Installation changed'
     }
     $failure = 'failed'
+    [Console]::WriteLine('ccg:installing')
     & $binary install $channel
     if ($LASTEXITCODE -ne 0) { throw 'Installation failed' }
 } catch {

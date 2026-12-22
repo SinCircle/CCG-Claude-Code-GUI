@@ -3,6 +3,7 @@
   import { tick } from 'svelte'
   import { panelSlide } from './motion'
   import { Maximize2, Minimize2, MessageCirclePlus, X } from 'lucide-svelte'
+  import FileIcon from './FileIcon.svelte'
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import { ui, t, type SideTab } from './session.svelte'
   import { icons, labels as tabLabels } from './sideTabs'
@@ -134,8 +135,6 @@
         aria-label={t('侧栏标签', 'Panel tabs')}
       >
         {#each tabs as id, i (id)}
-          {@const Icon =
-            id === 'tasks' && app.taskSection === 'commands' ? BackgroundCommandIcon : icons[id]}
           {@const active = app.side === id}
           {@const unread = !active && app.unread.has(id)}
           {@const title = labels[id] + (unread ? t('，有新动态', ', new updates') : '')}
@@ -154,7 +153,15 @@
                 if (e.button === 1) remove(id)
               }}
             >
-              <span class="symbol" class:unread><Icon size={14} /></span>
+              <span class="symbol" class:unread>
+                {#if id === 'document'}
+                  <FileIcon path={app.documentPath} />
+                {:else}
+                  {@const Icon =
+                    id === 'tasks' && app.taskSection === 'commands' ? BackgroundCommandIcon : icons[id]}
+                  <Icon size={14} />
+                {/if}
+              </span>
               <span class="label ellipsis">{labels[id]}</span>
             </button>
             <button

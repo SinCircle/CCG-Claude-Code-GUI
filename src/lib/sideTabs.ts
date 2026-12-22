@@ -1,17 +1,7 @@
-import {
-  FileText,
-  Activity,
-  Info,
-  ListChecks,
-  MessageCirclePlus,
-  Plug,
-  UsersRound,
-  Workflow,
-} from 'lucide-svelte'
+import { Activity, Info, ListChecks, MessageCirclePlus, Plug, UsersRound, Workflow } from 'lucide-svelte'
 import { t } from './session.svelte'
 
 export const icons = {
-  document: FileText,
   question: MessageCirclePlus,
   agents: UsersRound,
   workflows: Workflow,

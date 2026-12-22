@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { Channel } from '@tauri-apps/api/core'
 import { cachedRelease, releaseFor, saveRelease } from './kernelCheck'
 
 const info = { path: 'C:/Tools/claude.exe', version: '2.1.9 (Claude Code)', channel: 'latest' } as const
@@ -50,7 +51,11 @@ it('ignores unreadable and corrupt storage', () => {
 async function fixture() {
   let saved: string | undefined
   vi.useFakeTimers()
-  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  vi.stubGlobal('window', {
+    setTimeout,
+    clearTimeout,
+    __TAURI_INTERNALS__: { transformCallback: vi.fn() },
+  })
   vi.stubGlobal('localStorage', {
     getItem: () => saved,
     setItem: (_: string, value: string) => {
@@ -61,7 +66,7 @@ async function fixture() {
     },
   })
   const invoke = vi.fn()
-  vi.doMock('@tauri-apps/api/core', () => ({ invoke }))
+  vi.doMock('@tauri-apps/api/core', () => ({ invoke, Channel }))
   const { kernel } = await import('./kernel.svelte')
   return { kernel, invoke }
 }
@@ -76,12 +81,18 @@ it('only installs on explicit request after a missing launcher, with a single re
   invoke.mockRejectedValueOnce('integrity')
   await kernel.update(true)
   expect(kernel.result).toBe('integrity')
+  expect(kernel.progress).toBeUndefined()
   expect(kernel.missing && kernel.retry).toBe(true)
   invoke.mockResolvedValueOnce({ info, result: 'installed' })
   const request = kernel.update(true)
   expect(kernel.installing).toBe(true)
+  const transfer = { stage: 'downloading', received: 400, total: 1000 }
+  invoke.mock.lastCall![1].progress.onmessage(transfer)
+  expect(kernel.progress).toEqual(transfer)
   await Promise.all([request, kernel.update(true)])
-  expect(invoke.mock.calls.slice(2)).toEqual([['install_cli'], ['install_cli']])
+  const install = ['install_cli', { progress: expect.any(Channel) }]
+  expect(invoke.mock.calls.slice(2)).toEqual([install, install])
+  expect(kernel.progress).toBeUndefined()
   expect(kernel.info).toEqual(info)
   expect(kernel.missing || kernel.installing).toBe(false)
   expect(kernel.current).toBe(true)
@@ -133,7 +144,18 @@ it('coalesces pending checks and ignores a late response after a successful upda
   await kernel.refresh('cached')
   expect(kernel.checking).toBe(true)
   expect(invoke).toHaveBeenCalledTimes(2)
-  await kernel.update()
+  const request = kernel.update()
+  expect(invoke).toHaveBeenLastCalledWith('update_cli', {
+    expectedPath: info.path,
+    progress: expect.any(Channel),
+  })
+  const progress = invoke.mock.lastCall![1].progress
+  progress.onmessage({ stage: 'updating' })
+  expect(kernel.progress).toEqual({ stage: 'updating' })
+  progress.onmessage({ stage: 'updating', percent: 56 })
+  expect(kernel.progress).toEqual({ stage: 'updating', percent: 56 })
+  await request
+  expect(kernel.progress).toBeUndefined()
   finish('2.1.10')
   await pending
   expect(kernel.release?.latest).toBe('2.1.11')

@@ -1,9 +1,17 @@
 //! Portable CCG releases. The webview can only confirm a version, never a URL or destination.
-use crate::https;
+use crate::{
+    https,
+    update_progress::{Progress, Stage},
+};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tauri::ipc::Channel;
 
 mod portable;
 mod restart;
@@ -136,8 +144,23 @@ impl Candidate {
         }
     }
 
-    fn download(&self) -> Result<Vec<u8>, &'static str> {
-        let bytes = https::get("github.com", &self.path, MAX_BYTES, 150)?;
+    fn download(&self, progress: &Channel<Progress>) -> Result<Vec<u8>, &'static str> {
+        let report = |received| {
+            let _ = progress.send(Progress {
+                received: Some(received),
+                total: Some(self.size),
+                ..Stage::Downloading.progress()
+            });
+        };
+        report(0);
+        let mut last = Instant::now();
+        let bytes = https::get_with_progress("github.com", &self.path, MAX_BYTES, 150, |n| {
+            if n == self.size || (n < self.size && last.elapsed() >= Duration::from_millis(100)) {
+                report(n);
+                last = Instant::now();
+            }
+        })?;
+        Stage::Verifying.report(progress);
         if !self.verified(&bytes) {
             return Err("verify");
         }
@@ -156,7 +179,10 @@ pub fn check_ccg_update() -> Result<Update, String> {
 }
 
 #[tauri::command(async)]
-pub fn download_ccg_update(expected_version: String) -> Result<Update, String> {
+pub fn download_ccg_update(
+    expected_version: String,
+    progress: Channel<Progress>,
+) -> Result<Update, String> {
     if !PORTABLE {
         return Err("unsupported".into());
     }
@@ -167,12 +193,13 @@ pub fn download_ccg_update(expected_version: String) -> Result<Update, String> {
     if matches!(*phase, Phase::Installed { .. } | Phase::Restarting) {
         return Err("changed".into());
     }
+    Stage::Checking.report(&progress);
     let candidate = Candidate::latest()?;
     let status = candidate.status();
     if !status.available || status.latest != expected_version {
         return Err("changed".into());
     }
-    let bytes = candidate.download()?;
+    let bytes = candidate.download(&progress)?;
     *phase = Phase::Downloaded(candidate, bytes);
     Ok(status)
 }
@@ -309,7 +336,24 @@ mod tests {
     fn verify_github_release() {
         let candidate = Candidate::latest().unwrap();
         println!("Release v{} SHA256 {}", candidate.version, candidate.hash);
-        let bytes = candidate.download().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let progress = Channel::new(move |body| {
+            tx.send(body.deserialize::<Value>().unwrap()).unwrap();
+            Ok(())
+        });
+        let bytes = candidate.download(&progress).unwrap();
+        let mut events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events.pop(), Some(json!({"stage":"verifying"})));
+        assert_eq!(events.first().unwrap()["received"], 0);
+        assert_eq!(events.last().unwrap()["received"], bytes.len());
+        assert!(events
+            .windows(2)
+            .all(|pair| pair[0]["received"].as_u64().unwrap()
+                < pair[1]["received"].as_u64().unwrap()));
+        for event in &events {
+            assert_eq!(event["stage"], "downloading");
+            assert_eq!(event["total"], candidate.size);
+        }
         println!("Verified {} bytes", bytes.len());
     }
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  import { Check, ChevronRight, Copy } from 'lucide-svelte'
+  import { Check } from 'lucide-svelte'
   import { onDestroy, untrack } from 'svelte'
   import { t, ui } from '../session.svelte'
   import RunIcon from '../RunIcon.svelte'
@@ -20,7 +20,6 @@
   )
   let opened = $state(false)
   let copied = $state(false)
-  let preview = $state(false)
   let busy = $state<'' | 'copy' | 'open'>('')
   let error = $state('')
   let disposed = false
@@ -29,7 +28,7 @@
   })
 
   function show() {
-    copied = preview = false
+    copied = false
     error = ''
     opened = true
   }
@@ -54,7 +53,6 @@
       copied = true
       opened = false
     } catch {
-      if (!written) preview = true
       error = written
         ? t(
             '已复制。无法打开会话，请检查配置目录后重试。',
@@ -76,37 +74,28 @@
       <div class="settings-label">{t('CCG 适配', 'CCG integration')}</div>
       <div class="settings-note">
         {t(
-          '让 Claude Code 在主对话汇报进度、说明关键决策，并附上可点击的文件链接。',
-          'Ask Claude Code to share progress, explain key decisions and link to files in the main chat.',
+          '让 Claude Code 汇报进度、说明关键决策并附上文件链接。',
+          'Ask Claude Code to share progress, explain decisions and link to files.',
         )}
       </div>
     </div>
     <button class="settings-action" aria-label={title} aria-haspopup="dialog" onclick={show}>
       {#if copied}<Check size={15} />{t('已复制', 'Copied')}
-      {:else}<Copy size={15} />{t('获取提示词', 'Get prompt')}{/if}
+      {:else}{t('配置指令', 'Set up')}{/if}
     </button>
   </div>
 </div>
 
 {#if opened}
-  <Modal {title} {cancel} wide>
+  <Modal title={t('为所有项目添加 CCG 指令？', 'Add CCG rules for all projects?')} {cancel}>
     <p class="settings-note">
       {t(
-        '选择「帮我处理」会复制提示词，在下方文件所在目录新建会话并自动发送，请 Claude Code 只补充缺少的规则，保留原有内容。',
-        '“Handle it for me” copies and sends this prompt in a new chat in the folder below. It asks Claude Code to add only missing rules and preserve existing content.',
+        '选择“帮我处理”后，Claude Code 会在新会话中补充缺少的规则，保留原文。',
+        '“Handle it for me” starts a new chat to add missing rules and keep your existing instructions.',
       )}
     </p>
-    <div class="target">
-      <span class="settings-label">
-        {t('个人指令 · 所有项目', 'Personal instructions · All projects')}
-      </span>
-      <span class="settings-note">{path}</span>
-    </div>
     {#if error}<div class="settings-error" role="alert">{error}</div>{/if}
-    <details bind:open={preview}>
-      <summary><ChevronRight size={14} />{t('预览提示词', 'Preview prompt')}</summary>
-      <pre>{prompt}</pre>
-    </details>
+    <pre>{prompt}</pre>
     {#snippet actions()}
       <button class="cancel" disabled={!!busy} onclick={cancel}>{t('取消', 'Cancel')}</button>
       <button class="secondary" disabled={!!busy} onclick={() => apply('copy')}>
@@ -123,50 +112,25 @@
   p {
     margin: 0;
   }
-  .target {
-    display: grid;
-    background: var(--hover);
-    padding: 11px 13px;
-    border-radius: 10px;
-    margin-block: 16px 12px;
-  }
-  summary {
-    display: flex;
-    gap: 5px;
-    align-items: center;
-    cursor: pointer;
-    color: var(--muted);
-    font: var(--meta-font);
-    user-select: none;
-    width: fit-content;
-  }
-  summary:hover {
-    color: var(--ink);
-  }
-  summary:focus-visible {
-    outline: 1px solid var(--muted);
-    outline-offset: -1px;
-    border-radius: 5px;
-  }
-  summary :global(svg) {
-    transition: transform 180ms var(--ease-out);
-  }
-  details[open] summary :global(svg) {
-    transform: rotate(90deg);
-  }
   pre {
-    margin: 10px 0 0;
-    border: 1px solid var(--line);
+    margin: 12px 0 0;
+    background: var(--hover);
     border-radius: 10px;
     padding: 12px;
-    font: 13px/1.65 var(--mono);
+    font: 13px/1.6 var(--sans);
     white-space: pre-wrap;
     user-select: text;
-    max-height: 32vh;
+    max-height: min(128px, 25vh);
+    overflow-wrap: anywhere;
     overflow: auto;
   }
+  pre:focus-visible {
+    outline: 1px solid var(--muted);
+    outline-offset: -1px;
+  }
   .cancel {
-    padding: 8px 10px;
+    padding: 8px;
+    margin-inline-start: -8px;
     margin-inline-end: auto;
     border-radius: 10px;
     color: var(--muted);

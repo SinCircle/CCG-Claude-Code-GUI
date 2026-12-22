@@ -6,7 +6,7 @@ import external from './external-extensions.txt?raw'
 const nativeOnly = new Set(external.trim().split(/\s+/))
 const associated = new Set([...nativeOnly, ...preview.trim().split(/\s+/)])
 
-function extension(path: string) {
+export function extension(path: string) {
   return /[^\\/]\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? ''
 }
 

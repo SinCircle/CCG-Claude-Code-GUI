@@ -242,19 +242,15 @@
       closeHistory()
       return
     }
-    if (!e.ctrlKey) return
+    if (!e.ctrlKey || e.altKey || e.metaKey) return
     const k = e.key.toLowerCase()
     if (k === 'tab' && folders.length > 1) {
       e.preventDefault()
       switchFolder(e.shiftKey ? -1 : 1)
       return
     }
-    if (k === 'q' && !e.shiftKey && !e.altKey) {
-      e.preventDefault()
-      if (desktop) void app.exit().catch(app.fail)
-      return
-    }
-    if (k === 'b' && app.view === 'chat' && !e.altKey && !e.shiftKey) {
+    if (e.shiftKey) return
+    if (k === 'b' && app.view === 'chat') {
       e.preventDefault()
       toggleSide()
     }
@@ -273,10 +269,6 @@
     if (k === 'k') {
       e.preventDefault()
       searchChats()
-    }
-    if (k === 'w') {
-      e.preventDefault()
-      void win?.close()
     }
   }
 </script>
@@ -360,7 +352,7 @@
       </button>
       <button
         class="close"
-        title={t('隐藏到托盘 · Ctrl+Q 完全退出', 'Hide to tray · Ctrl+Q to quit')}
+        title={t('隐藏到托盘', 'Hide to tray')}
         aria-label={t('关闭', 'Close')}
         onclick={() => win?.close()}
       >

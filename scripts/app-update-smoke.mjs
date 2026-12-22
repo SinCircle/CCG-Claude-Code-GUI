@@ -75,6 +75,10 @@ function desktop({ version, latest }) {
         case 'download_ccg_update':
         case 'install_ccg_update':
           test.calls.push([command, args.expectedVersion])
+          if (command === 'download_ccg_update' && test.holdDownload) {
+            test.progress = (data) => args.progress.onmessage(data)
+            await new Promise((resolve) => (test.finishDownload = resolve))
+          }
           return { latest, available: command === 'download_ccg_update' }
         case 'restart_ccg':
           test.calls.push([command, args.expectedVersion])
@@ -150,6 +154,34 @@ try {
   await page.locator('.ccg-check').click()
   await offer.waitFor()
   assert.deepEqual(await calls(), [check])
+
+  // A single progress channel follows the download across settings remounts.
+  await page.evaluate(() => (window.fixture.holdDownload = true))
+  await offer.click()
+  await page.waitForFunction(() => !!window.fixture.progress)
+  const meter = action.getByRole('progressbar')
+  const report = (data) => page.evaluate((message) => window.fixture.progress(message), data)
+  await report({ stage: 'downloading', received: 4_000_000, total: 10_000_000 })
+  await meter.filter({ hasText: '40%' }).waitFor()
+  assert.equal(await meter.getAttribute('aria-valuenow'), '40')
+  assert.equal(await meter.getAttribute('title'), '4.0 / 10.0 MB')
+  await page.keyboard.press('Escape')
+  await action.waitFor({ state: 'detached' })
+  await report({ stage: 'downloading', received: 9_999_999, total: 10_000_000 })
+  await open()
+  await meter.filter({ hasText: '99%' }).waitFor()
+  assert.ok(await action.isDisabled())
+  if (process.env.CCG_SCREENSHOTS)
+    await page.locator('.ccg').screenshot({ path: process.env.CCG_SCREENSHOTS + '/download.png' })
+  await report({ stage: 'downloading', received: 10_000_000, total: 10_000_000 })
+  await meter.filter({ hasText: 'Download 100%' }).waitFor()
+  assert.ok(await meter.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await report({ stage: 'verifying' })
+  await meter.filter({ hasText: 'Verifying' }).waitFor()
+  assert.equal(await meter.getAttribute('aria-valuenow'), null)
+  await page.evaluate(() => window.fixture.finishDownload())
+  await restarted()
+  assert.deepEqual(await calls(), [check, download, install, restart])
 
   // Preserve a fresh result across restarts, then perform one automatic update while idle.
   await reset()
