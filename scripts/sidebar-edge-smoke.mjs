@@ -62,6 +62,8 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
         list = el.closest('.items')
       const b = el.getBoundingClientRect()
       const visible = list.getBoundingClientRect()
+      const footer = nav.querySelector('footer').getBoundingClientRect()
+      const settings = nav.querySelector('.settings-link').getBoundingClientRect()
       const range = document.createRange()
       range.selectNodeContents(el)
       const t = range.getBoundingClientRect()
@@ -74,7 +76,10 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
       return {
         steps,
         height: b.height,
-        gap: nav.getBoundingClientRect().bottom - visible.bottom,
+        gap: footer.top - visible.bottom,
+        footerGap: nav.getBoundingClientRect().bottom - footer.bottom,
+        buttonVisible:
+          settings.top >= footer.top && settings.bottom <= footer.bottom && settings.height > 30,
         inset: visible.bottom - b.bottom,
         textBottom: t.bottom,
         edge: visible.bottom,
@@ -98,6 +103,10 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
       bounds.steps.every((step) => Math.abs(step - 32) < 1),
       name + ' row steps ' + bounds.steps,
     )
+    assert.ok(
+      bounds.buttonVisible && Math.abs(bounds.footerGap) < 1,
+      'Settings must stay pinned below the list',
+    )
     gaps.push(bounds.gap)
   }
   await check('initial')
@@ -118,6 +127,6 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
   await check('resized')
   assert.ok(
     gaps.every((v) => Math.abs(v) < 1),
-    'The history scroll area must fill the sidebar ' + gaps,
+    'The history scroll area must reach the settings footer ' + gaps,
   )
 })

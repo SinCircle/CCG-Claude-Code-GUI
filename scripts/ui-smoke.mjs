@@ -54,11 +54,11 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const activity = page.locator('.surface .content > .activity-bar:last-child')
   const activityButton = (id) => activity.locator('[data-side="' + id + '"]')
   const activityGroup = activity.locator('.activity-details > .group')
-  const toggleActivity = activity.locator(':scope > .fold-toggle')
+  const toggleActivity = activity.locator('.categories > .fold-toggle')
   const activityHeader = () =>
     toggleActivity.evaluate((toggle) => {
       const { left, top, width, height } = toggle.getBoundingClientRect()
-      const bar = toggle.parentElement.getBoundingClientRect()
+      const bar = toggle.closest('.activity-bar').getBoundingClientRect()
       return { text: toggle.innerText, x: left - bar.left, y: top - bar.top, width, height }
     })
   async function expandActivity(id, category, count = 1) {
@@ -242,22 +242,49 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     await page.keyboard.press('Escape')
     await page.locator('dialog[open]').waitFor({ state: 'hidden' })
   }
-  await page.keyboard.press('Control+,')
-  await page.locator('.seg').last().locator('button').nth(2).click()
-  await dismissDialog()
+  const settings = page.locator('.settings')
+  async function openSettings() {
+    await page.keyboard.press('Control+,')
+    await settings.locator('[data-page="general"][aria-current="page"]').waitFor()
+    await settings.locator('h1').waitFor()
+  }
+  async function closeSettings() {
+    await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'detached' })
+    assert.equal(await page.locator('main').evaluate((el) => el.inert), false)
+  }
+  async function chooseTheme(dark) {
+    await openSettings()
+    await settings.getByRole('button', { name: dark ? /^(深色|Dark)$/ : /^(浅色|Light)$/ }).click()
+    await closeSettings()
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), dark)
+  }
+  await chooseTheme(true)
   await screenshot('dark-home')
-  await page.keyboard.press('Control+,')
-  await page.locator('.seg').last().locator('button').nth(1).click()
-  await dismissDialog()
+  await chooseTheme(false)
   console.log(
     'input ready',
     page.url(),
     await page.evaluate(() => performance.getEntriesByType('paint').map((p) => [p.name, p.startTime])),
   )
-  await page.keyboard.press('Control+,')
-  await page.getByText('English', { exact: true }).click()
+  await openSettings()
+  await settings.getByText('English', { exact: true }).click()
+  assert.equal(await settings.locator('h1').innerText(), 'General')
+  assert.deepEqual(
+    await settings.locator('nav [data-page]').evaluateAll((links) => links.map((el) => el.dataset.page)),
+    ['general', 'keys', 'about', 'mcp', 'skills', 'instructions', 'memory'],
+  )
   await screenshot('settings')
-  await dismissDialog()
+  await settings.locator('[data-page="keys"]').click()
+  await settings.locator('[data-page="keys"][aria-current="page"]').waitFor()
+  assert.equal(await settings.locator('h1').innerText(), 'Keyboard shortcuts')
+  const shortcuts = (await settings.locator('.settings-row kbd').allTextContents()).map((text) =>
+    text.trim(),
+  )
+  assert.ok(shortcuts.includes('Ctrl ,'))
+  assert.ok(shortcuts.includes('Ctrl H'))
+  assert.equal(await settings.locator('.kernel').count(), 0)
+  await closeSettings()
   const floating = page.locator('.floating')
   const checkAnchor = async (selector) => {
     await waitForMotion(floating)
@@ -369,9 +396,9 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.equal(await page.locator('.tip').isVisible(), false)
   await page.locator('.composer textarea').fill('')
   await floating.waitFor({ state: 'hidden' })
-  await page.keyboard.press('Control+,')
-  await page.getByText('简体中文', { exact: true }).click()
-  await dismissDialog()
+  await openSettings()
+  await settings.getByText('简体中文', { exact: true }).click()
+  await closeSettings()
   async function send(text) {
     await input.fill(text)
     await input.press('Enter')
@@ -898,13 +925,9 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     .click({ timeout: 1500 })
     .catch(() => {})
   await page.mouse.move(2, 2)
-  await page.keyboard.press('Control+,')
-  await page.locator('.seg').last().locator('button').nth(2).click()
-  await dismissDialog()
+  await chooseTheme(true)
   await screenshot('sample-dark')
-  await page.keyboard.press('Control+,')
-  await page.locator('.seg').last().locator('button').nth(1).click()
-  await dismissDialog()
+  await chooseTheme(false)
   await page.keyboard.press('Control+o')
   async function checkProgress(row) {
     await row.locator('.progress').waitFor({ timeout: 2500 })

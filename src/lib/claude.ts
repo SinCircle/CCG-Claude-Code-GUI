@@ -1,4 +1,5 @@
 import { inlineContent, promptBlocks } from './inlineImages'
+import { restoredImageNames } from './imageNames'
 
 export type Lang = 'zh' | 'en'
 export type Session = {
@@ -18,7 +19,7 @@ export type Model = {
   supportsEffort?: boolean
   supportedEffortLevels?: string[]
 }
-export type Attachment = { name: string; path?: string; data?: string }
+export type Attachment = { name: string; path?: string; data?: string; originalName?: string }
 export type Prompt = { text: string; files: Attachment[] }
 
 // Qualifiers belong to the CLI model ID, not the label shown in the picker.
@@ -46,7 +47,13 @@ export function editablePrompt(message: any, lang: Lang): Prompt {
   const content = message?.message?.content
   if (typeof content === 'string') return { text: commandText(content), files: [] }
   const { text, images } = promptBlocks(Array.isArray(content) ? content : [])
-  const files = images.map((data, i) => ({ name: (lang === 'zh' ? '图片 ' : 'Image ') + (i + 1), data }))
+  const names = restoredImageNames(message, images.length)
+  const files = images.map((data, i) => {
+    const originalName = names?.[i]
+    return originalName
+      ? { name: originalName, originalName, data }
+      : { name: (lang === 'zh' ? '图片 ' : 'Image ') + (i + 1), data }
+  })
   return { text: commandText(text), files }
 }
 export const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path
@@ -70,17 +77,21 @@ export function messageFor({ text, files }: Prompt, id: string, session: string,
   }
 }
 
-// One result may acknowledge a whole batch of steers, or just the original
-// prompt while a follow-up has already started. Ignore unrelated result IDs.
+// Modern results identify the submitted prompts they answer. A background
+// turn can report zero queued turns without answering any user prompt.
+function answeredIds(result: any, pending: Map<string, Prompt>): Iterable<string> {
+  if (Array.isArray(result.user_message_uuids) && result.user_message_uuids.length)
+    return result.user_message_uuids
+  if (result.user_message_uuid) return [result.user_message_uuid]
+  if ('queued_turn_count' in result || 'user_message_uuids' in result || 'user_message_uuid' in result)
+    return []
+  // Legacy CLIs have neither queue metadata nor per-prompt receipts.
+  return pending.keys()
+}
+
 export function takeAnswered(pending: Map<string, Prompt>, result: any) {
-  const ids: string[] =
-    Array.isArray(result.user_message_uuids) && result.user_message_uuids.length
-      ? result.user_message_uuids
-      : result.user_message_uuid
-        ? [result.user_message_uuid]
-        : [...pending.keys()]
   const answered: Prompt[] = []
-  for (const id of ids) {
+  for (const id of answeredIds(result, pending)) {
     const prompt = pending.get(id)
     if (prompt) answered.push(prompt)
     pending.delete(id)

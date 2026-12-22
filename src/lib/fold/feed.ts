@@ -1,6 +1,7 @@
 import { eventTime } from './time'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
+import { restoredImageNames } from '../imageNames'
 import { commandText, internalPrompt } from '../claude'
 import { failureDetail, turnFailed } from '../turnFailure'
 import { TurnTimeline, type TimelineRow } from './turns'
@@ -13,6 +14,7 @@ export type TextRow = {
   kind: 'assistant' | 'user' | 'notice'
   text: string
   images?: string[]
+  imageNames?: (string | undefined)[]
   error?: boolean
   failure?: string
   interrupted?: boolean
@@ -42,6 +44,7 @@ export type Group = {
   key: number
   kind: 'group'
   actions: Action[]
+  batchSummary?: string
   lastResult?: number
   ended?: boolean
   timestamp?: number
@@ -275,7 +278,7 @@ export class Feed {
     const group = this.group(ref.row)
     const actions = group.actions
     // Parallel calls can return in a different order from their starts.
-    if (patch.done && actions[ref.action].role === 'tool') group.lastResult = ref.action
+    if ('output' in patch && actions[ref.action].role === 'tool') group.lastResult = ref.action
     actions[ref.action] = { ...actions[ref.action], ...patch }
   }
 
@@ -288,7 +291,9 @@ export class Feed {
     }
     this.turnEnded = false
     const depth = parent ? (this.action(upstream)?.depth ?? 0) + 1 : 0
-    const idx = this.group(row).actions.push({ ...action, depth }) - 1
+    const group = this.group(row)
+    if (action.role === 'tool') group.batchSummary = undefined
+    const idx = group.actions.push({ ...action, depth }) - 1
     return { row, action: idx }
   }
 
@@ -487,10 +492,12 @@ export class Feed {
     if (e.isReplay && this.rows.some((r) => r.kind === 'user' && r.text === text)) return
     const queued = e.type === 'attachment'
     const inserted = this.text('user', text, images, false, queued || e.priority === 'next')
+    const row = this.rows[inserted.row] as TextRow
+    if (images.length) row.imageNames = restoredImageNames(e, images.length)
     const id = e.attachment?.source_uuid || e.uuid
     if (id) this.prompts.set(id, inserted.row)
     // Only a canonical user message is a valid edit/rewind checkpoint.
-    if (!queued && e.uuid) (this.rows[inserted.row] as TextRow).uuid = e.uuid
+    if (!queued && e.uuid) row.uuid = e.uuid
   }
 
   private accept(e: any) {
@@ -587,16 +594,36 @@ export class Feed {
         break
       }
       case 'tool_use_summary': {
-        // Batch summaries describe the whole sequence, never a single arbitrary call.
         const ids = e.preceding_tool_use_ids
-        const ref = Array.isArray(ids) && ids.length === 1 && this.calls.get(ids[0])
-        if (ref && typeof e.summary === 'string') this.patch(ref, { summary: e.summary })
+        if (!Array.isArray(ids) || !ids.length || typeof e.summary !== 'string' || !e.summary.trim())
+          break
+        const ref = this.calls.get(ids[0])
+        if (!ref) break
+        if (ids.length === 1) this.patch(ref, { summary: e.summary })
+        else {
+          // A delayed batch summary must not replace a newer call or become the
+          // description of an arbitrary tool, another turn, or a nested agent.
+          const group = this.rows[ref.row] as Group
+          const last = group.actions.findLast((a) => a.role === 'tool')
+          if (
+            last?.toolUseId &&
+            ids.includes(last.toolUseId) &&
+            ids.every((id) => {
+              const call = this.calls.get(id)
+              return call?.row === ref.row && this.action(call)?.depth === 0
+            })
+          )
+            this.group(ref.row, false).batchSummary = e.summary
+        }
         break
       }
       case 'tool_progress': {
         const ref = this.calls.get(e.tool_use_id)
-        if (ref && e.elapsed_time_seconds != null)
-          this.patch(ref, { progress: e.elapsed_time_seconds + 's' })
+        if (!ref || this.action(ref)?.done) break
+        const patch: Partial<Action> = {}
+        if (typeof e.description === 'string' && e.description.trim()) patch.summary = e.description
+        if (e.elapsed_time_seconds != null) patch.progress = e.elapsed_time_seconds + 's'
+        if (patch.summary || patch.progress) this.patch(ref, patch)
         break
       }
       case 'attachment': {
@@ -624,11 +651,12 @@ export class Feed {
             this.calls.get(e.task_id) ||
             this.add(parent, { role: 'activity', name: e.task_type || 'Task' })
           if (e.task_id) this.calls.set(e.task_id, ref)
-          const done = e.subtype === 'task_notification'
+          // Launch and task lifetime are independent. A background heartbeat
+          // must not reopen its completed launcher or clear a real tool error.
           this.patch(ref, {
             progress: e.summary || e.description || (e.status === 'failed' ? undefined : e.status),
-            done,
-            error: e.status === 'failed',
+            ...(e.subtype === 'task_notification' && { done: true }),
+            ...(e.status === 'failed' && { error: true }),
           })
         } else if (e.subtype === 'compact_boundary') {
           const notice = this.text('notice', 'compact_boundary')

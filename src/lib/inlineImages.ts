@@ -1,9 +1,10 @@
-import type { Attachment, Lang } from './claude'
+import { referenceTokens } from './referenceTokens'
+import type { Attachment } from './claude'
 
 // Draft-only references. The CLI receives a native image block at this
 // position, never an invented file path or an extra line of prompt text.
 export const imageRef = (n: number) => '[Image #' + n + ']'
-export const imageLabel = (n: number, lang: Lang) => (lang === 'zh' ? '@图' : '@Image') + n
+export const imageLabel = (n: number, name?: string) => name || 'image-' + n
 
 export function imageUrl(block: any): string | undefined {
   const s = block?.source
@@ -46,11 +47,16 @@ export function promptBlocks(content: any[], documents = false) {
 export function orderImages(text: string, files: Attachment[]) {
   if (!files.length) return { text, files }
   const ordered: Attachment[] = []
-  const numbered = text.replace(/@"[^"\n\r]+"|\[Image #([1-9]\d*)\]/g, (token, number) => {
-    const file = files[Number(number) - 1]
-    if (!file?.data || ordered.includes(file)) return token
-    return imageRef(ordered.push(file))
-  })
+  let numbered = ''
+  let from = 0
+  for (const { image, index, raw } of referenceTokens(text)) {
+    if (!image) continue
+    const file = files[image - 1]
+    if (!file?.data || ordered.includes(file)) continue
+    numbered += text.slice(from, index) + imageRef(ordered.push(file))
+    from = index + raw.length
+  }
+  numbered += text.slice(from)
   if (ordered.length === files.length && ordered.every((f, i) => f === files[i])) return { text, files }
   return { text: numbered, files: ordered }
 }
@@ -67,12 +73,12 @@ export function inlineContent(text: string, files: Attachment[]) {
     }
   }
   if (files.length) {
-    for (const match of text.matchAll(/@"[^"\n\r]+"|\[Image #([1-9]\d*)\]/g)) {
-      if (Number(match[1]) !== count + 1 || !files[count]) continue
-      const before = text.slice(from, match.index)
+    for (const ref of referenceTokens(text)) {
+      if (ref.image !== count + 1 || !files[count]) continue
+      const before = text.slice(from, ref.index)
       if (before.trim()) content.push({ type: 'text', text: before })
       content.push(image(files[count++]))
-      from = match.index + match[0].length
+      from = ref.index + ref.raw.length
     }
     // Older drafts have no references and carry their images first.
     if (count < files.length) content.unshift(...files.slice(count).map(image))

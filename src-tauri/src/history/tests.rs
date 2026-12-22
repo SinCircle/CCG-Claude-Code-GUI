@@ -22,6 +22,18 @@ impl Drop for Temp {
 }
 
 #[test]
+fn references_only_use_existing_history_files() {
+    let temp = Temp::new();
+    let project = temp.0.join("项目 A");
+    fs::create_dir(&project).unwrap();
+    let file = project.join(format!("{ID}.jsonl"));
+    assert!(reference_path(&temp.0, ID).is_err());
+    fs::write(&file, "not parsed during a drag").unwrap();
+    assert_eq!(reference_path(&temp.0, ID).unwrap(), file);
+    assert!(reference_path(&temp.0, &format!("../{ID}")).is_err());
+}
+
+#[test]
 fn skill_history_titles_use_the_command_and_skip_injected_text() {
     let mut meta = Meta::default();
     meta.accept(

@@ -29,7 +29,12 @@ function mockDesktop({ a, b, folders, useDefaults }) {
     : { model: 'baseline', effort: 'medium' }
   const fixture = (window.fixture = {
     starts: 0,
+    probes: [],
+    drop(type, position, paths) {
+      events['tauri://drag-' + type]({ payload: { position, paths } })
+    },
     writes: [],
+    resetOnModel: '',
     launch(cwd) {
       queue.push({ mode: 'new', cwd })
       events['ccg-launch']({})
@@ -54,8 +59,12 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           events[args.event] = callbacks[args.handler]
           return args.handler
         case 'window_in_foreground':
-        case 'cli_trust':
           return true
+        case 'is_project_folder':
+          fixture.probes.push(args.path)
+          return args.path === a.cwd || args.path === b.cwd
+        case 'cli_trust':
+          return cwd !== fixture.untrusted
         case 'launch_args':
           return { mode: folders ? 'new' : 'global', cwd: a.cwd }
         case 'take_launches':
@@ -83,12 +92,21 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           const cli = live.get(generation)
           const { applied } = cli
           if (request.subtype === 'set_model' || request.subtype === 'apply_flag_settings') {
-            if (request.subtype === 'set_model') applied.model = request.model
-            else applied.effort = request.settings.effortLevel
+            if (request.subtype === 'set_model') {
+              applied.model = request.model
+              // Some CLIs silently restore a per-model setting on model changes.
+              if (fixture.resetOnModel) applied.effort = fixture.resetOnModel
+              fixture.resetOnModel = ''
+            } else applied.effort = request.settings.effortLevel
             defaults = { ...applied }
-            fixture.writes.push({ cwd: cli.cwd, ...applied })
+            fixture.writes.push({ cwd: cli.cwd, subtype: request.subtype, ...applied })
           }
-          reply(generation, request_id, { ...applied, applied: { ...applied }, models })
+          reply(generation, request_id, {
+            ...applied,
+            applied: { ...applied },
+            levels: { [a.model]: 'medium', [b.model]: 'high', baseline: 'low' },
+            models,
+          })
         }
       }
     },
@@ -123,7 +141,7 @@ async function run(browser, base, folders, useDefaults) {
       await picker.waitFor()
     }
     const name = (project) => project.model.split('/').pop()
-    const level = (project) => (project.effort === 'high' ? 'High' : 'Low')
+    const level = ({ effort }) => ({ low: 'Low', high: 'High', max: 'Max' })[effort]
     async function select(project) {
       await picker.click()
       await page.locator('.model-option[title="' + name(project) + '"]').click()
@@ -144,16 +162,65 @@ async function run(browser, base, folders, useDefaults) {
       assert.equal(await picker.locator('.ellipsis').innerText(), name(project), cwd + ' model label')
       assert.equal(await picker.locator('.effort').innerText(), level(project), cwd + ' effort label')
     }
+    async function checkMax() {
+      const max = { ...a, effort: 'max' }
+      const changes = () => page.evaluate(() => window.fixture.writes.splice(0))
+      await changes()
+      await picker.click()
+      const menu = page.locator('.floating.choice:not([inert])')
+      const ready = menu.and(page.locator('[aria-busy="false"]'))
+      // Start both selections in one task, before the first CLI response.
+      await menu.evaluate((el) => {
+        Array.from(el.querySelectorAll('.steps button'))
+          .find((button) => button.innerText.trim() === 'Max')
+          .click()
+        el.querySelector('.model-option[title="baseline"]').click()
+      })
+      await ready.waitFor()
+      await verify({ ...max, model: 'baseline' })
+      const rapid = await changes()
+      assert.equal(rapid.filter((x) => x.subtype === 'apply_flag_settings').length, 1)
+      assert.ok(rapid.every((x) => x.subtype !== 'apply_flag_settings' || x.effort === 'max'))
+
+      await menu.locator('.model-option[title="beta"]').click()
+      await ready.waitFor()
+      const beta = { ...max, model: b.model }
+      await verify(beta)
+      assert.deepEqual(await changes(), [{ ...beta, subtype: 'set_model' }])
+
+      await page.evaluate(() => (window.fixture.resetOnModel = 'high'))
+      await menu.locator('.model-option[title="alpha"]').click()
+      await ready.waitFor()
+      await verify(max)
+      assert.deepEqual(await changes(), [
+        { ...a, subtype: 'set_model' },
+        { ...max, subtype: 'apply_flag_settings' },
+      ])
+      await page.keyboard.press('Escape')
+
+      // A lower setting can also surface on focus, independent of set_model.
+      await page.evaluate((cwd) => {
+        window.fixture.applied(cwd).effort = 'medium'
+        window.dispatchEvent(new Event('focus'))
+      }, a.cwd)
+      await verify(max)
+      assert.deepEqual(await changes(), [{ ...max, subtype: 'apply_flag_settings' }])
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await verify(max)
+      assert.deepEqual(await changes(), [], 'Refreshing matching settings rewrote effort')
+      return max
+    }
     if (folders) await picker.waitFor()
     else await open(a)
     if (!useDefaults) await select(a)
     await verify(a)
+    const alpha = useDefaults ? a : await checkMax()
     await open(b)
     await select(b)
     await verify(b)
     const before = await page.evaluate(() => window.fixture.writes)
     await open(a)
-    await verify(a)
+    await verify(alpha)
     await open(b)
     await verify(b)
     if (folders) {
@@ -162,7 +229,7 @@ async function run(browser, base, folders, useDefaults) {
       await page.clock.fastForward(61000)
       assert.equal(await page.evaluate((cwd) => window.fixture.applied(cwd), a.cwd), undefined)
       await open(a)
-      await verify(a)
+      await verify(alpha)
     }
     assert.deepEqual(
       await page.evaluate(() => window.fixture.writes),
@@ -175,7 +242,98 @@ async function run(browser, base, folders, useDefaults) {
   }
 }
 
+async function projectDrop(browser, base) {
+  const page = await browser.newPage({
+    locale: 'en-US',
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1.5,
+  })
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  page.setDefaultTimeout(12000)
+  await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
+  await page.addInitScript(mockDesktop, { a, b })
+  await page.goto(base)
+  const send = async (selector, type, paths) =>
+    page
+      .locator(selector)
+      .first()
+      .evaluate(
+        (el, { type, paths }) => {
+          const r = el.getBoundingClientRect()
+          const x = (r.left + r.width / 2) * devicePixelRatio
+          const y = (r.top + r.height / 2) * devicePixelRatio
+          window.fixture.drop(type, { x, y }, paths)
+        },
+        { type, paths },
+      )
+  const sidebar = 'nav.history'
+  const editor = '.composer textarea'
+  const newChat = '.left-actions'
+  const startup = page.locator('.landing')
+  await startup.waitFor()
+  await page.locator(sidebar + ' .settings-link').waitFor()
+  await page.evaluate((cwd) => (window.fixture.untrusted = cwd), b.cwd)
+  await send(sidebar, 'enter', [a.cwd])
+  await page.locator(sidebar + '[data-file-drop]').waitFor()
+  await send(sidebar, 'leave')
+  assert.equal(await page.locator('[data-file-drop]').count(), 0)
+  assert.ok(await startup.isVisible())
+  await send(sidebar, 'drop', [a.cwd])
+  await page.locator(editor).waitFor()
+  await page.locator(editor).fill('Draft')
+  await send(newChat, 'enter', [b.cwd])
+  await page.locator(newChat + '[data-file-drop]').waitFor()
+  await send(editor, 'over')
+  await page.locator('.composer[data-file-drop]').waitFor()
+  await send(editor, 'drop', [b.cwd])
+  await page.waitForFunction(() => document.querySelector('.composer textarea').value.includes('Beta'))
+  await page.locator('header .side-button').click()
+  await page.locator('aside .side-chat').hover()
+  const probes = await page.evaluate(() => window.fixture.probes.length)
+  await send('aside .side-chat', 'drop', [b.cwd + '\\notes.txt'])
+  await page.waitForFunction(() =>
+    document.querySelector('.composer textarea').value.includes('notes.txt'),
+  )
+  const before = await page.locator(editor).inputValue()
+  await send('aside .side-chat', 'drop', [b.cwd])
+  await page.waitForFunction(
+    (text) => document.querySelector('.composer textarea').value !== text,
+    before,
+  )
+  assert.equal(await page.evaluate(() => window.fixture.probes.length), probes)
+  await send(sidebar, 'drop', [a.cwd, b.cwd + '\\report.txt'])
+  await page.waitForFunction(() =>
+    document.querySelector('.composer textarea').value.includes('report.txt'),
+  )
+  assert.equal(await page.evaluate(() => window.fixture.probes.length), probes)
+  await send(sidebar, 'drop', [a.cwd + '\\library.md'])
+  await page.waitForFunction(() =>
+    document.querySelector('.composer textarea').value.includes('library.md'),
+  )
+  assert.equal(await page.evaluate(() => window.fixture.starts), 1)
+  const draft = await page.locator(editor).inputValue()
+  await send(newChat, 'drop', [b.cwd])
+  const trust = page.locator('dialog button.primary')
+  await trust.waitFor()
+  const pending = await page.evaluate(() => window.fixture.probes.length)
+  await send(sidebar, 'drop', [a.cwd])
+  assert.equal(await page.evaluate(() => window.fixture.probes.length), pending)
+  assert.equal(await page.evaluate(() => window.fixture.starts), 1)
+  await trust.click()
+  await page.waitForFunction(() => window.fixture.starts === 2)
+  await send(sidebar, 'drop', [a.cwd])
+  await page.waitForFunction(
+    (text) => document.querySelector('.composer textarea')?.value === text,
+    draft,
+  )
+  assert.equal(await page.evaluate(() => window.fixture.starts), 2)
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 const server = await createServer({
+  cacheDir: '.qa/project-model-vite',
   server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
   logLevel: 'error',
 })
@@ -183,6 +341,8 @@ let browser
 try {
   await server.listen()
   browser = await chromium.launch({ channel: 'msedge', headless: true })
+  await projectDrop(browser, server.resolvedUrls.local[0])
+  console.log('Project drop zones, DPI, trust, attachments and tab reuse passed')
   for (const folders of [false, true]) {
     for (const useDefaults of [false, true]) {
       const label = (folders ? 'folders + idle' : 'history') + (useDefaults ? ' inherited' : ' explicit')

@@ -1,0 +1,323 @@
+// Windows · node scripts/activity-smoke.mjs
+// Sample the real transcript footer in Edge, with synthetic activity and no native host.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+const server = await createServer({
+  cacheDir: '.qa/activity-vite-cache',
+  server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
+  logLevel: 'error',
+})
+let browser
+try {
+  await server.listen()
+  const base = server.resolvedUrls.local[0]
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const page = await browser.newPage({
+    locale: 'en-US',
+    viewport: { width: 1050, height: 740 },
+    reducedMotion: 'no-preference',
+  })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
+  await page.goto(base)
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    const app = ui.app
+    app.historyOpen = false
+    app.view = 'chat'
+    app.status = 'ready'
+    app.events = [{ type: 'user', message: { role: 'user', content: 'Check the project' } }]
+    const started = Date.now() - 90000
+    const tasks = {}
+    function rows(category, count) {
+      return Array.from({ length: count }, (_, i) => {
+        const key = category + i
+        const name = category === 'agents' ? 'Project review ' + i : undefined
+        tasks[key] = { started, usage: name ? { total_tokens: 30500 } : undefined }
+        return { key, category, target: key, name, detail: 'Inspect the project directory ' + i }
+      })
+    }
+    const agents = rows('agents', 2)
+    const extra = [...rows('workflows', 1), ...rows('monitor', 1)]
+    const commands = rows('commands', 24)
+    app.tasks = tasks
+    // These fixtures supply metrics only. Start without the derived jobs,
+    // even when the first paint takes longer than the visibility delay.
+    app.background = []
+    window.updateActivity = ([a, c, lang, includeExtra]) => {
+      if (lang) app.setLang(lang)
+      // New jobs are prepended, so every command change also moves the first-row icon.
+      app.background = [
+        ...agents.slice(0, a),
+        ...(includeExtra ? extra : []),
+        ...commands.slice(commands.length - c),
+      ]
+    }
+  })
+  await page.locator('.thread').waitFor()
+  const bar = page.locator('.activity-bar')
+  const category = (id) => bar.locator('.categories button[data-category="' + id + '"]')
+  // Include the per-task visibility delay, then inspect painted frames, not just final DOM.
+  async function change(action, motion = 'animate') {
+    const heights = await page.evaluate(async (action) => {
+      const height = () => document.querySelector('.activity-bar')?.getBoundingClientRect().height ?? 0
+      const frames = [height()]
+      const start = performance.now()
+      if (typeof action === 'string')
+        document
+          .querySelector('.activity-bar .categories button[data-category="' + action + '"]')
+          .click()
+      else window.updateActivity(action)
+      while (performance.now() - start < 560) {
+        await new Promise(requestAnimationFrame)
+        frames.push(height())
+      }
+      return frames
+    }, action)
+    if (motion === 'steady') {
+      assert.ok(Math.max(...heights) - Math.min(...heights) < 1, 'Hidden activity moved the panel')
+      return
+    }
+    if (motion === 'settle') return
+    const lo = Math.min(heights[0], heights.at(-1))
+    const hi = Math.max(heights[0], heights.at(-1))
+    const middle = heights.filter((h) => h > lo + 0.5 && h < hi - 0.5).map(Math.round)
+    assert.ok(new Set(middle).size >= 2, 'Missing motion for ' + action + ': ' + heights.map(Math.round))
+  }
+  async function check(id, count = 0) {
+    const state = await bar.evaluate((root) => {
+      const buttons = [...root.querySelectorAll('.categories button[data-category]')]
+      const entries = [...root.querySelectorAll('.activity-details .entry')]
+      const bounds = root.getBoundingClientRect()
+      const header = buttons.map((b) => b.getBoundingClientRect())
+      const rects = entries.map((b) => b.getBoundingClientRect())
+      const icon = root.querySelector('.symbol')?.getBoundingClientRect()
+      const center = (r) => r.top + r.height / 2
+      return {
+        selected: buttons.filter((b) => b.ariaExpanded === 'true').map((b) => b.dataset.category),
+        sides: entries.map((b) => b.dataset.side),
+        labelsFit: header.every(
+          (r, i) =>
+            r.width > 0 &&
+            r.left >= bounds.left - 1 &&
+            r.right <= bounds.right + 1 &&
+            (!i || r.left >= header[i - 1].right - 1),
+        ),
+        belowHeader: rects.every(
+          (r, i) => r.height > 0 && r.top >= (i ? rects[i - 1].bottom : header[0].bottom) - 1,
+        ),
+        aligned: rects.length ? icon && Math.abs(center(icon) - center(rects[0])) < 1 : !icon,
+      }
+    })
+    assert.deepEqual(state.selected, id ? [id] : [])
+    assert.deepEqual(state.sides, Array(count).fill(id))
+    assert.ok(state.labelsFit && state.belowHeader, 'Overlapping or clipped activity controls')
+    assert.ok(state.aligned, 'The icon must follow the first visible row')
+  }
+  await change([2, 4])
+  await check()
+  assert.match(await category('agents').innerText(), /Subagents/)
+  assert.match(await category('commands').innerText(), /Background commands/)
+  await change('agents')
+  await check('agents', 2)
+  await change([2, 7], 'steady')
+  await check('agents', 2)
+  await change('commands')
+  await check('commands', 7)
+  await change([2, 6])
+  await change([2, 7])
+  await check('commands', 7)
+  // Bring the same job back while its exit is still playing.
+  await page.evaluate(() => window.updateActivity([2, 6]))
+  await page.waitForTimeout(40)
+  await change([2, 7], 'settle')
+  await check('commands', 7)
+  await change('commands')
+  await check()
+
+  // Measure both sides of each dot, including the padding of the next button.
+  async function separators() {
+    return bar.locator('.categories').evaluate(async (header) => {
+      await Promise.all(header.getAnimations({ subtree: true }).map((a) => a.finished))
+      const buttons = [...header.querySelectorAll('button')]
+      return buttons.slice(0, -1).map((button, i) => {
+        const dot = getComputedStyle(button, '::after')
+        const arrow = button.querySelector('.arrow')
+        const box = arrow.getBoundingClientRect()
+        return {
+          count: button.querySelector('.count').getBoundingClientRect().right,
+          next: buttons[i + 1].querySelector('.category').getBoundingClientRect().left,
+          center:
+            button.getBoundingClientRect().right - parseFloat(dot.right) - parseFloat(dot.width) / 2,
+          chevron: box.left + box.width / 2,
+          visible: [dot.opacity, getComputedStyle(arrow).opacity],
+        }
+      })
+    })
+  }
+  await change([0, 2, 'en', true], 'steady')
+  for (const width of [1050, 420]) {
+    await page.setViewportSize({ width, height: 560 })
+    assert.match(await category('workflows').innerText(), width === 420 ? /Flows/ : /Workflows/)
+    const layout = await separators()
+    assert.equal(layout.length, 2)
+    for (const { count, next, center, chevron, visible } of layout) {
+      assert.ok(Math.abs(center - (count + next) / 2) < 0.1, 'Off-center activity separator')
+      assert.ok(next - count <= 22 && Math.abs(chevron - center) < 0.1)
+      assert.deepEqual(visible, ['1', '0'])
+    }
+    await category('workflows').hover()
+    layout[0].visible = ['0', '1']
+    assert.deepEqual(await separators(), layout, 'Hover must swap the dot in place')
+    await page.mouse.move(0, 0)
+  }
+  await change([2, 24, 'zh'], 'steady')
+  assert.match(await category('commands').innerText(), /后台命令/)
+  await change('commands')
+  await check('commands', 24)
+  assert.ok(await bar.locator('.activity-details').evaluate((el) => el.scrollHeight > el.clientHeight))
+  // Interrupt active transitions instead of waiting for Playwright's stability checks.
+  for (const id of ['agents', 'commands', 'commands', 'agents']) {
+    await category(id).evaluate((button) => button.click())
+    await page.waitForTimeout(48)
+  }
+  await change([2, 3], 'settle')
+  await check('agents', 2)
+  await change([0, 3])
+  await check()
+  await change([2, 3], 'steady')
+  await check()
+  await category('commands').press('Enter')
+  await change([0, 1], 'settle')
+  await check('commands', 1)
+  await change([0, 0])
+  assert.equal(await bar.count(), 0)
+
+  // Drive the real CLI event projections, including the shared agent title,
+  // action, and usage. No native calls or archived sessions are involved.
+  await page.setViewportSize({ width: 1280, height: 740 })
+  const title = 'Reports/整理上月统计数据'
+  await page.evaluate(async (title) => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    const { app } = ui
+    app.setLang('en')
+    const tool = (name, id, input) => ({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id, name, input }] },
+    })
+    app.events = [...app.events, tool('Agent', 'launch', { description: title })]
+    app.tasks = {
+      review: {
+        task_id: 'review',
+        tool_use_id: 'launch',
+        task_type: 'local_agent',
+        started: Date.now() - 108000,
+        usage: { total_tokens: 43500 },
+      },
+      shell: { task_id: 'shell', task_type: 'local_bash' },
+      watch: { task_id: 'watch', task_type: 'monitor' },
+    }
+    window.agentStep = (name, input) => {
+      app.events = [...app.events, { ...tool(name, name, input), parent_tool_use_id: 'launch' }]
+    }
+    window.agentStep('Bash', { description: 'Check the project', command: 'npm test' })
+    app.openAgent()
+  }, title)
+  await category('agents').click()
+  await bar.locator('.entry .agent-name').waitFor()
+  assert.deepEqual(
+    await bar
+      .locator('.categories button')
+      .evaluateAll((buttons) => buttons.map((b) => b.dataset.category)),
+    ['agents', 'monitor', 'commands'],
+  )
+  const agent = page.locator('.agents .agent')
+  await agent.locator('.tool-icon.active[data-tool="Bash"]').waitFor()
+  assert.equal(await agent.locator('.run-icon').count(), 0)
+  const summary = agent.locator('.agent-summary')
+  assert.ok((await summary.boundingBox()).height <= 41, 'Agent summary exceeded two lines')
+  const titleBox = await summary.locator('.title').boundingBox()
+  const usageBox = await summary.locator('.task-metrics').boundingBox()
+  assert.ok(Math.abs(titleBox.y - usageBox.y) < 1, 'Usage must stay on the title line')
+  for (const row of [agent, bar.locator('.entry')]) {
+    const text = await row.innerText()
+    assert.equal(text.split(title).length, 2)
+    assert.match(text, /Check the project/)
+    assert.match(text, /1m \d+s/)
+    assert.match(text, /43\.5k/)
+  }
+  await page.evaluate(() => window.agentStep('Read', { file_path: '/project/notes.md' }))
+  await agent.locator('.tool-icon.active[data-tool="Read"]').waitFor()
+  await agent.locator('.roll-out').waitFor({ state: 'attached', timeout: 1000 })
+  assert.equal(await agent.locator('.roll-in').innerText(), 'Reading notes.md')
+  assert.equal(await bar.locator('.entry .detail .roll-in').innerText(), 'Reading notes.md')
+  assert.equal(await agent.locator('.title').innerText(), title)
+
+  // Put History below a wide output and force a vertical scrollbar on expansion.
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.control = async () => ({ output: 'wide output '.repeat(100) })
+    const tasks = { ...app.tasks }
+    for (const kind of ['local_agent', 'local_bash', 'monitor']) {
+      for (let i = 0; i < 8; i++) {
+        const id = kind + i
+        tasks[id] = {
+          task_id: id,
+          task_type: kind,
+          description: 'Finished task ' + i,
+          subtype: 'task_notification',
+          status: 'completed',
+        }
+      }
+    }
+    app.tasks = tasks
+  })
+  await page.setViewportSize({ width: 1050, height: 400 })
+  for (const tab of ['agents', 'tasks', 'monitor']) {
+    await page.evaluate(async (tab) => {
+      const { app } = (await import('/src/lib/session.svelte.ts')).ui
+      app.side = tab
+    }, tab)
+    const panel = page.locator('#view-' + tab)
+    if (tab === 'tasks') await panel.locator('[data-job="shell"] button.job').click()
+    if (tab !== 'agents') {
+      const output = panel.locator('.job-output')
+      await output.waitFor()
+      assert.ok(await output.evaluate((el) => el.scrollWidth > el.clientWidth))
+    }
+    const heading = panel.locator('button.heading')
+    await heading.hover()
+    assert.equal(await heading.locator('.count').innerText(), '8')
+    const bounds = await heading.evaluate((button) => {
+      const box = button.getBoundingClientRect()
+      const aligned = [...button.children].every((child) => {
+        const r = child.getBoundingClientRect()
+        return Math.abs(r.top + r.height / 2 - box.top - box.height / 2) < 1
+      })
+      const scroll = button.closest('.jobs, .entries')
+      return {
+        aligned,
+        radius: parseFloat(getComputedStyle(button).borderRadius),
+        overflow: scroll.scrollWidth - scroll.clientWidth,
+        width: box.width,
+      }
+    })
+    assert.ok(bounds.aligned && bounds.radius >= 7 && !bounds.overflow, JSON.stringify(bounds))
+    await heading.press('Enter')
+    await panel.locator('.past .job, .past .agent').last().waitFor()
+    await page.waitForTimeout(240)
+    assert.equal(await heading.getAttribute('aria-expanded'), 'true')
+    assert.equal((await heading.boundingBox()).width, bounds.width)
+    await heading.press('Space')
+    await panel.locator('.past .job, .past .agent').last().waitFor({ state: 'detached' })
+    assert.equal(await heading.getAttribute('aria-expanded'), 'false')
+  }
+  assert.deepEqual(errors, [])
+  console.log('Activity transitions, category selection, rapid switches and narrow layout passed')
+} finally {
+  await browser?.close()
+  await server.close()
+}

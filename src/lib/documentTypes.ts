@@ -18,6 +18,10 @@ export function canOpenDocument(path: string) {
   return associated.has(extension(path))
 }
 
+export function isDirectoryPath(path: string) {
+  return /[\\/]$/.test(path)
+}
+
 export type Preview = {
   path: string
   kind: 'text' | 'image' | 'pdf' | 'large' | 'directory' | 'binary'
@@ -25,7 +29,7 @@ export type Preview = {
 }
 
 export function documentAction(path: string, kind?: Preview['kind']) {
-  if (kind === 'directory') return 'reveal'
+  if (kind === 'directory' || isDirectoryPath(path)) return 'directory'
   if (opensExternally(path)) return 'open'
   if (kind === 'binary' || kind === 'large') return canOpenDocument(path) ? 'open' : 'reveal'
   return 'preview'

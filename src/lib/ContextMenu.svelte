@@ -3,6 +3,8 @@
   import { surface } from './motion'
   import { invoke } from '@tauri-apps/api/core'
   import {
+    Archive,
+    ArchiveRestore,
     ExternalLink,
     FileText,
     ClipboardPaste,
@@ -14,6 +16,7 @@
     Pencil,
     Pin,
     PinOff,
+    Quote,
     Redo2,
     Scissors,
     Search,
@@ -21,12 +24,23 @@
     SquareDashed,
     SquarePen,
     TextQuote,
+    Trash2,
     Undo2,
   } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
-  import { canPin, pinnedSessions, setPinned } from './historyPreferences'
-  import { canOpenDocument, opensExternally } from './documentTypes'
+  import {
+    archivedSessions,
+    isSavedSession,
+    pinnedSessions,
+    setArchived,
+    setPinned,
+  } from './historyPreferences'
+  import { canOpenDocument, isDirectoryPath, opensExternally } from './documentTypes'
+  import { basename } from './claude'
   import { editingActions, menuAxis, menuIndex, textField } from './context-menu'
+
+  import { currentComposer, dropInto } from './composerDrop'
+  import { quoteSource } from './quoteSource'
 
   type Item = {
     id: string
@@ -105,8 +119,21 @@
     const field = terminal?.querySelector('textarea') || textField(target)
     const path = target.closest<HTMLElement>('.file-link[data-file-path], .inline-image[data-file-path]')
       ?.dataset.filePath
-    if (path) {
-      if (!opensExternally(path)) {
+    const selection = window.getSelection()
+    const selected =
+      !field &&
+      selection?.rangeCount &&
+      !selection.isCollapsed &&
+      selection.getRangeAt(0).intersectsNode(target)
+        ? selection
+        : null
+    if (path && !selected) {
+      const directory = isDirectoryPath(path)
+      if (directory) {
+        add('open-folder', FolderOpen, t('在资源管理器中打开', 'Open in Explorer'), () =>
+          app.openDocument(path),
+        )
+      } else if (!opensExternally(path)) {
         add('preview-file', FileText, t('在侧栏预览', 'Preview in side panel'), () =>
           app.openDocument(path),
         )
@@ -116,15 +143,16 @@
           app.openExternal(path),
         )
       }
-      add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), () =>
-        app.revealDocument(path),
-      )
+      if (!directory)
+        add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), () =>
+          app.revealDocument(path),
+        )
       add('copy-path', Copy, t('复制路径', 'Copy path'), write(path), '', false, true)
       add(
         'copy-filename',
         TextQuote,
-        t('复制文件名', 'Copy file name'),
-        write(path.split(/[\\/]/).pop() || path),
+        directory ? t('复制文件夹名', 'Copy folder name') : t('复制文件名', 'Copy file name'),
+        write(basename(path)),
       )
     } else if (field) {
       const actions = editingActions(field, !!terminal)
@@ -169,23 +197,33 @@
           true,
         )
     } else {
-      const selection = window.getSelection()
-      if (
-        selection &&
-        selection.rangeCount &&
-        !selection.isCollapsed &&
-        selection.getRangeAt(0).intersectsNode(target)
-      ) {
-        const range = selection.getRangeAt(0).cloneRange()
-        const text = selection.toString()
+      if (selected) {
+        const range = selected.getRangeAt(0).cloneRange()
+        const text = selected.toString()
         if (text) {
           add('copy', Copy, t('复制', 'Copy'), write(text), 'Ctrl+C')
+          const composer = currentComposer()
+          const editor = composer?.querySelector('textarea')
+          if (
+            text.trim() &&
+            target.closest(
+              '.timeline, .side-chat .log, .agents .detail > .answer, .agents .detail .prompt',
+            ) &&
+            composer &&
+            editor &&
+            !editor.closest('[inert]') &&
+            !editor.readOnly
+          ) {
+            const source = quoteSource(range)
+            if (source)
+              add('quote', Quote, t('引用', 'Quote'), () => dropInto(composer, { source, text }))
+          }
           const focus = restore
           restore = () => {
             focus()
             if (range.commonAncestorContainer.isConnected) {
-              selection.removeAllRanges()
-              selection.addRange(range)
+              selected.removeAllRanges()
+              selected.addRange(range)
             }
           }
         }
@@ -214,11 +252,12 @@
       const folder =
         project?.querySelector<HTMLButtonElement>('.folder') ||
         target.closest<HTMLButtonElement>('.history .scope, .composer [data-menu=project]')
-      const session =
-        row &&
-        (app.sessions.find((s) => s.id === row.dataset.sessionId) ||
-          app.allSessions.find((s) => s.id === row.dataset.sessionId))
+      // The CLI can assign an ID while preconnecting, before it saves a transcript.
+      const id = row?.dataset.sessionId
+      const saved = id && isSavedSession(id) ? app.allSessions.find((s) => s.id === id) : undefined
+      const session = id ? app.sessions.find((s) => s.id === id) || saved : undefined
       const cwd = session?.cwd || folder?.title || row?.title.split('\n').at(-1)
+      const archived = saved && archivedSessions.has(saved.id)
       if (row) {
         const title = session?.title || row.querySelector('.ellipsis')?.textContent || ''
         add(
@@ -229,7 +268,7 @@
           '',
           row.disabled || app.loading,
         )
-        if (session && canPin(session.id)) {
+        if (session && isSavedSession(session.id) && !archived) {
           const pinned = pinnedSessions.has(session.id)
           add(
             pinned ? 'unpin' : 'pin',
@@ -255,6 +294,25 @@
           invoke('explore', { cwd }),
         )
         add('copy-path', Copy, t('复制项目路径', 'Copy project path'), write(cwd))
+      }
+      if (saved) {
+        add(
+          archived ? 'unarchive' : 'archive',
+          archived ? ArchiveRestore : Archive,
+          archived ? t('取消归档', 'Unarchive chat') : t('归档会话', 'Archive chat'),
+          () => setArchived(saved.id, !archived),
+          '',
+          false,
+          true,
+        )
+        add(
+          'delete-session',
+          Trash2,
+          t('删除会话…', 'Delete chat…'),
+          () => app.deleteSession(saved),
+          '',
+          !app.canRemoveSession(saved.id),
+        )
       }
       if (!items.length && !app.panel && app.view !== 'native') {
         add('new', SquarePen, t('新会话', 'New chat'), () => app.newChat(), 'Ctrl+N', app.loading)
@@ -445,6 +503,10 @@
   }
   button.current {
     background: var(--hover);
+  }
+  button.current[data-action='delete-session'],
+  button.current[data-action='delete-session'] :global(svg) {
+    color: var(--red);
   }
   button:focus-visible {
     outline: none;

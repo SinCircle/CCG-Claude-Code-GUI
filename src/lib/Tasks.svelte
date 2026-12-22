@@ -6,6 +6,7 @@
   import { Activity, ListChecks, ChevronRight, ListTodo } from 'lucide-svelte'
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import StopAction from './StopAction.svelte'
+  import Segmented from './Segmented.svelte'
   import RunIcon from './RunIcon.svelte'
   import CommandBlock from './fold/CommandBlock.svelte'
   import { ui, t } from './session.svelte'
@@ -13,6 +14,7 @@
   import PreviewFrame from './fold/PreviewFrame.svelte'
   import JobOutput from './JobOutput.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
+  import SideHeading from './SideHeading.svelte'
 
   let { monitor, jobs }: { monitor: boolean; jobs: Job[] } = $props()
   const app = $derived(ui.app)
@@ -157,10 +159,9 @@
       </span>
       <span class="title" {title}>{title}</span>
       <TaskMetrics task={app.tasks[job.id]} />
-      {#if running}<RunIcon state="running" label={labels.running} />
-      {:else if job.state === 'paused' || job.state === 'stopped'}<span class="state">
-          {labels[job.state]}
-        </span>{/if}
+      {#if running || job.state === 'paused' || job.state === 'stopped'}
+        <RunIcon state={job.state} label={labels[job.state]} />
+      {/if}
     </button>
     <PreviewFrame visible={expanded}>
       <div class="content">
@@ -168,12 +169,16 @@
         {#if hasOutput || job.command || canStop}
           <div class="actions">
             {#if job.command && hasOutput}
-              <button aria-pressed={!commandView} onclick={() => (showCommand = false)}>
-                {t('输出', 'Output')}
-              </button>
-              <button aria-pressed={!!commandView} onclick={() => (showCommand = true)}>
-                {t('命令', 'Command')}
-              </button>
+              <Segmented
+                variant="views"
+                label={t('任务详情', 'Task details')}
+                value={commandView ? 'command' : 'output'}
+                options={[
+                  { value: 'output', label: t('输出', 'Output') },
+                  { value: 'command', label: t('命令', 'Command') },
+                ]}
+                onchange={(next) => (showCommand = next === 'command')}
+              />
             {:else if job.command || hasOutput}
               <span>{job.command ? t('命令', 'Command') : t('输出', 'Output')}</span>
             {/if}
@@ -206,8 +211,12 @@
 
 <div class="jobs" bind:this={scroll}>
   {#if items.length}
-    <div class="heading" data-section="tasks" transition:disclose>
-      {t('任务清单', 'Checklist')}<span>{complete} / {items.length}</span>
+    <div transition:disclose>
+      <SideHeading
+        section="tasks"
+        title={t('任务清单', 'Checklist')}
+        count={complete + ' / ' + items.length}
+      />
     </div>
     {#each items as item (item.id)}
       {@const done = item.status === 'completed'}
@@ -250,31 +259,34 @@
     {/each}
   {/if}
   {#each rows as row, index (typeof row === 'string' ? row : JSON.stringify([row.id, row.run]))}
+    {@const separated = !!(index || items.length)}
     <div
       class="job-line"
       transition:disclose
-      class:separated={typeof row === 'string' && !!(index || items.length)}
       class:past={typeof row !== 'string' && row.state !== 'running' && row.state !== 'paused'}
     >
       {#if row === 'tasks'}
-        <div class="heading" data-section="tasks">
-          {t('后台任务', 'Background tasks')}<span>{others.length}</span>
-        </div>
+        <SideHeading
+          section="tasks"
+          title={t('后台任务', 'Background tasks')}
+          count={others.length}
+          {separated}
+        />
       {:else if row === 'commands'}
-        <div class="heading" data-section="commands">
-          {monitor ? t('监控', 'Monitors') : t('后台命令', 'Background commands')}<span>
-            {commands.length}
-          </span>
-        </div>
+        <SideHeading
+          section={monitor ? 'monitor' : 'commands'}
+          title={monitor ? t('监控', 'Monitors') : t('后台命令', 'Background commands')}
+          count={commands.length}
+          {separated}
+        />
       {:else if row === 'history'}
-        <button
-          class="heading archive side-row"
-          aria-expanded={expandedHistory}
-          onclick={() => (showEnded = !expandedHistory)}
-        >
-          <span class="side-chevron"><ChevronRight size={13} /></span>
-          {t('历史记录', 'History')}<span>{ended.length}</span>
-        </button>
+        <SideHeading
+          title={labels.history}
+          count={ended.length}
+          {separated}
+          expanded={expandedHistory}
+          ontoggle={() => (showEnded = !expandedHistory)}
+        />
       {:else}
         {@render jobRow(row)}
       {/if}
@@ -302,7 +314,6 @@
   }
   .job-line {
     display: flow-root;
-    transition: padding-top 185ms var(--ease-out);
   }
   .empty {
     position: absolute;
@@ -313,37 +324,6 @@
     justify-items: center;
     gap: 9px;
     color: var(--muted);
-  }
-  .heading {
-    display: flex;
-    align-items: center;
-    font-size: 12px;
-    font-weight: var(--heading-weight);
-    color: var(--muted);
-    padding: 4px 8px;
-    line-height: 20px;
-    margin-bottom: 4px;
-    font-variant-numeric: tabular-nums;
-  }
-  .heading > span:last-child {
-    margin-left: auto;
-    font-weight: 400;
-  }
-  .separated {
-    padding-top: 16px;
-  }
-  .archive {
-    width: 100%;
-    gap: 6px;
-    transition:
-      padding-top 185ms var(--ease-out),
-      border-color 150ms var(--ease-out),
-      background-color 130ms var(--ease-out);
-  }
-  .separated .archive {
-    border-top: 1px solid var(--line);
-    border-radius: 0;
-    padding-top: 12px;
   }
   .todo,
   .job {
@@ -415,16 +395,12 @@
     text-overflow: ellipsis;
   }
   .owner,
-  .state,
   .actions {
     color: var(--muted);
     font-size: 12px;
   }
   .owner {
     margin-left: 7px;
-  }
-  .state {
-    white-space: nowrap;
   }
   .content {
     border-left: 1px solid var(--line);
@@ -447,31 +423,12 @@
     cursor: pointer;
     list-style: none;
   }
-  .heading > span:last-child {
-    min-width: 16px;
-    text-align: center;
-  }
   .actions {
     display: flex;
     align-items: center;
     gap: 3px;
     min-height: 30px;
     flex-wrap: wrap;
-  }
-  .actions button {
-    color: var(--muted);
-    padding: 3px 7px;
-    line-height: 18px;
-    gap: 5px;
-    border-radius: 6px;
-  }
-  .actions button:first-child {
-    margin-left: -6px;
-  }
-  .actions button[aria-pressed='true'],
-  .actions button:enabled:is(:hover, :focus-visible) {
-    color: var(--ink);
-    background: var(--hover);
   }
   .source {
     --command-max-height: 42vh;

@@ -68,7 +68,7 @@ fn device(name: &str) -> bool {
 // Resolve from the conversation directory, never the process working directory.
 // Only a drive letter may introduce a colon. This excludes UNC, device, ADS,
 // URL, drive-relative and shell-namespace paths before filesystem access.
-fn resolve(cwd: &str, path: &str) -> Result<PathBuf> {
+pub(crate) fn resolve(cwd: &str, path: &str) -> Result<PathBuf> {
     if path.trim().is_empty() || path.starts_with(['/', '\\']) {
         return Err("invalid_path");
     }
@@ -344,6 +344,27 @@ pub async fn open_document(cwd: String, path: String) -> Result<()> {
     shell_action(cwd, path, FileAction::Open).await
 }
 
+// A directory link opens the folder itself, never the associated application
+// for a similarly named file. Keep the same drive and reparse checks as previews.
+fn directory_target(cwd: &str, value: &str) -> Result<PathBuf> {
+    let (path, meta) = local_file(cwd, value)?;
+    meta.is_dir().then_some(path).ok_or("invalid_path")
+}
+
+#[tauri::command]
+pub async fn open_directory(cwd: String, path: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = directory_target(&cwd, &path)?;
+        let cwd = target
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "invalid_path")?;
+        crate::explore(cwd).map_err(|_| "open_failed")
+    })
+    .await
+    .map_err(|_| "open_failed")?
+}
+
 #[tauri::command]
 pub async fn reveal_document(cwd: String, path: String) -> Result<()> {
     shell_action(cwd, path, FileAction::Reveal).await
@@ -375,6 +396,33 @@ mod tests {
         ] {
             assert!(!can_open(Path::new(name)));
         }
+    }
+
+    #[test]
+    fn directory_links_require_real_local_folders() {
+        let root = std::env::temp_dir().join(format!("ccg-folder-links-{}", std::process::id()));
+        let child = root.join("示例 输出");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&child).unwrap();
+        let cwd = root.to_str().unwrap();
+        for raw in ["示例 输出/", r".\示例 输出\", child.to_str().unwrap()] {
+            assert_eq!(directory_target(cwd, raw).unwrap(), child);
+        }
+        assert_eq!(directory_target(cwd, "missing/"), Err("not_found"));
+        for raw in [r"\\server\share\", r"\\?\C:\", "NUL/", "dir:stream/"] {
+            assert_eq!(directory_target(cwd, raw), Err("invalid_path"));
+        }
+        for name in ["run.cmd", "report.pdf", "link.lnk"] {
+            let path = root.join(name);
+            fs::write(&path, b"").unwrap();
+            assert_eq!(
+                directory_target(cwd, &format!("{name}/")),
+                Err("invalid_path")
+            );
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(child).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

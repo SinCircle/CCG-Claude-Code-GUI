@@ -31,6 +31,21 @@ export function rememberPermission(mode: string, cwd: string, save: Write) {
   if (cwd && (modes.has(mode) || mode === 'bypassPermissions')) save(selectionKey, mode)
 }
 
+// Only a manual choice can supply --effort on a future launch. Never promote
+// the toolbar snapshot, an inferred default or an effective CLI limit.
+export function projectEffort(cwd: string, load: Read) {
+  const value = cwd && load('effort:' + normalize(cwd))
+  return ['low', 'medium', 'high', 'xhigh', 'max'].includes(value) ? value : ''
+}
+
+export function rememberEffort(cwd: string, level: string, save: Write) {
+  try {
+    if (cwd) save('effort:' + normalize(cwd), level)
+  } catch {
+    // The CLI has accepted the choice even if local storage is full.
+  }
+}
+
 export type Toolbar = { permission: string; model: string; effort: string }
 export function readToolbar(cwd: string, load: Read): Toolbar | undefined {
   try {

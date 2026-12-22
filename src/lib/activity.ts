@@ -1,9 +1,10 @@
-import { agentLabel, isAgent, isWorkflow, taskRunning } from './agents'
+import { agentLabel, agentTask, isAgent, isWorkflow, taskRunning, type AgentView } from './agents'
+import { currentTitle, toolGlyph, toolName } from './fold/detail'
 import type { ChecklistItem } from './checklist'
 import type { Lang } from './claude'
 import type { Job, JobIndex } from './jobs'
 
-export const categories = ['agents', 'workflows', 'tasks', 'commands', 'monitor', 'question'] as const
+export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor', 'commands'] as const
 export type Category = (typeof categories)[number]
 export type Activity = {
   key: string
@@ -12,11 +13,7 @@ export type Activity = {
   detail: string
   target?: string
   checklistId?: string
-  toolUseId?: string
 }
-export type LiveCaption = { item: { toolUseId?: string }; label: string }
-export type CaptionReader = () => LiveCaption | undefined
-export type FollowCaption = (read: CaptionReader) => () => void
 
 // Some CLI snapshots put the shell source itself in "description". Keep raw
 // commands, paths, output and side questions out of the transcript footer.
@@ -38,17 +35,28 @@ function description(value: unknown, command?: string) {
   return chars.length > 72 ? chars.slice(0, 71).join('') + '…' : text
 }
 
-// The same command can be shown as the current action and as a background
-// job. Only the repeated text is redundant. Keep its target and its count.
-export function activityDetail(row: Activity, current?: LiveCaption) {
-  if (
-    row.category === 'commands' &&
-    row.toolUseId &&
-    row.toolUseId === current?.item.toolUseId &&
-    row.detail === description(current.label)
-  )
-    return ''
-  return row.detail
+// A launch title is a name, not shell output. Keep punctuation such as A/B
+// intact and let each view ellipsize it according to its available width.
+export function agentName(agent: Pick<AgentView, 'name' | 'title'>) {
+  return agent.name || agent.title
+}
+
+export function agentActivity(
+  agent: Pick<AgentView, 'name' | 'title' | 'lastTool' | 'action' | 'progress'>,
+  lang: Lang,
+) {
+  const name = agentName(agent)
+  const { action, lastTool } = agent
+  const glyph = action ? toolGlyph(action) : lastTool
+  const step = action && description(currentTitle(action, lang))
+  const progress = agentLabel(agent.progress)
+  const detail =
+    step ||
+    (progress !== name && description(progress)) ||
+    (lastTool && toolName(lastTool, lang)) ||
+    agent.title ||
+    ''
+  return { name, detail: detail === name ? '' : detail, glyph }
 }
 
 export function sessionActivity(
@@ -64,31 +72,18 @@ export function sessionActivity(
     if (!taskRunning(task)) continue
     const category = isWorkflow(task) ? 'workflows' : isAgent(task) ? 'agents' : null
     if (!category) continue
-    const agent = category === 'agents' ? index?.agent(task, lang) : undefined
-    const subject =
+    const { name, detail } =
       category === 'agents'
-        ? description(
-            agentLabel(agent?.title, task.ccgAgentTitle, task.task_description, task.description),
-          )
-        : description(task.description)
-    const name =
-      category === 'agents' ? agentLabel(agent?.name, task.agent_name, task.name, subject) : undefined
-    const changed =
-      category === 'agents' && task.ccgAgentTitle && task.description !== task.ccgAgentTitle
-        ? description(agentLabel(task.description))
-        : ''
-    const step =
-      description(agentLabel(agent?.action)) || description(agentLabel(task.summary)) || changed
-    const work =
-      step ||
-      (agent?.tool && !agent.tool.startsWith('mcp__')
-        ? agent.tool + (subject && subject !== name ? ' · ' + subject : '')
-        : subject)
+        ? agentActivity(agentTask(task, index?.agent(task)), lang)
+        : {
+            name: undefined,
+            detail: description(agentLabel(task.summary)) || description(task.description),
+          }
     rows.push({
       key: category + ':' + id,
       category,
-      name: name || undefined,
-      detail: work !== name ? work : '',
+      name,
+      detail,
       target: id,
     })
   }
@@ -111,7 +106,6 @@ export function sessionActivity(
       category: job.monitor ? 'monitor' : job.shell ? 'commands' : 'tasks',
       detail: description(job.title, job.command || tasks[job.id].command),
       target: job.id,
-      toolUseId: tasks[job.id].tool_use_id,
     })
   }
   if (sidePending) rows.push({ key: 'question', category: 'question', detail: '' })
@@ -142,6 +136,19 @@ export class ActivityList {
       if (now < this.holdUntil) return Math.ceil(Math.min(wake, this.holdUntil) - now)
     }
     this.holdUntil = 0
+    // A refreshed task snapshot may reorder running jobs. Only new jobs take
+    // their incoming slots. Keep the other rows in their existing order while
+    // neighbouring slots expand or collapse, using their latest descriptions.
+    const added = new Map(rows.map((row) => [row.key, row]))
+    const retained: Activity[] = []
+    for (const old of this.rows) {
+      const next = added.get(old.key)
+      if (!next || old.category !== next.category) continue
+      retained.push(next)
+      added.delete(old.key)
+    }
+    let index = 0
+    for (let i = 0; i < rows.length; i++) if (!added.has(rows[i].key)) rows[i] = retained[index++]
     if (
       rows.length !== this.rows.length ||
       rows.some((row, i) => {
@@ -152,8 +159,7 @@ export class ActivityList {
           row.category !== old.category ||
           row.detail !== old.detail ||
           row.target !== old.target ||
-          row.checklistId !== old.checklistId ||
-          row.toolUseId !== old.toolUseId
+          row.checklistId !== old.checklistId
         )
       })
     )

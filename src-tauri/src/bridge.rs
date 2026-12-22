@@ -1,6 +1,7 @@
 //! Local Claude Code transport. Keep the NDJSON envelope intact: new tool
 //! names, capabilities and event types must not require a Rust update.
 
+mod compat;
 mod job;
 pub mod update;
 
@@ -191,7 +192,7 @@ fn stream_command(cwd: &Path) -> Result<Command, String> {
 fn landing_command(cwd: &Path) -> Result<Command, String> {
     let mut cmd = stream_command(cwd)?;
     cmd.args([
-        "--safe-mode",
+        compat::SAFE_MODE,
         "--setting-sources",
         "user",
         "--no-session-persistence",
@@ -209,10 +210,12 @@ fn cli_command(
     effort: Option<&str>,
 ) -> Result<Command, String> {
     let mut cmd = stream_command(cwd)?;
+    if compat::can_forward(cmd.get_program()) {
+        cmd.arg(compat::FORWARD);
+    }
     cmd.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1")
         .args([
             "--include-partial-messages",
-            "--forward-subagent-text",
             "--permission-prompt-tool",
             "stdio",
             // Makes switching available after confirmation, without selecting it.
@@ -323,6 +326,7 @@ fn launch(
     identity: Arc<()>,
     emit: impl Fn(Value) + Clone + Send + 'static,
 ) -> io::Result<Session> {
+    let startup = compat::Startup::capture(&command);
     let (job, mut child) = Job::spawn(
         command
             .stdin(Stdio::piped())
@@ -350,19 +354,32 @@ fn launch(
     // A long image or a blocked CLI must not block Tauri's UI thread.
     let send_error = emit.clone();
     thread::spawn(move || {
-        for message in rx {
+        for (index, message) in rx.into_iter().enumerate() {
             let line = serde_json::to_vec(&message).expect("serializing a JSON value");
             if let Err(error) = stdin.write_all(&line).and_then(|_| stdin.write_all(b"\n")) {
-                send_error(json!({"type":"ccg_error","error":error.to_string()}));
+                // A CLI that rejects argv can close stdin before ccg-init.
+                // Let the exit event deliver its actual diagnostic in that case.
+                if index != 0
+                    || !matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+                    )
+                {
+                    send_error(json!({"type":"ccg_error","error":error.to_string()}));
+                }
                 break;
             }
         }
     });
     let relay = emit.clone();
     let reader = thread::spawn(move || {
-        if let Err(error) = read_stream(BufReader::new(stdout), &relay) {
+        let mut stream = BufReader::new(stdout);
+        let silent = matches!(stream.fill_buf(), Ok([]));
+        if let Err(error) = read_stream(stream, &relay) {
             relay(json!({"type":"ccg_error","error":error.to_string()}));
+            return false;
         }
+        silent
     });
     let diagnostics = thread::spawn(move || stderr_tail(stderr));
     thread::spawn(move || {
@@ -370,15 +387,22 @@ fn launch(
         // A child tool might still have inherited the writer ends of our
         // pipes. Close the job first, then drain through the final result.
         job.close();
-        let _ = reader.join();
+        let silent = reader.join().unwrap_or(false);
         let stderr = diagnostics.join().unwrap_or_default();
+        let mut exit = json!({"type":"ccg_exit", "error":null});
+        if silent && matches!(&status, Ok(code) if !code.success()) {
+            if let Some(action) = startup.rejected(&stderr) {
+                exit["compat"] = json!(action);
+            }
+        }
         let error = match status {
             Ok(status) if status.success() => None,
             Ok(status) if stderr.is_empty() => Some(format!("Claude Code exited ({status})")),
             Ok(_) => Some(stderr),
             Err(error) => Some(error.to_string()),
         };
-        emit(json!({"type":"ccg_exit", "error":error}));
+        exit["error"] = json!(error);
+        emit(exit);
     });
     Ok(session)
 }

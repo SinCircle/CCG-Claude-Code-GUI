@@ -1,12 +1,19 @@
 <script lang="ts">
   import { X } from 'lucide-svelte'
   import type { Attachment, Lang } from './claude'
+  import { imageLabel } from './inlineImages'
 
   let {
     files,
+    names,
     lang,
     onremove,
-  }: { files: (Attachment | string)[]; lang: Lang; onremove?: (n: number) => void } = $props()
+  }: {
+    files: (Attachment | string)[]
+    names?: (string | undefined)[]
+    lang: Lang
+    onremove?: (n: number) => void
+  } = $props()
   const zh = $derived(lang === 'zh')
   let touchIndex = $state<number>()
   let strip: HTMLDivElement
@@ -82,7 +89,7 @@
 
 <div bind:this={strip} class="strip" class:previews={!!onremove} class:images={!onremove}>
   {#each files as file, i}
-    {@const label = (zh ? '图片 ' : 'Image ') + (i + 1)}
+    {@const label = imageLabel(i + 1, names?.[i])}
     <div class="file" class:armed={touchIndex === i} data-image={i + 1}>
       <button
         class="thumb"
@@ -90,7 +97,7 @@
         data-zoomable
         onpointerdown={drag}
         aria-label={(zh ? '放大图片 ' : 'Enlarge image ') + (i + 1)}
-        title={typeof file === 'string' ? label : file.path || file.name}
+        title={typeof file === 'string' ? label : file.path || label}
       >
         <img
           src={typeof file === 'string' ? file : file.data}

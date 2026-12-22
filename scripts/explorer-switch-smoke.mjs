@@ -33,8 +33,22 @@ async function check(page, zh) {
     await page.reload()
   }
   await page.evaluate(mockMenu)
-  await page.keyboard.press('Control+,')
-  const explorer = page.locator('.explorer-menu')
+  const settings = page.locator('.settings')
+  async function openSettings() {
+    await page.keyboard.press('Control+,')
+    await settings.locator('[data-page="general"][aria-current="page"]').waitFor()
+    await settings
+      .locator('h1')
+      .filter({ hasText: zh ? '通用' : 'General' })
+      .waitFor()
+    await settings.evaluate(async (root) => {
+      await document.fonts.ready
+      const section = root.querySelector('.settings-scroll > section')
+      await Promise.all([root, section].flatMap((n) => n.getAnimations().map((a) => a.finished)))
+    })
+  }
+  await openSettings()
+  const explorer = settings.locator('.explorer-menu')
   const toggle = explorer.getByRole('switch', {
     name: zh ? '资源管理器右键菜单' : 'Explorer context menu',
   })
@@ -44,9 +58,6 @@ async function check(page, zh) {
   assert.ok(await toggle.isEnabled())
   assert.equal(await toggle.isChecked(), !zh)
   assert.deepEqual(await page.evaluate(() => window.menuCalls), [])
-  await page
-    .locator('dialog[open]')
-    .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
   const original = await bounds()
   const [button, pill] = original
   assert.deepEqual([button.width, button.height, pill.width, pill.height], [36, 32, 32, 18])
@@ -66,7 +77,7 @@ async function check(page, zh) {
       .waitFor()
     assert.deepEqual(await bounds(), original)
   }
-  await page.locator('dialog h2').click()
+  await settings.locator('h1').click()
   await page.mouse.move(0, 0)
   await page.screenshot({
     path: zh ? '.qa/explorer-setting.png' : '.qa/explorer-setting-dark.png',
@@ -79,7 +90,7 @@ async function check(page, zh) {
   })
   assert.equal(background, 'rgba(0, 0, 0, 0)')
   await page.mouse.move(0, 0)
-  await page.locator('.settings .seg button').last().focus()
+  await settings.locator('.seg button').last().focus()
   await page.keyboard.press('Tab')
   assert.ok(await toggle.evaluate((el) => el.matches(':focus-visible')))
   await page.keyboard.press('Space')
@@ -96,17 +107,14 @@ async function check(page, zh) {
   assert.equal(await page.evaluate(() => localStorage.getItem('cf:explorerMenu')), zh ? '1' : '0')
   await page.reload()
   await page.evaluate(mockMenu)
-  await page.keyboard.press('Control+,')
+  await openSettings()
   await track.waitFor()
   assert.ok(await toggle.isEnabled())
   assert.equal(await toggle.isChecked(), zh)
   assert.deepEqual(await page.evaluate(() => window.menuCalls), [])
-  await page
-    .locator('dialog[open]')
-    .evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
   console.log(zh ? 'zh light' : 'en dark', 'Explorer switch passed')
 
-  const notices = page.locator('.notifications')
+  const notices = settings.locator('.notifications')
   const notify = notices.getByRole('switch', { name: zh ? '系统通知' : 'System notifications' })
   assert.equal(await notices.locator('button').count(), 1)
   const baseline = [await notices.boundingBox(), await notify.boundingBox()]
@@ -122,7 +130,8 @@ async function check(page, zh) {
   assert.deepEqual(await bounds(), original)
   console.log(zh ? 'zh light' : 'en dark', 'Notification switch passed')
 
-  const licenses = page.locator('.settings details.notices')
+  await settings.locator('[data-page="about"]').click()
+  const licenses = settings.locator('details.notices')
   const summary = licenses.locator('summary')
   assert.equal((await summary.textContent()).trim(), zh ? '第三方许可' : 'Third-party licenses')
   assert.equal(await licenses.locator('pre').count(), 0)

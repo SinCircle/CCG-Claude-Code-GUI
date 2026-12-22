@@ -105,6 +105,34 @@ it('keeps the active phase open through gaps, folds past phases, and exposes pau
   }
 })
 
+it('distinguishes stopped workers from a running phase and preserves reported worker metrics', () => {
+  const startedAt = 1735689600000
+  const event = {
+    ...progress,
+    workflow_progress: [
+      phase,
+      { ...agent, startedAt, tokens: 0 },
+      { ...agent, index: 2, state: 'stopped' },
+      { ...done, index: 3, cached: true },
+      { ...done, index: 4, skipped: true },
+    ],
+  }
+  const run = new WorkflowIndex().update(
+    [use, start, receipt, event],
+    updateTasks(updateTasks({}, start), event),
+  )[0]
+  const first = run.phases[0]
+  expect(first.workers[0]).toMatchObject({ started: startedAt, tokens: 0 })
+  expect(first.workers.map((w) => w.state)).toEqual(['running', 'stopped', 'cached', 'skipped'])
+  expect(phaseInfo(run, first)).toMatchObject({
+    current: true,
+    working: true,
+    stoppedCount: 1,
+    done: 1,
+    total: 4,
+  })
+})
+
 it('looks up descriptions by live call identity while keeping command snippets out of fallback labels', () => {
   const step = {
     ...agent,

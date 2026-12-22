@@ -40,7 +40,10 @@ it('routes formats that need their native layout directly to the system', () => 
 it('only reveals files with no supported preview or safe association', () => {
   expect(documentAction('a.bin', 'binary')).toBe('reveal')
   expect(documentAction('tool.exe', 'binary')).toBe('reveal')
-  expect(documentAction('data.pptx', 'directory')).toBe('reveal')
+  expect(documentAction('data.pptx', 'directory')).toBe('directory')
+  expect(documentAction('data.pptx/')).toBe('directory')
+  expect(documentAction('clips\\')).toBe('directory')
+  expect(documentAction('[ABC] 示例：第一集 [ID123] .mp4')).toBe('open')
   expect(documentAction('a.custom', 'text')).toBe('preview')
   expect(documentAction('a.custom', 'image')).toBe('preview')
   expect(documentAction('a.custom', 'large')).toBe('reveal')

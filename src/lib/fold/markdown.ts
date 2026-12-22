@@ -1,7 +1,11 @@
 import { Marked, Renderer, type Token, type TokenizerAndRendererExtension } from 'marked'
+import markedCjkFriendly from 'marked-cjk-friendly'
 import DOMPurify from 'dompurify'
+import { mount, unmount } from 'svelte'
 import { highlightCode } from '../syntax'
 import { invoke } from '@tauri-apps/api/core'
+import { basename } from '../claude'
+import ReferenceIcon, { referenceGlyph } from '../ReferenceIcon.svelte'
 import type { Lang } from './feed'
 import { inlineImagePath, localFile, projectImage, proseFiles } from './fileLinks'
 import { proseMotion } from './proseMotion'
@@ -53,7 +57,7 @@ function math(level: 'block' | 'inline'): TokenizerAndRendererExtension {
 
 function fileButton(path: string) {
   const attr = escape(path)
-  const name = escape(path.split(/[\\/]/).at(-1)!)
+  const name = escape(basename(path))
   return (
     '<button type="button" class="file-link" data-file-path="' +
     attr +
@@ -95,7 +99,7 @@ function preserveSeparators(tokens: Token[]) {
 export function createParser(zh: boolean) {
   let insideLink = false
   const plain = new Renderer()
-  return new Marked({
+  return new Marked(markedCjkFriendly(), {
     gfm: true,
     hooks: { preprocess: repairFences },
     extensions: [math('inline'), math('block')],
@@ -103,6 +107,12 @@ export function createParser(zh: boolean) {
       if ('tokens' in token && token.tokens && token.raw.includes('\\')) preserveSeparators(token.tokens)
     },
     renderer: {
+      tablecell({ header, align, tokens }) {
+        const tag = header ? 'th' : 'td'
+        const alignment = align ? ` align="${align}"` : ''
+        const content = this.parser.parseInline(tokens)
+        return `<${tag}${alignment}><span class="table-cell">${content}</span></${tag}>\n`
+      },
       html({ text }) {
         return escape(text)
       },
@@ -162,6 +172,26 @@ export function createParser(zh: boolean) {
 }
 const parsers = { zh: createParser(true), en: createParser(false) }
 
+// Keep SVG out of the untrusted Markdown grammar. Capture the editor's
+// static markup once per Lucide glyph, never per path or streaming chunk.
+const icons = new Map<ReturnType<typeof referenceGlyph>, Node>()
+function decorateLinks(clean: DocumentFragment) {
+  for (const link of clean.querySelectorAll<HTMLElement>('button.file-link[data-file-path],a[href]')) {
+    const path = link.dataset.filePath ?? link.getAttribute('href')!
+    const glyph = referenceGlyph(path)
+    let icon = icons.get(glyph)
+    if (!icon) {
+      const target = document.createElement('span')
+      const instance = mount(ReferenceIcon, { target, props: { path } })
+      icon = target.firstElementChild!.cloneNode(true)
+      void unmount(instance)
+      icons.set(glyph, icon)
+    }
+    link.classList.add('file-link')
+    link.prepend(icon.cloneNode(true))
+  }
+}
+
 function formatMessage(text: string, lang: Lang): DocumentFragment {
   try {
     const html = parsers[lang].parse(text, { async: false })
@@ -215,7 +245,10 @@ function formatMessage(text: string, lang: Lang): DocumentFragment {
       ADD_URI_SAFE_ATTR: ['data-file-path'],
       ALLOW_DATA_ATTR: false,
     })
-    if (clean) return clean
+    if (clean) {
+      decorateLinks(clean)
+      return clean
+    }
   } catch {
     /* Fall back to text on malformed or excessively nested Markdown. */
   }

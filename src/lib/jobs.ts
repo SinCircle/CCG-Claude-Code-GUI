@@ -1,8 +1,7 @@
-import { agentLabel, agentResultId, isAgent, isWorkflow } from './agents'
-import { basename, type Lang } from './claude'
+import { agentEventParent, agentLabel, agentResultId, agentTool, isAgent, isWorkflow } from './agents'
+import type { Action } from './fold/feed'
 
 type Call = { name: string; title?: string; command?: string; agentName?: string }
-type Step = { tool: string; title: string; file: string }
 type Saved = { call?: string; output?: string; state?: Job['state'] }
 export type Job = {
   id: string
@@ -27,28 +26,13 @@ export class JobIndex {
   private calls = new Map<string, Call>()
   // Background snapshots carry the task ID but can omit the launching tool.
   private agentCalls = new Map<string, string>()
-  private steps = new Map<string, Step>()
+  private steps = new Map<string, Action>()
 
   // Correlate child actions by invocation, never by a non-unique task title.
-  agent(task: any, lang: Lang) {
+  agent(task: any) {
     const id = task.tool_use_id || this.agentCalls.get(task.task_id)
     const call = this.calls.get(id)
-    const step = this.steps.get(id)
-    const name = agentLabel(call?.agentName, task.agent_name, task.name)
-    const tool = task.last_tool_name || step?.tool
-    const current = step?.tool === tool ? step : undefined
-    let action = current?.title
-    if (!action && current?.file) {
-      const file = current.file
-      const zh = lang === 'zh'
-      action =
-        tool === 'Read'
-          ? (zh ? '正在读取 ' : 'Reading ') + file
-          : tool === 'Write'
-            ? (zh ? '正在写入 ' : 'Writing ') + file
-            : (zh ? '正在编辑 ' : 'Editing ') + file
-    }
-    return { name, action, tool, title: call?.title }
+    return { name: call?.agentName, title: call?.title, action: this.steps.get(id) }
   }
 
   private saved = new Map<string, Saved>()
@@ -57,30 +41,21 @@ export class JobIndex {
   private last: unknown
 
   private record(e: any) {
-    if (e.type !== 'user' && e.type !== 'assistant') return
-    if (e.parent_tool_use_id && !e.workflow_run_id && !e.workflowRunId) {
-      const parent = e.parent_tool_use_id
+    const parent = agentEventParent(e)
+    if (parent && (e.agent_id || e.task_description)) {
       if (e.agent_id) this.agentCalls.set(e.agent_id, parent)
       // After compaction the first available frame may be from the child.
       const call = this.calls.get(parent)
       const title = agentLabel(e.task_description)
-      if (title && e.agent_id && !call?.title) this.calls.set(parent, { name: 'Agent', ...call, title })
+      if (title && !call?.title) this.calls.set(parent, { name: 'Agent', ...call, title })
     }
+    if (e.type !== 'user' && e.type !== 'assistant') return
     const content = e.message?.content
     const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }]
     for (const b of blocks) {
       if (b?.type === 'tool_use' && b.id) {
         const input = b.input
-        if (e.parent_tool_use_id && !e.workflow_run_id && !e.workflowRunId) {
-          const label = text(input?.description)
-          this.steps.set(e.parent_tool_use_id, {
-            tool: b.name,
-            title: label && label !== input?.command ? label : '',
-            file: ['Read', 'Write', 'Edit', 'MultiEdit'].includes(b.name)
-              ? basename(text(input?.file_path))
-              : '',
-          })
-        }
+        if (parent) this.steps.set(parent, agentTool(b))
         this.calls.set(b.id, {
           name: b.name,
           agentName: b.name === 'Agent' || b.name === 'Task' ? text(input?.name) : undefined,

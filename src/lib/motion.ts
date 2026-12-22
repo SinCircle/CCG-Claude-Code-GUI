@@ -5,6 +5,50 @@ function instant() {
   return document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+// A live thought and the status line can hand the same mark to each other
+// in a single frame. Do not replay the entrance during that handoff.
+const lastMark = new WeakMap<Element, { start: number; end: number }>()
+export function showMark(node: HTMLImageElement) {
+  const lane = node.closest('.timeline')
+  const prior = lane && lastMark.get(lane)
+  const now = performance.now()
+  const start = prior && now - prior.end < 100 ? prior.start : now
+  const mark = { start, end: Infinity }
+  if (lane) lastMark.set(lane, mark)
+  if (!instant() && now - start < 180) {
+    node.animate(
+      { opacity: [0, 1], scale: [0.88, 1] },
+      { duration: 180, delay: start - now, easing: 'cubic-bezier(.22,.72,.2,1)' },
+    )
+  }
+  return {
+    destroy() {
+      mark.end = performance.now()
+    },
+  }
+}
+
+// Only the switch away from Claude mounts this slot, not each tool change.
+export function showTool(node: HTMLElement, live = true) {
+  if (live && !instant()) {
+    node.animate(
+      { opacity: [0.35, 1], scale: [0.92, 1] },
+      { duration: 140, easing: 'cubic-bezier(.22,.72,.2,1)' },
+    )
+  }
+}
+
+// A replacement tool already occupies this line. Retaining the old status
+// until an outro completes would add an extra row and shift a pinned reply.
+export function leaveStatus(node: HTMLElement) {
+  // Svelte reuses an interrupted outro's options. Recheck on every exit.
+  return () => ({
+    duration: instant() || node.parentElement?.querySelector('.summary.live') ? 0 : 125,
+    easing: quadOut,
+    css: (t: number) => 'opacity:' + t,
+  })
+}
+
 // Motion starts at the invoking edge. Use individual transform properties so
 // layout transforms (notably the centered toast) keep their original anchors.
 const surfaces = {

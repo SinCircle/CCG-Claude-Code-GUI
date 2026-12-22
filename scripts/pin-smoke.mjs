@@ -11,7 +11,8 @@ await desktopSmoke(async ({ page, screenshot }) => {
   const rows = history.locator('.session .main')
   const row = (title) => rows.filter({ hasText: title })
   const pins = () => section.locator('.main .ellipsis').allTextContents()
-  const menu = (action) => page.locator('.context-menu [data-action=' + action + ']')
+  // A second right-click can arrive during the previous menu's inert outro.
+  const menu = (action) => page.locator('.context-menu:not([inert]) [data-action=' + action + ']')
   const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('cf:pinnedSessions')))
   const times = () =>
     page.evaluate(async () => {

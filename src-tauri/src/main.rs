@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agents;
 mod bridge;
+mod claude_prefs;
 mod documents;
 mod explorer_menu;
 mod history;
 mod launch;
 mod native;
 mod notifications;
+mod settings;
 mod tray;
 use std::{os::windows::process::CommandExt, path::Path, process::Command};
 use tauri::{Manager, WindowEvent};
@@ -68,10 +70,24 @@ fn image_data(path: String) -> Result<String, String> {
     };
     Ok(format!("data:image/{mime};base64,{}", STANDARD.encode(&b)))
 }
+#[tauri::command(async)]
+fn is_project_folder(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute() && path.is_dir()
+}
+
+#[test]
+fn project_drop_requires_an_existing_absolute_directory() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    assert!(is_project_folder(root));
+    assert!(!is_project_folder(&format!(r"{root}\Cargo.toml")));
+    assert!(!is_project_folder(&format!(r"{root}\Cargo.toml\missing")));
+    assert!(!is_project_folder("."));
+}
+
 #[tauri::command]
 fn explore(cwd: String) -> Result<(), String> {
-    let path = Path::new(&cwd);
-    if !path.is_absolute() || !path.is_dir() {
+    if !is_project_folder(&cwd) {
         return Err("Directory not found".into());
     }
     Command::new(
@@ -141,10 +157,17 @@ fn main() {
             history::list_sessions,
             history::assigned_title,
             history::read_session,
+            history::session_reference,
+            history::recycle_session,
             agents::list_agents,
             agents::read_agent,
             agents::workflow_actions,
             bridge::cli_trust,
+            claude_prefs::claude_preferences,
+            claude_prefs::set_claude_preference,
+            settings::list_claude_files,
+            settings::read_claude_file,
+            settings::save_claude_file,
             history::project_files,
             bridge::start_cli,
             bridge::start_landing_cli,
@@ -162,8 +185,10 @@ fn main() {
             documents::preview_document,
             documents::inline_image,
             documents::open_document,
+            documents::open_directory,
             documents::reveal_document,
             explorer_menu::set_explorer_menu,
+            is_project_folder,
             explore,
             image_data,
             native::native_start,

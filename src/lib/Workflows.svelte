@@ -8,6 +8,7 @@
   import { desktop, ui, t } from './session.svelte'
   import { phaseInfo, workerLabel, workerActionKey, type WorkflowView } from './workflows'
   import Agents from './Agents.svelte'
+  import AgentSummary from './AgentSummary.svelte'
   import StopAction from './StopAction.svelte'
   import RunIcon from './RunIcon.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
@@ -220,8 +221,15 @@
                   <span class="ellipsis" title={phase.title || undefined}>
                     {phase.title || t('子代理', 'Subagents')}
                   </span>
-                  {#if info.current && !open}<RunIcon state="running" label={states.running} />
-                  {:else if info.stopped}<RunIcon state="stopped" label={states.stopped} />
+                  {#if info.stoppedCount}
+                    <small class="stopped">
+                      {!info.current && info.stoppedCount === info.total
+                        ? states.stopped
+                        : info.stoppedCount + t(' 个已停止', ' stopped')}
+                    </small>
+                  {/if}
+                  {#if info.working && !open}
+                    <RunIcon state="running" label={states.running} />
                   {/if}
                   {#if info.total}
                     <small class="fraction" title={t('已完成 / 子代理数', 'Completed / subagents')}>
@@ -241,8 +249,9 @@
                       {@const summary = action === worker.name || action === label ? '' : action}
                       {@const sample = {
                         status: worker.state,
+                        started: worker.started,
                         duration_ms: worker.duration,
-                        usage: { total_tokens: worker.tokens },
+                        usage: { total_tokens: worker.tokens || undefined },
                       }}
                       {@const details = [
                         states[worker.state],
@@ -260,14 +269,11 @@
                         title={(worker.name || label) + ' · ' + details}
                         onclick={(e) => inspect(e.currentTarget, worker.id, phaseKey)}
                       >
-                        <span class="worker-title">
-                          <span class="label ellipsis">{label}</span>
-                          {#if summary}<small class="description ellipsis">{summary}</small>{/if}
-                          <TaskMetrics task={sample} />
-                        </span>
-                        {#if worker.state !== 'completed'}
-                          <RunIcon state={worker.state} label={states[worker.state]} />
-                        {/if}
+                        <AgentSummary {label} task={sample} detail={summary}>
+                          {#if worker.state !== 'completed'}
+                            <RunIcon state={worker.state} label={states[worker.state]} />
+                          {/if}
+                        </AgentSummary>
                       </button>
                     {/each}
                   </div>
@@ -442,15 +448,11 @@
     align-items: flex-start;
     padding-block: 5px;
   }
-  .run-title,
-  .worker-title {
+  .run-title {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-width: 0;
     gap: 1px;
-  }
-  .description {
-    line-height: 18px;
   }
 </style>

@@ -1,4 +1,4 @@
-//! Read-only Claude Code transcript adapter. Never write Claude's indexes or logs.
+//! Claude Code transcripts. Only recycle_session can move a transcript.
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -8,6 +8,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
+mod recycle;
 mod workflow;
 pub(crate) use workflow::valid_run_id as valid_workflow_run;
 
@@ -823,6 +824,32 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
 pub async fn read_session(id: String) -> Result<Vec<Value>, String> {
     let root = projects()?;
     blocking(move || transcript(&locate(&root, &id)?)).await
+}
+
+// Link the actual transcript, never a path supplied in a session's metadata.
+// A drag should not read or copy the contents of a potentially large log.
+fn reference_path(root: &Path, id: &str) -> io::Result<PathBuf> {
+    let path = locate(root, id)?;
+    let project = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| io::Error::other("Invalid Claude project"))?;
+    let dir = checked_child(&root.canonicalize()?, project, true)?;
+    checked_child(&dir, &format!("{id}.jsonl"), false)?;
+    std::path::absolute(path)
+}
+
+#[tauri::command]
+pub async fn session_reference(id: String) -> Result<PathBuf, String> {
+    let root = projects()?;
+    blocking(move || reference_path(&root, &id)).await
+}
+
+#[tauri::command]
+pub async fn recycle_session(id: String, cwd: String) -> Result<(), String> {
+    let root = projects()?;
+    blocking(move || recycle::session(&root, &id, &cwd)).await
 }
 
 // A trailing slash explicitly browses a folder, even for directories normally

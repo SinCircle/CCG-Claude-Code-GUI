@@ -1,4 +1,5 @@
 import type { WorkflowView } from './workflows'
+import type { Action } from './fold/feed'
 import { internalPrompt } from './claude'
 import { eventTime } from './fold/time'
 
@@ -35,8 +36,7 @@ export type AgentView = {
   started?: number
   usage?: { total_tokens?: number; duration_ms?: number; tool_uses?: number }
   lastTool?: string
-  action?: string
-  lastToolId?: string
+  action?: Action
   toolCount: number
   output?: unknown
   error?: boolean
@@ -74,6 +74,34 @@ export function agentLabel(...values: unknown[]): string | undefined {
     const label = value.trim().split(/\r?\n/, 1)[0].trim()
     if (label && !/^general[-_ ]purpose$/i.test(label)) return label
   }
+}
+
+// The footer indexes events incrementally, while the side panel can also
+// replay archives. Resolve the same launch identity and current tool in both.
+export function agentTask(task: any, launch: Pick<AgentView, 'name' | 'title' | 'action'> = {}) {
+  const title = agentLabel(launch.title, task.ccgAgentTitle, task.task_description, task.description)
+  const lastTool = task.last_tool_name || launch.action?.name
+  return {
+    name: agentLabel(launch.name, task.agent_name, task.name),
+    title,
+    lastTool,
+    action: launch.action?.name === lastTool ? launch.action : undefined,
+    progress: task.summary || task.error || (task.description !== title ? task.description : ''),
+  }
+}
+
+export function agentTool(block: any): Action {
+  return { role: 'tool', depth: 0, name: block.name, toolUseId: block.id, input: block.input }
+}
+
+export function agentEventParent(event: any): string | undefined {
+  if (
+    event.parent_tool_use_id &&
+    !event.workflow_run_id &&
+    !event.workflowRunId &&
+    ['assistant', 'user', 'stream_event', 'tool_progress'].includes(event.type)
+  )
+    return event.parent_tool_use_id
 }
 
 const metric = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined)
@@ -237,6 +265,7 @@ export function workflowAgent(run: WorkflowView, id: string, files: AgentFile[])
       type: phase.title,
       model: file?.model,
       lastTool: worker.tool,
+      started: worker.started,
       toolCount: 0,
       events: [],
       usage: { total_tokens: worker.tokens, duration_ms: worker.duration },
@@ -274,7 +303,7 @@ export function agentRows(
   for (const event of events) {
     const parent = event.parent_tool_use_id
     if (workflowCalls.has(parent) || event.workflow_run_id || event.workflowRunId) continue
-    if (parent && ['assistant', 'user', 'stream_event', 'tool_progress'].includes(event.type)) {
+    if (agentEventParent(event)) {
       const row = entry(parent)
       row.id ||= event.agent_id
       row.title ||= agentLabel(event.task_description)
@@ -303,18 +332,10 @@ export function agentRows(
           if (!childCalls.has(block.id)) {
             caller.toolCount++
             caller.lastTool = block.name
-            caller.lastToolId = block.id
-            caller.action = undefined
+            caller.action = agentTool(block)
             childCalls.add(block.id)
-          }
-          const desc = block.input?.description
-          if (
-            caller.lastToolId === block.id &&
-            typeof desc === 'string' &&
-            desc.trim() &&
-            desc !== block.input.command
-          )
-            caller.action = desc.trim().split(/\r?\n/)[0]
+          } else if (caller.action?.toolUseId === block.id && block.input)
+            caller.action = agentTool(block)
         }
         if (block.name !== 'Agent' && block.name !== 'Task') continue
         const input = block.input || {}
@@ -360,14 +381,10 @@ export function agentRows(
     row.taskId = task.task_id
     row.parent ||= task.parent_task_id
     row.type ||= task.subagent_type
-    row.name ||= agentLabel(task.agent_name, task.name)
-    row.title ||= agentLabel(task.ccgAgentTitle, task.task_description, task.description)
+    Object.assign(row, agentTask(task, row))
     row.prompt ||= task.prompt
-    row.progress = task.summary || task.error || (task.description !== row.title ? task.description : '')
     row.started = task.started
     row.background = task.is_backgrounded ?? row.background
-    if (task.last_tool_name && task.last_tool_name !== row.lastTool) row.action = undefined
-    row.lastTool = task.last_tool_name || row.lastTool
     row.usage = {
       ...row.usage,
       ...task.usage,

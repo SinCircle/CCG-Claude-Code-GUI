@@ -1,9 +1,7 @@
 import { elapsedLabel } from './taskTime'
 import { expect, it } from 'vitest'
-import { ActivityList, activityDetail, sessionActivity } from './activity'
+import { ActivityList, agentActivity, categories, sessionActivity } from './activity'
 import { agentRows, updateTasks } from './agents'
-import { liveAction, liveCaption } from './fold/detail'
-import type { Group } from './fold/feed'
 import { JobIndex } from './jobs'
 
 function tool(id: string, name: string, description: string, command: string) {
@@ -19,7 +17,12 @@ const start = (id: string, task_type = 'local_bash') => ({
   task_type,
 })
 
-it('omits only a matching command caption while keeping both background targets', () => {
+it('places Monitor ahead of the frequently changing background command count', () => {
+  expect(categories.indexOf('monitor')).toBeLessThan(categories.indexOf('commands'))
+  expect(categories.at(-1)).toBe('commands')
+})
+
+it('keeps both background titles and targets when Bash and PowerShell share a title', () => {
   const title = 'Start preview server'
   const events = [
     tool('first', 'Bash', title, 'npm run dev'),
@@ -29,42 +32,31 @@ it('omits only a matching command caption while keeping both background targets'
     { ...start('job1'), tool_use_id: 'first' },
     { ...start('job2'), tool_use_id: 'second' },
   ].reduce(updateTasks, {})
-  const rows = sessionActivity(tasks, new JobIndex().update(events, tasks), [], '')
-  const group: Group = {
-    key: 1,
-    kind: 'group',
-    actions: [
-      {
-        role: 'tool',
-        depth: 0,
-        name: 'Bash',
-        toolUseId: 'first',
-        input: { description: title },
-        done: true,
-      },
-      { role: 'tool', depth: 0, name: 'PowerShell', toolUseId: 'second', input: {} },
-    ],
-  }
-  // The next command has started but its description has not arrived yet.
-  const held = liveCaption(group, liveAction(group)!, 'en', '')
-  expect(held.item.toolUseId).toBe('first')
-  expect(rows.map((row) => activityDetail(row, held))).toEqual([title, ''])
-  expect(rows.map((row) => row.target)).toEqual(['job2', 'job1'])
-  const command = rows[1]
-  expect(activityDetail(command, { ...held, label: 'Check preview server' })).toBe(title)
-  expect(activityDetail(command, { ...held, label: 'Start  preview server' })).toBe('')
-  expect(activityDetail(command, { item: {}, label: title })).toBe(title)
-  expect(activityDetail({ ...command, category: 'monitor' }, held)).toBe(title)
-  expect(activityDetail(command)).toBe(title)
+  const jobs = new JobIndex().update(events, tasks)
+  expect(sessionActivity(tasks, jobs, [], '')).toMatchObject([
+    { target: 'job2', detail: title },
+    { target: 'job1', detail: title },
+  ])
 })
 
-it('updates the originating call without resetting the visibility delay', () => {
+it('shows a late shell title from the side panel immediately and keeps it across tool changes', () => {
   const list = new ActivityList()
-  const job = { key: 'job:1', category: 'commands', detail: 'Test', target: '1' } as const
-  list.update([job], 0)
-  list.update([job], 120)
-  expect(list.update([{ ...job, toolUseId: 'call1' }], 130)).toBe(0)
-  expect(list.rows[0].toolUseId).toBe('call1')
+  const index = new JobIndex()
+  const tasks = updateTasks({}, { ...start('job'), tool_use_id: 'call' })
+  const initial = sessionActivity(tasks, index.update([], tasks), [], '')
+  list.update(initial, 0)
+  list.update(initial, 120)
+  expect(list.rows[0].detail).toBe('')
+  const title = 'Search for example project folders'
+  const events = [tool('call', 'Bash', title, 'find . -name instances')]
+  const jobs = index.update(events, tasks)
+  expect(jobs[0].title).toBe(title)
+  expect(list.update(sessionActivity(tasks, jobs, [], ''), 130)).toBe(0)
+  expect(list.rows[0]).toMatchObject({ target: 'job', detail: jobs[0].title })
+  const shown = list.rows
+  events.push(tool('next', 'PowerShell', 'Check server', 'Get-Process'))
+  list.update(sessionActivity(tasks, index.update(events, tasks), [], ''), 145)
+  expect(list.rows).toBe(shown)
 })
 
 it('separates checklist, non-shell tasks, background commands and monitors after tool matching', () => {
@@ -214,6 +206,25 @@ it('holds each new item for 120ms, removes it immediately and ignores token-only
   expect(list.update(source(['a', 'b']), 273)).toBe(120)
 })
 
+it('keeps surviving rows stable while inserting a new job and updating a description', () => {
+  const list = new ActivityList()
+  const rows = (...ids: string[]) =>
+    ids.map((key) => ({ key, category: 'commands' as const, detail: key }))
+  list.update(rows('a', 'b', 'c', 'd'), 0)
+  list.update(rows('a', 'b', 'c', 'd'), 120)
+  const original = list.rows
+  list.update(rows('d', 'c', 'a', 'b'), 140)
+  expect(list.rows).toBe(original)
+  list.update(rows('a', 'd', 'c'), 160)
+  expect(list.rows.map((row) => row.key)).toEqual(['a', 'c', 'd'])
+  const next = rows('d', 'new', 'a', 'c')
+  next[0].detail = 'Updated'
+  expect(list.update(next, 180)).toBe(120)
+  list.update(next, 300)
+  expect(list.rows.map((row) => row.key)).toEqual(['a', 'new', 'c', 'd'])
+  expect(list.rows.at(-1)?.detail).toBe('Updated')
+})
+
 it('keeps a changing task slot steady for at most one visibility delay', () => {
   const list = new ActivityList()
   const row = (key: string) => [{ key, category: 'agents' as const, detail: key }]
@@ -294,6 +305,53 @@ it('keeps unnamed agents on their launch title when progress changes and never p
   expect(row.detail).toBe('')
 })
 
+it('keeps a slash in the launch title across child tools without repeating it as an action', () => {
+  const title = 'Reports/整理上月统计数据'
+  const events = [tool('a', 'Agent', title, '')]
+  const tasks = updateTasks({}, { ...start('a', 'local_agent'), description: title })
+  const index = new JobIndex()
+  expect(sessionActivity(tasks, index.update(events, tasks), [], '', index)).toMatchObject([
+    { name: title, detail: '' },
+  ])
+  const action = 'Check the report schema and validate the latest data export'
+  const child = { ...tool('c', 'Bash', action, 'node test.js'), parent_tool_use_id: 'a' }
+  const live = [...events, child]
+  expect(sessionActivity(tasks, index.update(live, tasks), [], '', index)).toMatchObject([
+    { name: title, detail: action },
+  ])
+  const row = agentRows(live, tasks, [], true)[0]
+  expect(agentActivity(row, 'en')).toEqual({ name: title, detail: action, glyph: 'Bash' })
+})
+
+it('uses the tool icon and caption together and discards a stale action on new progress', () => {
+  const tasks = updateTasks({}, { ...start('a', 'local_agent'), description: 'Check notes' })
+  const events = [
+    {
+      type: 'assistant',
+      parent_tool_use_id: 'a',
+      message: {
+        content: [
+          { type: 'tool_use', name: 'Read', id: 'read', input: { file_path: '/work/MEMORY.md' } },
+        ],
+      },
+    },
+  ]
+  const current = (snapshot: typeof tasks) =>
+    agentActivity(agentRows(events, snapshot, [], true)[0], 'zh')
+  expect(current(tasks)).toEqual({
+    name: 'Check notes',
+    detail: '正在读取 MEMORY.md',
+    glyph: 'Memory',
+  })
+  const next = updateTasks(tasks, {
+    subtype: 'task_progress',
+    task_id: 'a',
+    last_tool_name: 'PowerShell',
+    summary: 'Run tests',
+  })
+  expect(current(next)).toEqual({ name: 'Check notes', detail: 'Run tests', glyph: 'PowerShell' })
+})
+
 it('joins a snapshot without tool_use_id via child events and archived launch receipts', () => {
   const index = new JobIndex()
   const invoke = (id: string, name: string) => ({
@@ -360,10 +418,14 @@ it('recovers a launch title from a child message after compaction', () => {
   )
   const events = [
     {
-      ...tool('check', 'Bash', 'Check footnotes', 'npm test'),
+      type: 'tool_progress',
       parent_tool_use_id: 'missing',
       agent_id: 'child',
       task_description: 'Review docs',
+    },
+    {
+      ...tool('check', 'Bash', 'Check footnotes', 'npm test'),
+      parent_tool_use_id: 'missing',
     },
   ]
   const index = new JobIndex()

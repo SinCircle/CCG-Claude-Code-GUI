@@ -1,5 +1,6 @@
 //! Prefer native Windows notifications and keep Explorer's balloon queue as
 //! a fallback on systems without a working WinRT notification service.
+mod sound;
 mod toast;
 pub use toast::{identify, shutdown};
 
@@ -10,8 +11,8 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_USER, NIM_MODIFY, NIN_BALLOONHIDE,
-    NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
+    Shell_NotifyIconW, NIF_INFO, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER, NIM_MODIFY,
+    NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
 };
 
 const MAX_PENDING: usize = 8;
@@ -23,6 +24,7 @@ struct Notice {
     title: [u16; 64],
     body: [u16; 256],
     created: Instant,
+    silent_fallback: bool,
 }
 
 // Shell reports only the tray icon ID on activation. Submit one notice at a
@@ -111,6 +113,9 @@ fn show_next(app: &AppHandle) -> Result<(), String> {
             data.szInfoTitle = notice.title;
             data.szInfo = notice.body;
             data.dwInfoFlags = NIIF_RESPECT_QUIET_TIME;
+            if notice.silent_fallback {
+                data.dwInfoFlags |= NIIF_NOSOUND;
+            }
             if !data.hIcon.is_null() {
                 data.hBalloonIcon = data.hIcon;
                 data.dwInfoFlags |= NIIF_USER;
@@ -205,6 +210,7 @@ pub async fn notify_session(
         title: wide(&title),
         body: wide(&body),
         created: Instant::now(),
+        silent_fallback: false,
     };
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     let handle = app.clone();
@@ -230,6 +236,7 @@ mod tests {
             title: wide("CCG"),
             body: wide("Done"),
             created: Instant::now(),
+            silent_fallback: false,
         }
     }
 

@@ -1,24 +1,53 @@
-import { basename, type Lang } from './claude'
+import { referenceTokens, type Quote } from './referenceTokens'
+import { basename, type Attachment } from './claude'
 import { imageLabel } from './inlineImages'
+import { imageNames } from './imageNames'
+
+// The editor's mirror draws a glyph over these two non-breaking figure spaces.
+// They have advance width in the textarea but never enter a CLI message.
+export const iconSpace = '\u2007\u2007'
 
 export type MentionPart = {
   label: string
   path?: string
+  sessionId?: string
+  quote?: Quote
   image?: number
   start: number
   end: number
   raw: string
 }
 
+export function isReference(part: MentionPart) {
+  return !!(part.path || part.image || part.quote)
+}
+
+let graphemes: Intl.Segmenter | undefined
+function quoteLabel(text: string) {
+  const line = text.replace(/\s+/g, ' ').trim()
+  graphemes ??= new Intl.Segmenter()
+  let count = 0
+  for (const { index } of graphemes.segment(line)) {
+    if (++count > 20) return line.slice(0, index) + '…'
+  }
+  return line
+}
+
 // The draft and transcript always use CLI notation. Only the textarea's
 // display offsets refer to the short names. Same-named files stay distinct.
-export function mentions(raw: string, history = false, imageCount = 0, lang: Lang = 'en') {
+export function mentions(raw: string, history = false, imageCount = 0, names?: (string | undefined)[]) {
   const parts: MentionPart[] = []
   let value = '',
     cursor = 0
-  function append(source: string, path?: string, image?: number) {
+  function append(
+    source: string,
+    ref?: Pick<MentionPart, 'path' | 'image' | 'sessionId' | 'quote'> & { title?: string },
+  ) {
     if (!source) return
-    const label = image ? imageLabel(image, lang) : path ? '@' + basename(path) : source
+    const { path, image, sessionId, quote, title } = ref ?? {}
+    const label = quote
+      ? quoteLabel(quote.text)
+      : title || (image ? imageLabel(image, names?.[image - 1]) : path ? basename(path) : source)
     // Adjacent parts always include a reference. Spacing belongs to the
     // display only, so removing a thumbnail restores the original sentence.
     if (
@@ -30,36 +59,27 @@ export function mentions(raw: string, history = false, imageCount = 0, lang: Lan
       value += ' '
     }
     const start = value.length
+    if (!history && ref) value += iconSpace
     value += label
-    parts.push({ label, path, image, start, end: value.length, raw: source })
+    parts.push({ label, path, image, sessionId, quote, start, end: value.length, raw: source })
   }
-  if (raw.includes('@') || imageCount) {
-    for (const match of raw.matchAll(
-      /@"([^"\n\r]+)"|(?<![a-zA-Z0-9_.+%-])@([^\s"'<>，。！？；、\[]+)|\[Image #([1-9]\d*)\]/gu,
-    )) {
-      const path = match[1] || match[2]
-      const image = match[3] ? Number(match[3]) : undefined
-      if (image && image > imageCount) continue
-      if (
-        !image &&
-        !match[1] &&
-        (!history || !/[\\/]|^.+\.[a-z0-9_-]+$/i.test(path) || path.includes('://'))
-      )
-        continue
-      append(raw.slice(cursor, match.index))
-      append(match[0], path, image)
-      cursor = match.index + match[0].length
-    }
+  for (const ref of referenceTokens(raw)) {
+    if (ref.image && ref.image > imageCount) continue
+    if (ref.bare && (!history || !/[\\/]|^.+\.[a-z0-9_-]+$/i.test(ref.bare) || ref.bare.includes('://')))
+      continue
+    append(raw.slice(cursor, ref.index))
+    append(ref.raw, ref)
+    cursor = ref.index + ref.raw.length
   }
   append(raw.slice(cursor))
-  const files = parts.filter((p) => p.path || p.image)
+  const files = parts.filter(isReference)
   function offset(position: number, right = false) {
     let extra = 0
     for (const p of parts) {
-      if (!p.path && !p.image && p.raw) continue
+      if (!isReference(p) && p.raw) continue
       if (position <= p.start) break
       if (position < p.end) return p.start + extra + (right ? p.raw.length : 0)
-      extra += p.raw.length - p.label.length
+      extra += p.raw.length - (p.end - p.start)
     }
     return position + extra
   }
@@ -68,7 +88,7 @@ export function mentions(raw: string, history = false, imageCount = 0, lang: Lan
     const next = raw.slice(0, from) + insert + raw.slice(offset(end, true))
     return {
       text: next,
-      caret: mentions(next.slice(0, from + insert.length), false, imageCount, lang).value.length,
+      caret: mentions(next.slice(0, from + insert.length), false, imageCount, names).value.length,
     }
   }
   function edit(next: string, caret: number, forward = false) {
@@ -109,6 +129,21 @@ export function fileMention(path: string) {
   return '@"' + path + '"'
 }
 
-export function promptLabel(raw: string, lang: Lang = 'en') {
-  return raw.includes('@') || raw.includes('[Image #') ? mentions(raw, true, Infinity, lang).value : raw
+// A plain Markdown link survives CLI history and editing without embedding
+// another chat's messages or implicitly attaching its entire JSONL file.
+export function sessionMention(title: string, path: string) {
+  const name = title
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[\\[\]]/g, '\\$&')
+  return '[Claude Code session: ' + name + '](<' + path.replaceAll('\\', '/') + '>)'
+}
+
+export function promptLabel(raw: string, files?: Attachment[]) {
+  return raw.includes('@') ||
+    raw.includes('[Image #') ||
+    raw.includes('[Claude Code session: ') ||
+    raw.includes('[Quoted from ')
+    ? mentions(raw, true, Infinity, files && imageNames(files)).value
+    : raw
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { prefersReducedMotion } from 'svelte/motion'
+  import { showMark } from './motion'
   // https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file
   import logo from './claude-logo.svg'
   // Anthropic's Claude Code Action spinner, bundled locally to keep sessions offline.
@@ -10,6 +11,7 @@
 </script>
 
 <img
+  use:showMark
   src={active && !prefersReducedMotion.current ? working : logo}
   width={size}
   height={size}

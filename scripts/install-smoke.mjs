@@ -93,9 +93,9 @@ async function run(browser, base, zh, scenario) {
     route.request().url().startsWith(base) ? route.continue() : route.abort(),
   )
   await page.addInitScript(mockDesktop, { mode, scenario })
-  await page.goto(base)
+  await page.goto(base, { timeout: 30000 })
   await page.waitForFunction(() => window.fixture.starts.length > 0)
-  const panel = page.locator('dialog[open]')
+  const panel = page.locator('.settings')
   const button = panel.locator('.kernel-update')
   const version = panel.locator('.kernel-version')
   const capture = (state) =>
@@ -110,7 +110,9 @@ async function run(browser, base, zh, scenario) {
       await capture('hint')
       await link.click()
     } else await page.keyboard.press('Control+,')
+    await panel.locator('[data-page="general"][aria-current="page"]').waitFor()
     await button.waitFor()
+    await button.scrollIntoViewIfNeeded()
   }
   const calls = () => page.evaluate(() => window.fixture.installs)
   const finish = (ok) => page.evaluate((ok) => window.fixture.finish(ok), ok)
@@ -118,12 +120,15 @@ async function run(browser, base, zh, scenario) {
   async function stable() {
     const { geometry, clipped } = await panel.evaluate(async (el) => {
       await document.fonts.ready
-      await Promise.all(
-        [el, el.querySelector('.pad')].flatMap((n) => n.getAnimations().map((a) => a.finished)),
-      )
+      const section = el.querySelector('.settings-scroll > section')
+      await Promise.all([el, section].flatMap((n) => n.getAnimations().map((a) => a.finished)))
+      const top = section.getBoundingClientRect().top
       const nodes = ['.kernel', '.kernel-update', '.kernel-status'].map((s) => el.querySelector(s))
       return {
-        geometry: nodes.map((n) => n.getBoundingClientRect().toJSON()),
+        geometry: nodes.map((n) => {
+          const { x, y, width, height } = n.getBoundingClientRect()
+          return [x, y - top, width, height]
+        }),
         clipped: nodes.some((n) => n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight),
       }
     })

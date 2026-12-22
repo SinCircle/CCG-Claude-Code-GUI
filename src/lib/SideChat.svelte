@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
+  import { quadOut } from 'svelte/easing'
+  import { surface } from './motion'
   import { ArrowUp, MessageCircleQuestion, RotateCcw } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
@@ -8,16 +10,88 @@
   import Mark from './Mark.svelte'
   import ToolIcon from './fold/ToolIcon.svelte'
   let input: HTMLTextAreaElement, log: HTMLElement
+  const initialTail = untrack(() => app.sideHistory.at(-1))
+  // A pending exchange becomes the last history entry in place. Reuse its
+  // question even if the same text is submitted twice.
+  const exchanges = $derived(
+    app.sidePending
+      ? [...app.sideHistory, { question: app.sidePending, response: '' }]
+      : app.sideHistory,
+  )
+  function arrive(_node: HTMLElement, kind: 'question' | 'answer' | false) {
+    if (
+      !kind ||
+      document.hidden ||
+      matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches
+    )
+      return { duration: 0 }
+    const answer = kind === 'answer'
+    return {
+      duration: answer ? 220 : 170,
+      easing: quadOut,
+      css: (t: number, u: number) =>
+        `opacity:${t};translate:0 ${(answer ? 3 : 5) * u}px` +
+        (answer ? `;filter:blur(${1.5 * u}px)` : ''),
+    }
+  }
   onMount(() => {
     if (app.side === 'question' && !document.activeElement?.matches('[role=tab]:focus-visible'))
       input.focus({ preventScroll: true })
   })
+  let follow = true
+  function bottom() {
+    if (follow && log && app.side === 'question') log.scrollTop = log.scrollHeight
+  }
+  function scrolled() {
+    if (log.clientHeight && app.side === 'question')
+      follow = log.scrollHeight - log.clientHeight - log.scrollTop <= 8
+  }
+  // side_question returns one complete response. Only the visible prefix
+  // changes here. Copy and the next side question still use the full reply.
+  let seen = initialTail
+  let revealing = $state.raw<typeof initialTail>()
+  let prefix = $state('')
+  $effect.pre(() => {
+    const tail = exchanges.at(-1)
+    const fresh = tail !== seen
+    seen = tail
+    revealing = undefined
+    if (app.side !== 'question' || !fresh || !tail?.response) return
+    const reduce = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)')
+    if (reduce.matches || document.hidden) return
+    const text = tail.response
+    const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)
+    const start = performance.now()
+    const groups = [3, 6, 4, 8, 5, 7, 4]
+    let index = 0
+    let end = 0
+    let timer: number
+    function advance() {
+      const elapsed = performance.now() - start
+      const size = Math.ceil(groups[index++ % groups.length] * Math.max(1, text.length / 310))
+      const part = segments.containing(end + size - 1)
+      if (!part || elapsed >= 2800 || document.hidden || reduce.matches) {
+        revealing = undefined
+      } else {
+        end = part.index + part.segment.length
+        prefix = text.slice(0, end)
+        revealing = tail
+        timer = window.setTimeout(advance, 42)
+      }
+      void tick().then(bottom)
+    }
+    advance()
+    return () => clearTimeout(timer)
+  })
+  let shown: (typeof exchanges)[number] | undefined
   $effect(() => {
-    void app.sideHistory.length
-    void app.sidePending
-    void tick().then(() => {
-      if (log) log.scrollTop = log.scrollHeight
-    })
+    if (app.side !== 'question') return
+    // A tab switch alone should preserve the reader's position.
+    const tail = exchanges.at(-1)
+    if (tail === shown) return
+    if (!shown || !tail?.response) follow = true
+    shown = tail
+    void tick().then(bottom)
   })
   function ask() {
     if (!app.sidePending && app.sideDraft.trim()) app.askSide()
@@ -26,8 +100,8 @@
 </script>
 
 <div class="side-chat">
-  <div class="log" bind:this={log} aria-live="polite">
-    {#if !app.sideHistory.length && !app.sidePending}
+  <div class="log" bind:this={log} aria-live="polite" aria-busy={!!revealing} onscroll={scrolled}>
+    {#if !exchanges.length}
       <div class="blank">
         <MessageCircleQuestion size={27} />
         <strong>{t('顺便问一句', 'Ask a side question')}</strong>
@@ -39,25 +113,31 @@
         </p>
       </div>
     {/if}
-    {#each app.sideHistory as item}
-      <div class="question">{item.question}</div>
-      <div class="answer">
-        <Markdown text={item.response} lang={app.lang} /><span class="copy">
-          <Copy text={item.response} lang={app.lang} />
-        </span>
+    {#each exchanges as item, i}
+      {@const incoming = i === exchanges.length - 1 && item !== initialTail && app.side === 'question'}
+      <div class="question" in:arrive|global={incoming && 'question'}>{item.question}</div>
+      <div class="reply">
+        {#if item.response}
+          <div class="answer" in:arrive={incoming && 'answer'}>
+            <Markdown
+              text={item === revealing ? prefix : item.response}
+              lang={app.lang}
+              streaming={item === revealing}
+            />
+            <span class="copy"><Copy text={item.response} lang={app.lang} /></span>
+          </div>
+        {:else}
+          <div class="running" transition:surface|global={'hint'}>
+            <span class="status-icon">
+              {#if app.sideRetry}<ToolIcon name="Retry" active />{:else}<Mark size={17} active />{/if}
+            </span>
+            <span class="ellipsis">
+              {app.sideRetry || t('正在思考…', 'Thinking…')}
+            </span>
+          </div>
+        {/if}
       </div>
     {/each}
-    {#if app.sidePending}
-      <div class="question">{app.sidePending}</div>
-      <div class="running">
-        <span class="status-icon">
-          {#if app.sideRetry}<ToolIcon name="Retry" active />{:else}<Mark size={17} active />{/if}
-        </span>
-        <span class="ellipsis">
-          {app.sideRetry || t('正在思考…', 'Thinking…')}
-        </span>
-      </div>
-    {/if}
   </div>
   {#if app.sideError}<p class="error">{app.sideError}</p>{/if}
   <div class="entry">
@@ -107,6 +187,7 @@
   .log {
     padding: 13px 18px;
     overflow: auto;
+    overflow-anchor: none;
     overscroll-behavior: contain;
   }
   .blank {
@@ -134,6 +215,18 @@
     max-width: 90%;
     white-space: pre-wrap;
     margin: 6px 0 22px;
+  }
+  /* The outgoing status shares the answer's row during the handoff. */
+  .reply {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    flex: none;
+  }
+  .running,
+  .answer {
+    grid-area: 1 / 1;
+    min-width: 0;
   }
   .answer:hover .copy,
   .copy:has(:global(:focus-visible)) {

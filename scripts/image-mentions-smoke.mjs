@@ -10,8 +10,8 @@ await desktopSmoke(async ({ page, screenshot }) => {
   const prompt = user.locator('.prompt')
   const photos = user.locator('.images [data-image]')
   const links = prompt.locator('.mention[data-image]')
-  const full = '请对比 @图1 和 @图2 的构图。'
-  const reduced = '请对比和 @图1 的构图。'
+  const full = '请对比 \u2007\u2007image-1 和 \u2007\u2007image-2 的构图。'
+  const reduced = '请对比和 \u2007\u2007image-1 的构图。'
   // Exercise both sides of the thumbnail limits with a panorama and a tall capture.
   const sizes = [
     [1152, 144],
@@ -90,6 +90,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
     const numbers = (items) => items.evaluateAll((nodes) => nodes.map((el) => el.dataset.image))
     assert.deepEqual(await numbers(cards), ids)
     assert.deepEqual(await numbers(references), ids)
+    assert.equal(await references.locator('.reference-icon svg').count(), ids.length)
     assert.deepEqual(
       (await cards.locator('.number').allInnerTexts()).map((s) => s.replace(/\D/g, '')),
       ids,
@@ -209,7 +210,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
     .filter({ hasText: 'Local test passed' })
     .waitFor({ timeout: 25000 })
   await photos.nth(1).waitFor()
-  assert.equal(await prompt.innerText(), full)
+  assert.equal(await prompt.innerText(), '请对比 image-1 和 image-2 的构图。')
   await checkImages(photos, links, sizes)
   assert.equal(await files.count(), 0)
   await screenshot('image-mentions-sent')

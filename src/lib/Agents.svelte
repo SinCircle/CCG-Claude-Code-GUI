@@ -12,12 +12,14 @@
     type AgentView,
   } from './agents'
   import { ui, desktop, t } from './session.svelte'
+  import { agentActivity, agentName } from './activity'
   const app = $derived(ui.app)
   import { basename, modelName } from './claude'
   import TaskMetrics from './TaskMetrics.svelte'
+  import SideHeading from './SideHeading.svelte'
   import { disclose } from './motion'
   import { outputText } from './fold/feed'
-  import { toolName } from './fold/detail'
+  import AgentSummary from './AgentSummary.svelte'
   import Timeline from './fold/Timeline.svelte'
   import Markdown from './fold/Markdown.svelte'
   import Copy from './fold/Copy.svelte'
@@ -237,17 +239,10 @@
 
   function name(row: AgentView) {
     if (workflow && row.title && row.type) return workerLabel(row.type, row.title)
-    return agentLabel(row.name, row.title) || t('子代理', 'Subagent')
+    return agentName(row) || t('子代理', 'Subagent')
   }
   function progress(row: AgentView) {
-    if (row.status === 'running') {
-      const live =
-        row.taskId &&
-        app.background.find((item) => item.category === 'agents' && item.target === row.taskId)
-      if (live && live.detail && live.detail !== name(row)) return live.detail
-      const action = agentLabel(row.action)
-      if (action && action !== name(row)) return action
-    }
+    if (row.status === 'running') return agentActivity(row, app.lang).detail
     const text = agentLabel(row.progress)
     if (
       text &&
@@ -260,7 +255,7 @@
       if (/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(text)) return basename(text)
       return text
     }
-    return row.status === 'running' && row.lastTool ? toolName(row.lastTool, app.lang) : ''
+    return ''
   }
   function role(row: AgentView) {
     const type = agentLabel(row.type)
@@ -283,15 +278,6 @@
   function calls(row: AgentView) {
     const n = row.usage?.tool_uses ?? (row.toolCount || (row.key === selected?.key ? archiveTools : 0))
     return n ? n + t(' 次调用', n === 1 ? ' tool call' : ' tool calls') : ''
-  }
-  function subtitle(row: AgentView) {
-    if (row.status !== 'running') return ''
-    const action = progress(row)
-    return action && action !== name(row) && action !== role(row)
-      ? action
-      : row.title !== name(row)
-        ? row.title || ''
-        : ''
   }
   function info(row: AgentView) {
     const values = [
@@ -483,21 +469,17 @@
     <div class="scroll entries" use:keepScroll={'list'}>
       {#each groups as group (group.history)}
         <section class:past={group.history}>
-          {#if group.history}
-            <button
-              class="heading side-row"
-              aria-expanded={historyOpen}
-              onclick={() => (showHistory = !historyOpen)}
-            >
-              <span class="side-chevron"><ChevronRight size={13} /></span>{group.title}
-              <span>{group.entries.length}</span>
-            </button>
-          {:else}
-            <h4 class="heading">{group.title}<span>{group.entries.length}</span></h4>
-          {/if}
+          <SideHeading
+            title={group.title}
+            count={group.entries.length}
+            separated={group.history && groups.length > 1}
+            expanded={historyOpen}
+            ontoggle={group.history ? () => (showHistory = !historyOpen) : undefined}
+          />
           {#each group.history && !historyOpen ? [] : group.entries as { row, depth } (row.key)}
             {@const label = name(row)}
-            {@const line = subtitle(row)}
+            {@const live = row.status === 'running' ? agentActivity(row, app.lang) : undefined}
+            {@const line = live?.detail}
             <button
               class="agent side-row"
               transition:disclose
@@ -506,14 +488,10 @@
               aria-label={[label, status(row), line].filter(Boolean).join(' · ')}
               onclick={() => show(row.key)}
             >
-              <span class="description">
-                <span class="identity">
-                  <span class="title">{label}</span><TaskMetrics task={row} />
-                </span>
-                {#if line}<span class="sub ellipsis">{line}</span>{/if}
-              </span>
-              {@render statusIcon(row)}
-              <span class="side-chevron inspect"><ChevronRight size={13} /></span>
+              <AgentSummary {label} task={row} detail={line} glyph={live?.glyph}>
+                {#if !line || !live?.glyph}{@render statusIcon(row)}{/if}
+                <span class="side-chevron inspect"><ChevronRight size={13} /></span>
+              </AgentSummary>
             </button>
           {/each}
         </section>
@@ -563,26 +541,6 @@
   .entries {
     padding: 16px max(12px, (100% - var(--width)) / 2) 24px;
   }
-  section + .past {
-    margin-top: 16px;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
-  }
-  .heading {
-    margin: 0 0 4px;
-    display: flex;
-    align-items: center;
-    width: 100%;
-    padding: 4px 8px;
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: var(--heading-weight);
-  }
-  .heading span:last-child {
-    margin-left: auto;
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
-  }
   .agents .agent {
     display: flex;
     width: 100%;
@@ -592,50 +550,14 @@
     align-items: start;
     text-align: start;
   }
-  .description {
-    flex: 1;
-    display: grid;
-    gap: 1px;
-    min-width: 0;
-  }
-  .title,
-  h3 {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    white-space: normal;
-    text-wrap: pretty;
-    color: var(--ink);
-    font: var(--ui-font);
-  }
-  .past .agent:not(:hover, :focus-visible) .title {
-    color: var(--muted);
+  .past .agent:not(:hover, :focus-visible) {
+    --agent-title: var(--muted);
   }
   .status,
   .meta,
   .bar {
     display: flex;
     align-items: center;
-  }
-  .identity {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    justify-content: space-between;
-  }
-  .identity .title {
-    min-width: 0;
-  }
-  .meta {
-    flex-wrap: wrap;
-  }
-  .sub {
-    font-size: 12px;
-    line-height: 18px;
-    color: var(--muted);
   }
   .bar {
     flex-wrap: wrap;
@@ -646,6 +568,14 @@
   .bar h3 {
     flex: 1;
     min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-wrap: pretty;
+    color: var(--ink);
+    font: var(--ui-font);
     font-size: 14px;
     font-weight: var(--heading-weight);
     line-height: 22px;
@@ -668,6 +598,7 @@
     --body: 400 13px/20px var(--sans);
   }
   .meta {
+    flex-wrap: wrap;
     gap: 8px;
     color: var(--muted);
     font-size: 12px;

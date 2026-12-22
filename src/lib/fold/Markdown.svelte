@@ -102,16 +102,6 @@
   .prose :global(strong) {
     font-weight: 600;
   }
-  .prose :global(a) {
-    color: inherit;
-    text-decoration-color: var(--subtle);
-    text-underline-offset: 0.22em;
-    cursor: pointer;
-  }
-  .prose :global(a:hover) {
-    color: var(--accent-text);
-    text-decoration-color: currentColor;
-  }
   .prose :global(.inline-image) {
     display: block;
     max-width: 100%;
@@ -155,10 +145,21 @@
   .prose :global(tr > :last-child) {
     padding-right: 0;
   }
-  /* Keep short row labels intact without forcing long labels to overflow. */
-  .prose :global(tr > :first-child:nth-last-child(2)) {
-    min-inline-size: 6.5em;
-    text-wrap: balance;
+  /* Native table layout reads the intrinsic minimum from a block inside the
+     cell. Keep short values whole, but cap the space a long value reserves. */
+  .prose :global(.table-cell) {
+    display: block;
+    --reserve: clamp(7em, 18cqi, 12em);
+    min-inline-size: calc-size(max-content, min(size, var(--reserve)));
+  }
+  .prose :global(.table-cell:has(> code:only-child)) {
+    --reserve: 14em;
+  }
+  @supports not (min-inline-size: calc-size(max-content, size)) {
+    .prose :global(tr > :first-child:nth-last-child(2)) {
+      min-inline-size: 6.5em;
+      text-wrap: balance;
+    }
   }
   .prose :global(th) {
     font-weight: 600;

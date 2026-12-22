@@ -1,20 +1,13 @@
 <script lang="ts">
   import { promptLabel } from './mentions'
+  import { chatWidth, messageSize } from './appearance.svelte'
   import { onMount, tick } from 'svelte'
   import { ArrowDown, X } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   import ActivityBar from './ActivityBar.svelte'
-  import type { CaptionReader } from './activity'
-  let readCaption = $state.raw<CaptionReader>()
-  function followCaption(read: CaptionReader) {
-    readCaption = read
-    return () => {
-      if (readCaption === read) readCaption = undefined
-    }
-  }
   import Composer from './Composer.svelte'
-  import { dockSwap, disclose, surface } from './motion'
+  import { dockSwap, disclose, leaveStatus, surface } from './motion'
   let Approval = $state.raw<typeof import('./Approval.svelte').default>()
   let approvalError = $state('')
   const awaitingApproval = $derived(!!app.approvals.length)
@@ -172,20 +165,30 @@
   }
 </script>
 
-<div class="surface" inert={!!app.side && app.sideExpanded}>
+<div
+  class="surface"
+  inert={!!app.side && app.sideExpanded}
+  style:--width={chatWidth.value + 'px'}
+  style:--message-size={messageSize.value + 'px'}
+>
   <div bind:this={feed} class="scroll" class:pinned class:fadedTop class:fadedBottom onscroll={edges}>
     <div class="content" bind:this={content}>
       {#if app.events.length > 0}
         <div class="thread">
           {#await getTimeline() then component}{@const Timeline = component.default}<Timeline
               cwd={app.cwd}
-              {followCaption}
               shortcuts={!app.panel && !app.sideExpanded}
               oninspect={() => {
                 pinned = false
                 void tick().then(edges)
               }}
               onedit={beginEdit}
+              onsession={(id) => {
+                const row =
+                  app.sessions.find((s) => s.id === id) || app.allSessions.find((s) => s.id === id)
+                if (row) void app.choose(row)
+                else app.fail(t('未找到该会话', 'Session not found'))
+              }}
               editing={app.editing?.id}
               events={app.events}
               lang={app.lang}
@@ -204,7 +207,7 @@
                     app.status === 'starting'
                       ? t('正在连接 Claude Code…', 'Connecting to Claude Code…')
                       : priority || activity(reporting ? 'reporting' : stage)}
-                  <div class="status" class:reporting={reporting && !priority} role="status">
+                  <div class="status" class:reporting role="status" out:leaveStatus>
                     <span class="status-icon">{@render statusIcon()}</span>
                     {#if statusText}<span class="ellipsis" title={priority || undefined}>
                         {statusText}
@@ -215,8 +218,8 @@
             </Timeline>
           {:catch e}<p>{String(e)}</p>{/await}
         </div>
-      {:else}<Recent />{/if}
-      <ActivityBar current={readCaption?.()} />
+      {:else}<div class="welcome" out:leaveStatus><Recent /></div>{/if}
+      <ActivityBar />
     </div>
   </div>
   <div class="dock" bind:this={dock}>
@@ -233,7 +236,7 @@
         <div class="queue">
           {#each app.queue as p, i (p)}<div class="row" transition:disclose>
               <button class="edit" onclick={() => editQueued(i)}>
-                <span class="ellipsis">{promptLabel(p.text, app.lang) || p.files[0]?.name}</span>
+                <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
               </button><button
                 class="icon"
                 aria-label={t('移除', 'Remove')}
@@ -269,6 +272,7 @@
     min-height: 0;
   }
   .scroll {
+    position: relative;
     container-type: inline-size;
     overflow-x: hidden;
     overflow-y: auto;
@@ -309,6 +313,20 @@
     display: flex;
     flex-direction: column;
   }
+  .welcome {
+    display: flex;
+    margin-block: auto;
+  }
+  /* Fade only the empty view inside this chat. Never hold a previous
+     workspace and its input open while switching conversations. */
+  .welcome:global([inert]) {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: min(calc(100% - 2 * var(--gutter)), var(--width));
+    height: fit-content;
+    pointer-events: none;
+  }
   /* Reserve the same trailing space with or without background activity.
      Only the disclosed rows change the height of a pinned transcript. */
   .content:has(> .thread) {
@@ -316,6 +334,7 @@
     padding-bottom: 24px;
   }
   .thread {
+    --body: 400 var(--message-size)/1.6 var(--sans);
     padding: 20px 0 12px;
   }
   .content:has(.status.reporting) {

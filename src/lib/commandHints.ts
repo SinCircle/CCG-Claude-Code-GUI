@@ -14,7 +14,7 @@ export function commandHints(local: Command[], native: Command[], zh: boolean) {
   const extra: Record<string, string> = {
     btw: zh ? '<问题>' : '<question>',
     compact: zh ? '[要保留的内容]' : '[what to keep]',
-    effort: '<low|medium|high|xhigh|max>',
+    effort: '<low|medium|high|xhigh|max|auto>',
     model: zh ? '<模型>' : '<model>',
     autocompact: '[auto|<tokens>]',
   }

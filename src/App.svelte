@@ -3,12 +3,13 @@
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import { traySessions } from './lib/sessionStatus'
+  import { fileDrops } from './lib/fileDrop'
   import { surface } from './lib/motion'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import {
     PanelLeft,
     SquarePen,
-    Settings2,
+    ArrowLeft,
     Minus,
     Square,
     X,
@@ -25,6 +26,9 @@
   import History from './lib/History.svelte'
   import Recent from './lib/Recent.svelte'
   import Dialog from './lib/Dialog.svelte'
+  import Settings from './lib/settings/Settings.svelte'
+  let settingsPage = $state.raw<ReturnType<typeof Settings>>()
+  const settings = $derived(app.panel === 'settings')
   import Chat from './lib/Chat.svelte'
   import SidePanel from './lib/SidePanel.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
@@ -42,6 +46,23 @@
   const overlay = $derived(width < 800 || (!!app.side && width < 1160))
   const drawer = $derived(history && overlay)
   let sidebar = $state.raw<ReturnType<typeof History>>()
+  let settingsOrigin: HTMLElement | null = null
+  $effect.pre(() => {
+    if (settings) {
+      settingsOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    } else if (settingsOrigin) {
+      const from = settingsOrigin
+      settingsOrigin = null
+      void tick().then(() => {
+        if (app.panel) return
+        if (from.isConnected && !from.closest('[inert]')) from.focus({ preventScroll: true })
+        if (document.activeElement === document.body)
+          document
+            .querySelector<HTMLElement>(drawer ? '.settings-link' : '.composer textarea')
+            ?.focus({ preventScroll: true })
+      })
+    }
+  })
   let drawerOrigin: HTMLElement | null = null
   $effect.pre(() => {
     // Capture the editor (including side chat) before inert removes its focus.
@@ -133,6 +154,8 @@
     void tick().then(() => sidebar?.focusSearch(true))
   }
   onMount(() => {
+    const drop = fileDrops()
+    const drops = win?.onDragDropEvent(({ payload }) => void drop(payload))
     const menu = desktop
       ? listen<string>('tray-action', ({ payload }) => {
           if (payload === 'notifications') {
@@ -158,6 +181,7 @@
     return () => {
       osTheme.removeEventListener('change', update)
       void unlisten?.then((f) => f())
+      void drops?.then((f) => f())
       void menu?.then((f) => f())
     }
   })
@@ -170,6 +194,7 @@
     }
     if (e.key === 'Escape' && app.panel) {
       e.preventDefault()
+      if (settings) return void settingsPage?.escape()
       if (app.rewindPending) return
       app.panel === 'trust' ? app.trust(false) : (app.panel = '')
       return
@@ -224,9 +249,21 @@
 </script>
 
 <svelte:window onclick={openLink} onkeydown={shortcuts} bind:innerWidth={width} />
-<div class="layout" class:invisible={app.booting} class:withHistory={history} class:overlay>
+<div
+  class="layout"
+  class:invisible={app.booting}
+  class:withHistory={history}
+  class:overlay
+  class:config={settings}
+>
   <header data-tauri-drag-region>
-    {#if app.view === 'native'}
+    {#if settings}
+      <div class="settings-top" data-tauri-drag-region>
+        <button class="back" onclick={() => settingsPage?.close()}>
+          <ArrowLeft size={16} />{t('返回应用', 'Back to app')}
+        </button>
+      </div>
+    {:else if app.view === 'native'}
       <button class="back" onclick={() => app.leaveNative()}>
         <ChevronLeft size={16} />{t('返回会话', 'Back to chat')}
       </button>
@@ -245,7 +282,11 @@
             <span class="unread-dot" role="img" aria-label={summary}></span>
           {/if}
         </button>
-        <button class="icon" title={t('新会话', 'New chat') + '  Ctrl+N'} onclick={() => app.newChat()}>
+        <button
+          class="icon new-chat"
+          title={t('新会话', 'New chat') + '  Ctrl+N'}
+          onclick={() => app.newChat()}
+        >
           <SquarePen size={17} />
         </button>
       </div>
@@ -256,7 +297,7 @@
       {/if}
     {/if}
     <div class="drag" data-tauri-drag-region></div>
-    {#if app.view === 'chat'}
+    {#if !settings && app.view === 'chat'}
       <button
         class="icon side-button"
         aria-expanded={!!app.side}
@@ -276,9 +317,6 @@
         <TerminalIcon size={17} />
       </button>
     {/if}
-    <button class="icon" title={t('设置', 'Settings') + '  Ctrl+,'} onclick={() => app.show('settings')}>
-      <Settings2 size={18} />
-    </button>
     <div class="sys">
       <button aria-label={t('最小化', 'Minimize')} onclick={() => win?.minimize()}>
         <Minus size={15} />
@@ -301,7 +339,7 @@
       {@const Native = component.default}<Native />
     {:catch e}<p>{String(e)}</p>{/await}
   {:else}
-    <main>
+    <main inert={settings}>
       {#if history}
         {#if overlay}<button
             class="scrim"
@@ -323,8 +361,11 @@
       </div>
     </main>
   {/if}
+  {#if settings}
+    <Settings bind:this={settingsPage} />
+  {/if}
 </div>
-{#if app.panel}{#key app.panel}<Dialog />{/key}{/if}
+{#if app.panel && !settings}{#key app.panel}<Dialog />{/key}{/if}
 <ContextMenu />
 <ImageViewer />
 {#if app.error && !app.panel}
@@ -365,12 +406,39 @@
     visibility: hidden;
   }
   .layout {
+    --settings-width: var(--history-width);
     --history-width: clamp(244px, 25vw, 296px);
     --history-bg: color-mix(in srgb, var(--bg) 42%, var(--hover));
     --history-motion: 210ms var(--ease-out);
     height: 100%;
     display: flex;
     flex-direction: column;
+  }
+  @media (max-width: 699px) {
+    .layout {
+      --settings-width: 58px;
+    }
+  }
+  .settings-top {
+    display: flex;
+    align-items: center;
+    width: var(--settings-width);
+    height: 100%;
+    background: var(--history-bg);
+    box-shadow: inset -1px 0 var(--line);
+  }
+  .settings-top .back {
+    margin: 0 11px;
+  }
+  .config header {
+    background: var(--bg);
+  }
+  @media (max-width: 699px) {
+    .settings-top {
+      width: auto;
+      background: none;
+      box-shadow: none;
+    }
   }
   header {
     height: 48px;
@@ -416,6 +484,24 @@
   }
   .left-actions .icon:hover {
     background: var(--line);
+  }
+  .left-actions:global([data-file-drop]) .new-chat {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  main :global(nav.history)::after {
+    content: '';
+    position: absolute;
+    inset: 5px;
+    pointer-events: none;
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px var(--accent);
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+    opacity: 0;
+    transition: opacity 140ms var(--ease-out);
+  }
+  main :global(nav.history[data-file-drop])::after {
+    opacity: 1;
   }
   .side-button {
     border-radius: 50%;

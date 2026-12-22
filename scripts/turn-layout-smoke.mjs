@@ -103,7 +103,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
         answer: answer.top - process.bottom,
         lines: [...table.querySelectorAll('tbody tr td:first-child')].map((td) => {
           const range = document.createRange()
-          range.selectNodeContents(td)
+          range.selectNodeContents(td.querySelector('.table-cell') || td)
           return range.getClientRects().length
         }),
         overflow: table.scrollWidth - table.clientWidth,

@@ -1,0 +1,335 @@
+<script module lang="ts">
+  import { invoke } from '@tauri-apps/api/core'
+
+  // Explorer integration is opt-in. Share the saved preference and any pending
+  // write across page changes without launching PowerShell to open Settings.
+  const menuKey = 'cf:explorerMenu'
+  let menuEnabled = $state(localStorage.getItem(menuKey) === '1')
+  let menuTarget = $state<boolean>()
+  const menuBusy = $derived(menuTarget !== undefined)
+  let menuFailed = $state(false)
+
+  async function setExplorerMenu(enabled: boolean, chinese: boolean) {
+    if (menuBusy) return
+    menuTarget = enabled
+    menuFailed = false
+    try {
+      const result = await invoke<boolean>('set_explorer_menu', { enabled, chinese })
+      if (result !== enabled) throw new Error('Explorer menu change was not applied')
+      menuEnabled = enabled
+      localStorage.setItem(menuKey, enabled ? '1' : '0')
+    } catch {
+      menuFailed = true
+    } finally {
+      menuTarget = undefined
+    }
+  }
+</script>
+
+<script lang="ts">
+  import { Monitor, Sun, Moon, AlertTriangle, Download, Check, RotateCw } from 'lucide-svelte'
+  import Segmented from '../Segmented.svelte'
+  import RunIcon from '../RunIcon.svelte'
+  import Switch from './Switch.svelte'
+  import { kernel } from '../kernel.svelte'
+  import { chatWidth, messageSize } from '../appearance.svelte'
+  import { ui, t } from '../session.svelte'
+  const app = $derived(ui.app)
+  const appearance = $derived([
+    {
+      label: t('对话宽度', 'Chat width'),
+      setting: chatWidth,
+      choices: [t('较窄', 'Narrow'), t('默认', 'Default'), t('较宽', 'Wide')],
+    },
+    {
+      label: t('正文字号', 'Message text size'),
+      setting: messageSize,
+      choices: [t('较小', 'Small'), t('默认', 'Default'), t('较大', 'Large')],
+    },
+  ])
+  const updateHint = $derived(
+    kernel.message && (kernel.retry || kernel.result === 'updated')
+      ? t(kernel.message[0], kernel.message[1])
+      : kernel.missing
+        ? t(
+            '从 Anthropic 下载并为当前用户安装 Claude Code。',
+            'Download Claude Code from Anthropic and install it for this user.',
+          )
+        : kernel.release?.available
+          ? t('更新到 ', 'Update to ') + kernel.release.latest
+          : '',
+  )
+  const checkHint = $derived(
+    !kernel.info
+      ? t('重新检测 Claude Code', 'Detect Claude Code again')
+      : kernel.checkFailed
+        ? t('检查失败，单击重试', 'Check failed. Click to retry.')
+        : kernel.checking
+          ? t('正在检查更新', 'Checking for updates')
+          : t('检查更新', 'Check for updates'),
+  )
+  let lastMenuClick = -Infinity
+  function changeExplorerMenu() {
+    const now = performance.now()
+    if (menuBusy || now - lastMenuClick < 250) return
+    lastMenuClick = now
+    void setExplorerMenu(!menuEnabled, app.lang === 'zh')
+  }
+</script>
+
+<h2>{t('界面', 'Interface')}</h2>
+<div class="settings-list">
+  <div class="settings-row">
+    <span class="settings-label">{t('界面语言', 'Language')}</span>
+    <Segmented
+      label={t('界面语言', 'Language')}
+      value={app.lang}
+      options={[
+        { value: 'zh', label: '简体中文' },
+        { value: 'en', label: 'English' },
+      ] as const}
+      onchange={(next) => app.setLang(next)}
+    />
+  </div>
+  <div class="settings-row">
+    <span class="settings-label">{t('外观', 'Theme')}</span>
+    <Segmented
+      label={t('外观', 'Theme')}
+      value={app.theme}
+      options={[
+        { value: 'system', label: t('系统', 'System'), icon: Monitor },
+        { value: 'light', label: t('浅色', 'Light'), icon: Sun },
+        { value: 'dark', label: t('深色', 'Dark'), icon: Moon },
+      ]}
+      onchange={(next) => app.setTheme(next)}
+    />
+  </div>
+  {#each appearance as { label, setting, choices }}
+    <div class="settings-row">
+      <span class="settings-label">{label}</span>
+      <Segmented
+        {label}
+        value={setting.value}
+        options={setting.options.map((value, i) => ({ value, label: choices[i], title: value + ' px' }))}
+        onchange={(next) => (setting.value = next)}
+      />
+    </div>
+  {/each}
+</div>
+<h2>Windows</h2>
+<div class="settings-list">
+  <div class="settings-row explorer-menu">
+    <div>
+      <div class="settings-label">{t('资源管理器右键菜单', 'Explorer context menu')}</div>
+      <div class="settings-note">
+        {t('右击文件夹或目录空白处，用 CCG 打开项目。', 'Open a folder in CCG from File Explorer.')}
+      </div>
+    </div>
+    <div class="menu-controls" aria-busy={menuBusy}>
+      <div role="status" id="explorer-status">
+        {#if menuFailed}{t('切换失败', 'Update failed')}{/if}
+      </div>
+      <Switch
+        label={t('资源管理器右键菜单', 'Explorer context menu')}
+        checked={menuTarget ?? menuEnabled}
+        busy={menuBusy}
+        onchange={changeExplorerMenu}
+      />
+    </div>
+  </div>
+  <div class="settings-row notifications">
+    <div>
+      <div class="settings-label">{t('系统通知', 'System notifications')}</div>
+      <div class="settings-note">
+        {t('其他会话完成或需要你处理时通知。', 'When a background chat finishes or needs input.')}
+      </div>
+    </div>
+    <Switch
+      label={t('系统通知', 'System notifications')}
+      checked={app.notifications}
+      onchange={(on) => app.setNotifications(on)}
+    />
+  </div>
+</div>
+<h2>{t('内核更新', 'CLI updates')}</h2>
+<div class="settings-list">
+  <div class="settings-row kernel">
+    <div class="kernel-name">
+      Claude Code
+      <span class="kernel-version ellipsis" title={kernel.info?.path}>
+        {kernel.info?.version.replace(/\s*\(Claude Code\)$/i, '') ||
+          (kernel.missing ? t('未检测到', 'Not found') : kernel.reading ? '…' : '')}
+      </span>
+    </div>
+    <button
+      class="icon kernel-check"
+      disabled={kernel.reading || kernel.updating || kernel.checking}
+      aria-label={checkHint}
+      aria-busy={kernel.checking}
+      title={checkHint}
+      onclick={() => void app.manageCli('check')}
+    >
+      {#if kernel.checking}
+        <RunIcon state="running" label={checkHint} />
+      {:else if kernel.checkFailed}
+        <AlertTriangle size={15} />
+      {:else}
+        <RotateCw size={15} />
+      {/if}
+    </button>
+    <button
+      class="settings-action kernel-update"
+      class:current={kernel.current}
+      disabled={kernel.reading || kernel.updating || kernel.current}
+      aria-busy={kernel.updating}
+      aria-describedby={updateHint ? 'kernel-detail' : undefined}
+      onclick={() => void app.manageCli(kernel.missing ? 'install' : 'update')}
+    >
+      <span class="kernel-status" aria-live="polite" aria-atomic="true">
+        {#if kernel.updating}
+          <RunIcon
+            state="running"
+            label={kernel.installing
+              ? t('正在安装 Claude Code', 'Installing Claude Code')
+              : t('正在更新内核', 'Updating Claude Code')}
+          />
+        {:else if kernel.missing}
+          {#if kernel.retry}
+            <RotateCw size={14} />{t('重试安装', 'Retry install')}
+          {:else}
+            <Download size={14} />{t('一键安装', 'Install CLI')}
+          {/if}
+        {:else if kernel.retry}
+          <RotateCw size={14} />{t('重试', 'Retry')}
+        {:else if kernel.result}
+          <Check size={15} />{kernel.result === 'installed'
+            ? t('已安装', 'Installed')
+            : kernel.result === 'updated'
+              ? t('已更新', 'Updated')
+              : kernel.result === 'current'
+                ? t('已是最新', 'Up to date')
+                : t('未变更', 'No change')}
+        {:else if kernel.reading && !kernel.info}
+          <RunIcon state="running" label={t('正在检测', 'Checking')} />
+        {:else if kernel.release?.available}
+          <span class="ellipsis">{t('更新至 ', 'Update ')}{kernel.release.latest}</span>
+        {:else if kernel.release}
+          <Check size={15} />{t('已是最新', 'Up to date')}
+        {:else}
+          <Download size={14} />{t('更新内核', 'Update CLI')}
+        {/if}
+      </span>
+    </button>
+    {#if updateHint}<span id="kernel-detail" role="tooltip">{updateHint}</span>{/if}
+  </div>
+</div>
+
+<style>
+  #explorer-status:empty {
+    display: none;
+  }
+  .menu-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  #explorer-status {
+    display: flex;
+    font-size: 13px;
+    color: var(--red);
+    white-space: nowrap;
+  }
+  .kernel {
+    position: relative;
+  }
+  .kernel-name {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+  }
+  .kernel-version {
+    flex: 1;
+    height: 20px;
+    line-height: 20px;
+    color: var(--muted);
+    font-size: 13px;
+    margin-left: 5px;
+    font-variant-numeric: tabular-nums;
+    user-select: text;
+  }
+  button.settings-action.kernel-update {
+    flex: 0 0 106px;
+    height: 32px;
+    padding: 4px 8px;
+    font-size: 13px;
+  }
+  button.settings-action.kernel-update.current {
+    background: transparent;
+    color: var(--muted);
+    opacity: 1;
+  }
+  .kernel-status {
+    display: flex;
+    width: 100%;
+    height: 20px;
+    line-height: 20px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  #kernel-detail {
+    position: absolute;
+    z-index: 1;
+    right: 0;
+    bottom: 100%;
+    max-width: min(100%, 300px);
+    padding: 7px 11px;
+    border-radius: 10px;
+    background: var(--ink);
+    color: var(--bg);
+    font: 12px/1.5 var(--sans);
+    pointer-events: none;
+    visibility: hidden;
+    opacity: 0;
+  }
+  .kernel-update:is(:hover, :focus-visible) + #kernel-detail {
+    visibility: visible;
+    opacity: 1;
+    transition-delay: 0.25s;
+  }
+  div.settings-row.kernel {
+    gap: 6px;
+  }
+  .kernel-name {
+    font-weight: 500;
+  }
+  .kernel-version {
+    font-weight: 400;
+  }
+
+  @container settings (max-width: 430px) {
+    div.settings-row:has(:global(.seg)) {
+      align-items: flex-start;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .kernel-name {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .kernel-version {
+      margin: 0;
+    }
+  }
+  @container settings (max-width:325px) {
+    .kernel-name {
+      font-size: 13px;
+    }
+    button.settings-action.kernel-update {
+      flex-basis: 99px;
+    }
+  }
+</style>

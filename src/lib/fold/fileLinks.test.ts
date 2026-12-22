@@ -27,6 +27,59 @@ it('abbreviates standalone inline paths and preserves the original path in the b
   ])
 })
 
+it('keeps full directory targets while displaying only the last folder name', () => {
+  const folders = [
+    'sample-media\\18_preview_cut\\',
+    '项目/导出 结果/',
+    './docs/资料/',
+    '..\\files\\',
+    'D:/studio/My Files/',
+    'D:\\输出\\第一版（最终）\\',
+  ]
+  for (const path of folders) {
+    const code = '`' + path + '`'
+    const label = path.split(/[\\/]/).at(-2)
+    expect(paths(code), code).toEqual([path])
+    expect(html(code)).toContain('title="' + path + '">' + label + '</button>')
+  }
+  expect(paths('[素材](file:///C:/My%20Clips/) 和 [输出](./exports/)')).toEqual([
+    'C:/My Clips/',
+    './exports/',
+  ])
+  expect(paths('输出到 sample-media/03_export/，另见 D:\\work\\clips\\。')).toEqual([
+    'sample-media/03_export/',
+    'D:\\work\\clips\\',
+  ])
+})
+
+it('keeps spaces and punctuation in bracketed inline media titles', () => {
+  const file = '[ABC] 示例片段：第一集 （高清版） [ID123] .mp4'
+  expect(paths('片段 `' + file + '`。')).toEqual([file])
+  expect(paths('`' + file + '.exe`')).toEqual([])
+})
+
+it('does not turn commands, shares, URLs or ordinary slash expressions into folders', () => {
+  for (const path of [
+    'cd ./src/',
+    'mkdir docs/',
+    'rm -rf docs/',
+    'x = src/',
+    'a / b /',
+    'a/b',
+    'https://example.org/dir/',
+    'example.org/dir/',
+    '\\\\server\\share\\',
+    '\\\\?\\C:\\dir\\',
+    '//host/path/',
+    'folder/CON/',
+    'C:\\data:stream\\',
+  ])
+    expect(paths('`' + path + '`'), path).toEqual([])
+  expect(paths('git status ./docs/')).toEqual([])
+  expect(paths('mkdir docs/')).toEqual([])
+  expect(paths('and/or 不会链接 https://example.org/dir/')).toEqual([])
+})
+
 it('links project filenames in code spans without including adjacent explanatory text', () => {
   const pdf = '项目报告-示例数据-2025-01-01.pdf'
   const note = '（1 页 A4，正文约占 70%）'

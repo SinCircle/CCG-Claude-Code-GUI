@@ -1,8 +1,9 @@
 <script lang="ts">
   import { mainShortcut } from '../composer-keys'
   import { mentions } from '../mentions'
-  import { disclose } from '../motion'
+  import { disclose, showTool } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
+  import References from '../References.svelte'
   import { untrack, type Snippet } from 'svelte'
   import { ChevronDown, CircleAlert, Pencil } from 'lucide-svelte'
   import { failureLabel } from '../turnFailure'
@@ -15,7 +16,7 @@
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
   import { directTools, disclosureKeys, processLabel, type TimelineRow } from './turns'
   import { timeDividers, timeLabel } from './time'
-  import type { FollowCaption } from '../activity'
+  import { localScroll } from './localScroll'
 
   let {
     events,
@@ -28,9 +29,9 @@
     shortcuts = true,
     cwd = '',
     oninspect,
+    onsession,
     onedit,
     editing,
-    followCaption,
     children,
   }: {
     events: any[]
@@ -43,9 +44,9 @@
     shortcuts?: boolean
     cwd?: string
     oninspect?: () => void
+    onsession?: (id: string) => void
     onedit?: (uuid: string) => void
     editing?: string
-    followCaption?: FollowCaption
     children?: Snippet<[inGroup: boolean, reporting: boolean, statusIcon: Snippet]>
   } = $props()
   const feed = new Feed(untrack(() => embedded))
@@ -86,7 +87,8 @@
     const tail = !embedded && busy && !editing ? displayed.at(-1) : undefined
     if (tail?.kind === 'assistant' && !tail.error && !tail.completion) return tail
   })
-  const liveGroup = $derived(liveGroupFor(displayed, busy))
+  // An edit hides the tail. The last visible historical tool is never live.
+  const liveGroup = $derived(liveGroupFor(rows, busy && !editing))
   const dividers = $derived(embedded ? undefined : timeDividers(rows, start))
   let today = $state.raw(new Date())
   $effect(() => {
@@ -145,7 +147,11 @@
 
 <svelte:window onkeydown={toggleAll} />
 {#snippet statusIcon()}
-  {#if retrying}<ToolIcon name="Retry" active />{:else}<Mark size={18} active />{/if}
+  {#if retrying}
+    <span class="retry-icon" use:showTool><ToolIcon name="Retry" active /></span>
+  {:else}
+    <Mark size={18} active />
+  {/if}
 {/snippet}
 {#snippet entry(row: Row)}
   {#if row.kind === 'group'}
@@ -155,7 +161,6 @@
       {cwd}
       {lang}
       {oninspect}
-      {followCaption}
       live={row === liveGroup}
       status={row === liveGroup ? status : undefined}
       retrying={row === liveGroup && retrying}
@@ -178,29 +183,14 @@
     {/if}
   {:else}
     {@const userText =
-      row.kind === 'user' ? mentions(row.text, true, row.images?.length, lang) : undefined}
+      row.kind === 'user' ? mentions(row.text, true, row.images?.length, row.imageNames) : undefined}
     <article class:user={row.kind === 'user'} class:error={row.error}>
       {#if row.kind === 'user'}
         {#if row.images?.length}
-          <ImageStrip files={row.images} {lang} />
+          <ImageStrip files={row.images} names={row.imageNames} {lang} />
         {/if}
-        {#if row.text}<div class="prompt">
-            {#each userText?.parts || [] as part}{#if part.image}<button
-                  type="button"
-                  class="file-link mention"
-                  data-image-ref
-                  title={zh ? '查看图片' : 'View image'}
-                  data-image={part.image}
-                >
-                  {part.label}
-                </button>{:else if part.path}<button
-                  class="file-link mention"
-                  type="button"
-                  data-file-path={part.path}
-                  title={part.path}
-                >
-                  {part.label}
-                </button>{:else}{part.label}{/if}{/each}
+        {#if row.text && userText}<div class="prompt">
+            <References parts={userText.parts} {onsession} />
           </div>{/if}
       {:else}
         <Markdown text={row.text} {lang} {cwd} streaming={row === liveReply && row !== initialTail} />
@@ -217,7 +207,11 @@
               <Pencil size={14} />
             </button>
           {/if}
-          {#if row.text}<Copy {lang} text={userText?.value ?? row.text} />{/if}
+          {#if row.text}<Copy
+              {lang}
+              text={userText?.parts.map((part) => (part.quote ? part.raw : part.label)).join('') ??
+                row.text}
+            />{/if}
         </div>
       {/if}
     </article>
@@ -253,15 +247,17 @@
         </button>
         {#if open}
           {@const tools = directTools(row)}
-          <div class="process-body" class:direct={!!tools} transition:disclose>
+          <div class="fold-body process-body" class:direct={!!tools} use:localScroll transition:disclose>
             {#if tools}
               {#each tools as item}
                 <Tool {lang} {cwd} {item} {oninspect} />
               {/each}
             {:else}
-              {#each row.rows as detail (detail.key)}
-                {@render entry(detail)}
-              {/each}
+              <div class="process-rows">
+                {#each row.rows as detail (detail.key)}
+                  {@render entry(detail)}
+                {/each}
+              </div>
             {/if}
           </div>
         {/if}
@@ -274,6 +270,9 @@
 </div>
 
 <style>
+  .retry-icon {
+    display: grid;
+  }
   .timeline {
     display: flex;
     flex-direction: column;
@@ -288,18 +287,50 @@
     padding-left: 12px;
     --body: 400 13.5px/1.6 var(--sans);
   }
-  .process {
+  /* Only the outer disclosure scrolls. Keep the header above its viewport
+     and let nested tool groups share the same scroll position. */
+  .timeline > :global(section) {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
+    max-height: 50dvh;
+  }
+  .timeline > :global(section > .summary) {
+    flex: none;
+  }
+  .timeline > :global(section > .fold-body) {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .timeline > :global(section > .fold-body.more-above) {
+    --fold-top: 12px;
+  }
+  .timeline > :global(section > .fold-body.more-below) {
+    --fold-bottom: 12px;
+  }
+  .timeline > :global(section > .fold-body:is(.more-above, .more-below)) {
+    mask-image: linear-gradient(
+      transparent,
+      black var(--fold-top, 0px),
+      black calc(100% - var(--fold-bottom, 0px)),
+      transparent
+    );
   }
   /* Svelte marks the outgoing frame inert during its outro. Leave its
      header in place until the final summary can occupy that same line. */
-  .timeline > :global(section:has(> .preview-frame[inert]) + .process) {
+  .timeline > :global(section:has(> .fold-body > .preview-frame[inert]) + .process) {
     display: none;
   }
   .process:has(> .summary[aria-expanded='false']) + article:not(.user) {
     margin-top: -4px;
   }
-  .process-body {
+  .process-body:not(.direct) {
+    /* Preserve the copy gutter inside the scrollable area. */
+    margin-inline-start: -30px;
+    padding-inline-start: 30px;
+  }
+  .process-rows,
+  .process-body.direct {
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -309,7 +340,9 @@
   }
   .process-body.direct {
     gap: 6px;
-    margin-block: 6px 2px;
+    /* Tool buttons extend 3px above and below their text line. */
+    margin-block: 3px 0;
+    padding-block: 3px;
     padding-left: 9px;
   }
   .time-divider {
@@ -366,11 +399,6 @@
     padding: 10px 16px;
     max-width: 100%;
     box-sizing: border-box;
-  }
-  button[data-image-ref] {
-    cursor: zoom-in;
-    white-space: nowrap;
-    user-select: all;
   }
   .actions {
     position: absolute;

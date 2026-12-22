@@ -1,0 +1,185 @@
+//! Shared local I/O for Claude settings. Callers choose fixed relative names.
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read, Write},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Component, Path, PathBuf},
+    ptr::null,
+    sync::Mutex,
+};
+use windows::core::HSTRING;
+use windows_sys::Win32::{
+    Storage::FileSystem::{
+        GetDriveTypeW, GetFileInformationByHandle, MoveFileExW, ReplaceFileW,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_WRITE_THROUGH,
+    },
+    System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE},
+};
+
+pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
+const INVALID: &str = "invalid_path";
+
+fn local(path: &Path) -> Result<PathBuf, String> {
+    if path.components().any(|p| p == Component::ParentDir) {
+        return Err(INVALID.into());
+    }
+    let path = crate::documents::resolve("", path.to_str().ok_or(INVALID)?)?;
+    let root = path.ancestors().last().ok_or(INVALID)?;
+    match unsafe { GetDriveTypeW(HSTRING::from(root.as_os_str()).as_ptr()) } {
+        DRIVE_FIXED | DRIVE_RAMDISK | DRIVE_REMOVABLE => Ok(path),
+        _ => Err(INVALID.into()),
+    }
+}
+
+// Open components in order without following links. Keep these handles alive
+// without FILE_SHARE_DELETE so a directory cannot be swapped out mid-operation.
+fn lock_dirs(dir: &Path, create: bool) -> Result<Option<Vec<File>>, String> {
+    let mut handles = Vec::new();
+    let mut path = dir.ancestors().last().ok_or(INVALID)?.to_owned();
+    for part in dir.strip_prefix(&path).map_err(|_| INVALID)? {
+        path.push(part);
+        let open = || {
+            OpenOptions::new()
+                .access_mode(0)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&path)
+        };
+        let file = match open() {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if !create {
+                    return Ok(None);
+                }
+                fs::create_dir(&path).map_err(|_| "write_failed")?;
+                open().map_err(|_| INVALID)?
+            }
+            Err(_) => return Err(INVALID.into()),
+        };
+        let meta = file.metadata().map_err(|_| INVALID)?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(INVALID.into());
+        }
+        handles.push(file);
+    }
+    Ok(Some(handles))
+}
+
+pub(crate) fn config_dir() -> Result<PathBuf, String> {
+    let projects = crate::history::projects().map_err(|_| INVALID)?;
+    let root = local(projects.parent().ok_or(INVALID)?)?;
+    lock_dirs(&root, false)?;
+    Ok(root)
+}
+
+pub(crate) fn project_dir(cwd: &str) -> Result<PathBuf, String> {
+    let root = local(Path::new(cwd))?;
+    lock_dirs(&root, false)?.ok_or("not_found")?;
+    Ok(root)
+}
+
+pub(super) fn names(dir: &Path) -> Result<Vec<String>, String> {
+    let dir = local(dir)?;
+    let Some(_lock) = lock_dirs(&dir, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut names: Vec<_> = fs::read_dir(&dir)
+        .map_err(|_| "read_failed")?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort_unstable();
+    Ok(names)
+}
+
+pub(super) fn open(path: &Path) -> Result<Option<File>, String> {
+    let path = local(path)?;
+    let Some(_lock) = lock_dirs(path.parent().ok_or(INVALID)?, false)? else {
+        return Ok(None);
+    };
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("read_failed".into()),
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || info.nNumberOfLinks != 1
+    {
+        return Err(INVALID.into());
+    }
+    Ok(Some(file))
+}
+
+pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
+    let Some(file) = open(path)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "read_failed")?;
+    if bytes.len() > MAX_BYTES {
+        return Err("too_large".into());
+    }
+    if bytes.contains(&0) {
+        return Err("not_utf8".into());
+    }
+    Ok(Some(String::from_utf8(bytes).map_err(|_| "not_utf8")?))
+}
+
+pub(crate) fn write(path: &Path, original: Option<&str>, content: &str) -> Result<(), String> {
+    static WRITES: Mutex<()> = Mutex::new(());
+    let _guard = WRITES.lock().map_err(|_| "write_failed")?;
+    if content.len() > MAX_BYTES {
+        return Err("too_large".into());
+    }
+    if content.contains('\0') {
+        return Err("not_utf8".into());
+    }
+    let path = local(path)?;
+    let dir = path.parent().ok_or(INVALID)?;
+    let _lock = lock_dirs(dir, original.is_none())?.ok_or("conflict")?;
+    let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|_| "write_failed")?;
+    let temp = dir.join(format!(".ccg-{id:?}.tmp"));
+    let mut file = File::create_new(&temp).map_err(|_| "write_failed")?;
+    let result = (|| {
+        file.write_all(content.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "write_failed")?;
+        drop(file);
+        if read(&path)?.as_deref() != original {
+            return Err("conflict".into());
+        }
+        // Both paths have already passed local(), which rules out UNC,
+        // verbatim paths and parent components. Allow long project names.
+        let wide = |p: &Path| HSTRING::from(format!(r"\\?\{}", p.display()).as_str());
+        let dest = wide(&path);
+        let src = wide(&temp);
+        // ReplaceFile keeps the destination's ACLs and fails if it disappeared.
+        // MoveFileEx without REPLACE_EXISTING can only create a new file.
+        let ok = unsafe {
+            if original.is_some() {
+                ReplaceFileW(dest.as_ptr(), src.as_ptr(), null(), 0, null(), null())
+            } else {
+                MoveFileExW(src.as_ptr(), dest.as_ptr(), MOVEFILE_WRITE_THROUGH)
+            }
+        };
+        if ok == 0 {
+            return Err("write_failed".into());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}

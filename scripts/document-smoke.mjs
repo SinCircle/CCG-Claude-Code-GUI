@@ -102,16 +102,15 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   await input.press('Tab')
   await mark.waitFor()
   assert.equal(await mark.getAttribute('title'), 'docs/session state.js')
-  assert.equal(await input.inputValue(), prefix + '@session state.js ' + tail)
-  assert.equal(
-    await input.evaluate((el) => el.selectionStart),
-    prefix.length + '@session state.js '.length,
-  )
+  const slot = '\u2007\u2007'
+  const firstReference = prefix + slot + 'session state.js '
+  assert.equal(await input.inputValue(), firstReference + tail)
+  assert.equal(await input.evaluate((el) => el.selectionStart), firstReference.length)
 
   // Insert the absolute CLI spelling at the current caret, without touching the OS clipboard.
   const notesPath = join(docs, 'review notes.md')
   await page.keyboard.insertText('@"' + notesPath + '" ')
-  const display = prefix + '@session state.js @review notes.md ' + tail
+  const display = firstReference + slot + 'review notes.md ' + tail
   const paths = ['docs/session state.js', notesPath]
   const attributes = (rows, attr) =>
     rows.evaluateAll((nodes, key) => nodes.map((node) => node.getAttribute(key)), attr)
@@ -129,7 +128,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const links = page.locator('.thread .prose .file-link')
   await links.nth(readdirSync(docs).length - 1).waitFor({ timeout: 25000 })
   await page.locator('.thread .status').waitFor({ state: 'hidden' })
-  assert.equal(await prompt.innerText(), display)
+  assert.equal(await prompt.innerText(), display.replaceAll(slot, ''))
   assert.deepEqual(await attributes(prompt.locator('.file-link'), 'data-file-path'), paths)
 
   assert.deepEqual(await decoration(prompt.locator('.file-link')), inputDecoration)

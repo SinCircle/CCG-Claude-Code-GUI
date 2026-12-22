@@ -1,6 +1,8 @@
 import { kernel } from './kernel.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
+import { archivedSessions, isSavedSession, setArchived, setPinned } from './historyPreferences'
 import { promptLabel } from './mentions'
+import { forgetImageNames, imageNames, rememberImageNames } from './imageNames'
 import { documentAction, type Preview } from './documentTypes'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -19,6 +21,8 @@ import { retryCause, retryReason } from './retry'
 import { failureDetail, failureLabel, turnFailed } from './turnFailure'
 import {
   globalBypassConfirmed,
+  projectEffort,
+  rememberEffort,
   projectPermission,
   rememberPermission,
   readToolbar,
@@ -27,7 +31,6 @@ import {
 import { noticeText } from './noticeText'
 import {
   editablePrompt,
-  commandText,
   internalPrompt,
   normalize,
   messageFor,
@@ -59,6 +62,7 @@ const navigation = $state({
   scope: '',
 })
 let savedSessions = $state.raw<Session[]>([])
+let recycling = $state('')
 let historySeq = 0
 let sequence = 0
 let viewKey = 0
@@ -287,7 +291,7 @@ class Workspace {
   private historyDraft = $state('')
   private publishDraft() {
     this.historyDraft = (
-      promptLabel(this.draft.text, this.lang).trim() ||
+      promptLabel(this.draft.text, this.draft.files).trim() ||
       this.draft.files[0]?.name ||
       this.sideDraft.trim()
     ).slice(0, 72)
@@ -356,6 +360,7 @@ class Workspace {
   private initialSettings = $state(false)
   private landingPath = ''
   private retriedIdleExit = false
+  private retriedStartup = false
   get settingUp() {
     return this.checkingTrust || this.status === 'starting' || this.initialSettings
   }
@@ -420,6 +425,7 @@ class Workspace {
   private savedLevels: Record<string, string> = {}
   private initialLevels = new Map<string, string>()
   actualEffort = $state('')
+  private effortRetried = false
   modelWindow = $derived(
     contextUsage(this.events, this.usage, this.context ?? this.summary, this.actualModel),
   )
@@ -441,13 +447,16 @@ class Workspace {
     return preview
   }
   async openDocument(path: string) {
-    if (documentAction(path) === 'open') return this.openExternal(path)
+    const initial = documentAction(path)
+    if (initial === 'directory') return this.openDirectory(path)
+    if (initial === 'open') return this.openExternal(path)
     const seq = ++this.documentSeq
     const cwd = this.cwd
     try {
       const preview = await invoke<Preview>('preview_document', { path, cwd })
       if (seq !== this.documentSeq || this !== active || cwd !== this.cwd) return
       const action = documentAction(path, preview.kind)
+      if (action === 'directory') return this.openDirectory(path)
       if (action === 'reveal') return this.revealDocument(path)
       if (action === 'open') return this.openExternal(path)
       this.selection = { path: preview.path, initial: preview }
@@ -456,6 +465,15 @@ class Workspace {
       if (seq !== this.documentSeq || this !== active) return
       if (reason === 'read_failed' || reason === 'access_denied') return this.revealDocument(path)
       this.fileError(reason)
+    }
+  }
+  private async openDirectory(path: string) {
+    const seq = ++this.documentSeq
+    try {
+      await invoke('open_directory', { path, cwd: this.cwd })
+    } catch {
+      if (seq !== this.documentSeq || this !== active) return
+      this.fail(t('无法打开文件夹，请确认路径仍然有效。', 'Could not open this folder. Check the path.'))
     }
   }
   private fileError(reason: unknown) {
@@ -539,6 +557,14 @@ class Workspace {
   private forkSource = ''
   private resumeAt = ''
   private outgoing = new Map<string, Prompt>()
+  // A new chat can receive its CLI session ID after the first successful send.
+  private pendingImageNames = new Map<string, (string | undefined)[]>()
+  private identifySession(id?: string) {
+    if (!id) return
+    this.id = id
+    for (const [uuid, names] of this.pendingImageNames) rememberImageNames(id, uuid, names)
+    this.pendingImageNames.clear()
+  }
   private pending = new Map<string, Pending>()
   private buf: any[] = []
   private scheduled = 0
@@ -547,6 +573,9 @@ class Workspace {
   private watchdog = 0
   private trusted() {
     return this.knownTrusted || load('trust:' + normalize(this.cwd)) === '1'
+  }
+  get settingsCwd() {
+    return this.view === 'chat' && this.trusted() ? this.cwd : ''
   }
   setLang(x: Lang) {
     this.lang = x
@@ -644,7 +673,7 @@ class Workspace {
     if (launch.mode === 'continue' || launch.id) {
       const target = launch.id
         ? this.sessions.find((x) => x.id === launch.id || x.title === launch.id)
-        : this.sessions.find((s) => !s.id.startsWith('draft:'))
+        : this.sessions.find((s) => isSavedSession(s.id) && !archivedSessions.has(s.id))
       if (target) await this.enter(target.cwd || launch.cwd, target)
       else if (launch.id) {
         this.scope = ''
@@ -663,11 +692,10 @@ class Workspace {
     try {
       const list = await invoke<Session[]>('list_sessions', { cwd: null })
       if (seq === historySeq) {
-        savedSessions = list.map((s) =>
-          s.title.includes('@') || s.title.includes('[Image #')
-            ? { ...s, title: promptLabel(s.title, this.lang) }
-            : s,
-        )
+        savedSessions = list.map((s) => {
+          const title = promptLabel(s.title)
+          return title === s.title ? s : { ...s, title }
+        })
         for (const w of [active, ...parked]) {
           const row = savedSessions.find((s) => s.id === w.id)
           if (row?.named) w.title = row.title
@@ -754,6 +782,60 @@ class Workspace {
     }, 60000)
   }
   private idleTimer = 0
+  get removing() {
+    return !!recycling && this.id === recycling
+  }
+  canRemoveSession(id: string) {
+    if (recycling || active.loading || !isSavedSession(id) || !savedSessions.some((s) => s.id === id))
+      return false
+    return ![active, ...parked].some(
+      (w) =>
+        w.forkSource === id ||
+        (w.id === id &&
+          (w.view === 'native' || w.occupied() || w.stopping || w.rewindPending || w.waitingForInput)),
+    )
+  }
+  async deleteSession({ id, cwd, title }: Session) {
+    if (!this.canRemoveSession(id)) return
+    const yes = await confirm(
+      t(
+        `将「${title}」的本地 Claude Code 会话记录移到回收站？项目文件不受影响。`,
+        `Move the local Claude Code transcript for “${title}” to the Recycle Bin? Project files will be kept.`,
+      ),
+      {
+        title: t('删除会话', 'Delete chat'),
+        kind: 'warning',
+        okLabel: t('移到回收站', 'Move to Recycle Bin'),
+        cancelLabel: t('取消', 'Cancel'),
+      },
+    )
+    if (!yes) return
+    // A background turn can start while the native dialog is open.
+    if (!this.canRemoveSession(id))
+      return active.fail(t('会话状态已变化，未删除。', 'Chat state changed. Nothing was deleted.'))
+    const target = [active, ...parked].find((w) => w.id === id)
+    recycling = id
+    try {
+      await target?.disconnect()
+      await invoke('recycle_session', { id, cwd })
+      forgetImageNames(id)
+      // Invalidate any list fetched before the move, including on window focus.
+      ++historySeq
+      this.historyLoading = false
+      savedSessions = savedSessions.filter((s) => s.id !== id)
+      setArchived(id, false)
+      setPinned(id, false)
+      target?.acknowledge()
+    } catch (error) {
+      active.fail(error)
+      return
+    } finally {
+      recycling = ''
+      if (target === active && savedSessions.some((s) => s.id === id)) target.ensureConnected()
+    }
+    if (target === active) await target.enter(cwd)
+    parked = parked.filter((w) => w.id !== id)
+  }
   async choose(s: Session) {
     if (this.loading) return
     if (!this.isCurrent(s.id)) await this.enter(s.cwd, s)
@@ -761,6 +843,7 @@ class Workspace {
     if (innerWidth < 800 || (active.side && innerWidth < 1160)) this.historyOpen = false
   }
   async enter(cwd: string, s?: Session) {
+    if (recycling && (this.removing || s?.id === recycling)) return
     if (!cwd) return this.fail(t('原工作目录不可用', 'Working directory unavailable'))
     if (this.rewindPending || this !== active || this.view === 'native' || (s && this.isCurrent(s.id)))
       return
@@ -778,6 +861,7 @@ class Workspace {
         next.cwd = cwd
         next.restorePermission()
         if (!same) next.restoreModel(projectModels.get(project))
+        next.effort = projectEffort(cwd, load) || next.effort
         next.id = next.initialId = s?.id || ''
         next.updated = s?.updated ?? Date.now()
         next.title = s?.title || ''
@@ -842,15 +926,25 @@ class Workspace {
     }
   }
   toolbar = $state.raw<Toolbar>()
-  private recordModel(effort: string) {
-    if (this.view !== 'chat' || !this.actualModel) return
-    const model = this.model || this.actualModel
+  private supportsEffort(level: string) {
     const option =
-      this.models.find((m) => m.value === model) ||
+      this.models.find((m) => m.value === (this.model || this.actualModel)) ||
       this.models.find((m) => m.resolvedModel === this.actualModel)
-    this.confirmedModel.model = model
+    return option?.supportsEffort !== false && (option?.supportedEffortLevels?.includes(level) ?? true)
+  }
+  private selectedEffort() {
     // Ultracode is a separate CLI setting, not an --effort value.
-    this.confirmedModel.effort = option?.supportsEffort === false || effort === 'ultracode' ? '' : effort
+    return (
+      this.effort ||
+      (this.actualEffort !== 'ultracode' && this.supportsEffort(this.actualEffort)
+        ? this.actualEffort
+        : '')
+    )
+  }
+  private recordModel() {
+    if (this.view !== 'chat' || !this.actualModel) return
+    this.confirmedModel.model = this.model || this.actualModel
+    this.confirmedModel.effort = this.selectedEffort()
   }
   private restoreModel(selection?: ModelSelection) {
     if (!selection?.model) return
@@ -898,10 +992,13 @@ class Workspace {
           !/^<(task-notification|local-command-)/.test(this.promptText(m)) &&
           (this.promptText(m) || m.message?.content?.some?.((b: any) => b.type === 'image')),
       )
-      .map((m) => ({
-        id: m.uuid,
-        title: commandText(this.promptText(m)).slice(0, 80) || t('图片', 'Image'),
-      }))
+      .map((m) => {
+        const prompt = editablePrompt(m, this.lang)
+        return {
+          id: m.uuid,
+          title: promptLabel(prompt.text, prompt.files).slice(0, 80) || t('图片', 'Image'),
+        }
+      })
   }
   private promptText(m: any) {
     let c = m.message?.content
@@ -937,6 +1034,7 @@ class Workspace {
     connections.delete(generation)
     this.generation = ++sequence
     this.outgoing.clear()
+    this.pendingImageNames.clear()
     this.flush()
     clearTimeout(this.idleTimer)
     clearTimeout(this.watchdog)
@@ -944,11 +1042,13 @@ class Workspace {
     this.status = 'off'
     this.checkingTrust = false
     this.landingPath = ''
+    this.retriedStartup = false
     this.initialSettings = false
     this.waiting = []
     this.connectingSend = false
     this.configuring = false
     this.choice = {}
+    this.effortRetried = false
     this.contextBusy = false
     this.mcpBusy = false
     this.tasks = {}
@@ -1019,7 +1119,7 @@ class Workspace {
       active.prepare()
   }
   async connect(next?: () => void) {
-    if (this.view === 'native' || exiting) return
+    if (this.view === 'native' || this.removing || exiting) return
     if (this.status === 'ready') {
       next?.()
       return
@@ -1118,12 +1218,19 @@ class Workspace {
       if (generation !== this.generation || seq !== this.prefSeq) return
       this.actualModel = r?.applied?.model || this.actualModel
       this.actualEffort = r?.applied?.ultracode ? 'ultracode' : r?.applied?.effort || ''
-      if (r?.applied?.model) this.recordModel(r.applied.effort || '')
+      if (r?.applied?.model) this.recordModel()
+      if (this.actualEffort === this.effort) this.effortRetried = false
       this.configuredModel = r?.configuredModel || ''
       this.savedLevels = r?.levels || {}
-      if (!this.effort && this.actualModel && !this.initialLevels.has(this.actualModel))
+      if (
+        !this.effort &&
+        this.actualModel &&
+        this.actualEffort !== 'ultracode' &&
+        !this.initialLevels.has(this.actualModel)
+      )
         this.initialLevels.set(this.actualModel, this.actualEffort)
       this.bypassDisabled = r?.disableBypass === 'disable'
+      if (!this.configuring && this.needsEffortSync()) await this.applyChoices()
     } catch {
       // Older CLI versions still report the model when the first turn starts.
     } finally {
@@ -1163,73 +1270,105 @@ class Workspace {
     const model = this.actualModel.toLowerCase().replace(/\[1m\]$/, '')
     return this.savedLevels[model] || this.initialLevels.get(this.actualModel) || null
   }
+  private setEffort(level: string) {
+    return this.control({
+      subtype: 'apply_flag_settings',
+      settings: { effortLevel: level || this.savedLevel() },
+    })
+  }
+  private needsEffortSync() {
+    // Reassert once per mismatch. A policy or model cap can keep the applied
+    // level below the selection even after a successful settings write.
+    return (
+      this.status === 'ready' &&
+      !this.effortRetried &&
+      !!this.effort &&
+      !!this.actualEffort &&
+      this.actualEffort !== 'ultracode' &&
+      this.actualEffort !== this.effort &&
+      this.supportsEffort(this.effort)
+    )
+  }
   async configure(key: 'model' | 'permission' | 'effort', value: string) {
     if (this.status !== 'ready') {
       void this.connect(() => void this.configure(key, value))
       return
     }
-    // A model change restores its saved effort. Keep only the latest model
-    // and any effort chosen after it, even when the CLI is still replying.
-    if (key === 'model') this.choice = { model: value }
-    if (key === 'effort') this.choice = { ...this.choice, effort: value }
+    // Coalesce rapid changes independently, even while the CLI is replying.
+    if (key !== 'permission') this.choice = { ...this.choice, [key]: value }
     if (this.configuring) return
+    await this.applyChoices(key === 'permission' ? value : undefined)
+  }
+  private async applyChoices(permission?: string) {
     const generation = this.generation
     this.configuring = true
-    this.error = ''
+    if (permission || this.choice.model !== undefined || this.choice.effort !== undefined)
+      this.error = ''
     try {
-      if (key === 'permission') {
-        const r = await this.control({ subtype: 'set_permission_mode', mode: value })
+      if (permission) {
+        const r = await this.control({ subtype: 'set_permission_mode', mode: permission })
         if (generation !== this.generation) return
-        this.permission = r?.mode || value
+        this.permission = r?.mode || permission
         this.modeOverride = this.permission
-        if (this.permission === value) rememberPermission(value, this.cwd, save)
+        if (this.permission === permission) rememberPermission(permission, this.cwd, save)
       }
       let changedModel = false
-      while (this.choice.model !== undefined || this.choice.effort !== undefined) {
+      while (
+        this.choice.model !== undefined ||
+        this.choice.effort !== undefined ||
+        this.needsEffortSync()
+      ) {
         const { model, effort } = this.choice
         if (model !== undefined) {
+          const previous = this.selectedEffort()
           const target = model && model !== 'default' ? model : this.configuredModel || 'default'
           const r = await this.control({ subtype: 'set_model', model: target })
           if (generation !== this.generation) return
           this.model = model === 'default' ? '' : model
           this.actualModel =
             r?.model || this.models.find((m) => m.value === model)?.resolvedModel || model
-          this.recordModel('')
+          this.effort = previous
+          this.actualEffort = ''
+          this.effortRetried = false
+          this.recordModel()
           changedModel = true
           this.context = null
           this.summary = null
-          if (this.effort) {
-            await this.control({
-              subtype: 'apply_flag_settings',
-              settings: { effortLevel: this.savedLevel() },
-            })
-            if (generation !== this.generation) return
-            this.effort = ''
-          }
         } else if (effort !== undefined) {
           const level = effort === 'default' || effort === 'auto' ? '' : effort
-          await this.control({
-            subtype: 'apply_flag_settings',
-            settings: { effortLevel: level || this.savedLevel() },
-          })
+          await this.setEffort(level)
           if (generation !== this.generation) return
+          this.effortRetried = true
           this.effort = level
           this.actualEffort = level
-          this.recordModel(level)
+          this.recordModel()
+          rememberEffort(this.cwd, level, save)
+        } else {
+          // A failed automatic correction must not discard a new manual
+          // selection that arrived while waiting for the CLI.
+          this.effortRetried = true
+          try {
+            await this.setEffort(this.effort)
+          } catch (e) {
+            if (generation !== this.generation) return
+            if (this.choice.model === undefined && this.choice.effort === undefined) this.fail(e)
+            continue
+          }
+          if (generation !== this.generation) return
         }
         await this.syncSettings()
         if (generation !== this.generation) return
         if (model !== undefined && this.choice.model === model)
           this.choice = { effort: this.choice.effort }
-        else if (model === undefined && this.choice.model === undefined && this.choice.effort === effort)
-          this.choice = {}
+        else if (model === undefined && this.choice.effort === effort)
+          this.choice = this.choice.model === undefined ? {} : { model: this.choice.model }
       }
       if (changedModel) void this.refreshContext()
     } catch (e) {
       if (generation === this.generation) {
         this.choice = {}
         this.fail(
-          key === 'permission'
+          permission
             ? t(
                 'Claude Code 未允许切换到此权限模式，已保留当前模式。',
                 'Claude Code did not allow this permission change. Your previous mode is still active.',
@@ -1318,6 +1457,7 @@ class Workspace {
     }
   }
   async submit(queue = false) {
+    if (this.removing) return
     const prompt = $state.snapshot(this.draft)
     if (!prompt.text.trim() && !prompt.files.length) return
     if (this.editing) {
@@ -1382,23 +1522,31 @@ class Workspace {
     const generation = this.generation
     const message = messageFor(prompt, uuid, this.id, steer)
     const initialTitle = this.title
+    const label = promptLabel(prompt.text, prompt.files).trim()
     if (!this.title) {
-      const label = promptLabel(prompt.text, this.lang).trim()
       this.title = (label || prompt.files[0]?.name || '').split(/[\r\n]/, 1)[0].slice(0, 72)
-      if (!this.id && !this.fork) this.titleSeed = label.slice(0, 1000)
+      // The separate CLI title request must not disclose local image names.
+      if (!this.id && !this.fork) this.titleSeed = promptLabel(prompt.text).trim().slice(0, 1000)
     }
     this.outgoing.set(uuid, prompt)
     try {
       await this.send(message)
       if (generation !== this.generation) return
       this.sentPrompt = true
-      this.append({ ...message, timestamp: new Date().toISOString() })
+      setArchived(this.id, false)
+      const names = imageNames(prompt.files)
+      const ccgImageNames = names.some(Boolean) ? names : undefined
+      if (ccgImageNames) {
+        if (this.id && !this.fork) rememberImageNames(this.id, uuid, ccgImageNames)
+        else this.pendingImageNames.set(uuid, ccgImageNames)
+      }
+      this.append({ ...message, ccgImageNames, timestamp: new Date().toISOString() })
       this.flush()
       this.checkpoints = [
         ...this.checkpoints,
         {
           id: uuid,
-          title: (promptLabel(prompt.text, this.lang) || prompt.files[0]?.name || '').slice(0, 80),
+          title: (label || prompt.files[0]?.name || '').slice(0, 80),
         },
       ]
     } catch (e) {
@@ -1487,13 +1635,11 @@ class Workspace {
     }
   }
   consume(m: any) {
-    // Only a top-level receipt can end the user's turn or recover its prompt.
     if (m.type === 'result' && m.parent_tool_use_id) return
-    if (m.type === 'stream_event' && !m.parent_tool_use_id) {
-      if (!this.busy) {
-        this.progress.reset(Date.now())
-        this.busy = true
-      }
+    const requesting = m.type === 'system' && m.subtype === 'status' && m.status === 'requesting'
+    if (!this.busy && !m.parent_tool_use_id && (requesting || m.type === 'stream_event')) {
+      this.progress.reset(Date.now())
+      this.busy = true
     }
     if (this.retryEvent && !m.parent_tool_use_id && turnFailed(m))
       m = { ...m, ccgRetryCause: retryCause(this.retryEvent, this.lang) }
@@ -1506,7 +1652,7 @@ class Workspace {
         m.event?.type === 'content_block_start')
     )
       this.retryEvent = null
-    if (this.busy) this.progress.consume(m, Date.now())
+    if (this.busy && m.type !== 'result') this.progress.consume(m, Date.now())
     if (m.type === 'ccg_warning') {
       this.note(m.error)
       return
@@ -1521,6 +1667,7 @@ class Workspace {
           return
         }
         this.caps = r.response || {}
+        this.retriedStartup = false
         this.setupHint = false
         kernel.missing = false
         if (this.caps.current_permission_mode) this.permission = this.caps.current_permission_mode
@@ -1565,6 +1712,24 @@ class Workspace {
     }
     if (['ccg_error', 'ccg_exit'].includes(m.type)) {
       if (this.status === 'off') return
+      if (m.type === 'ccg_exit' && this.status === 'starting') {
+        if (this.view === 'history' && m.compat === 'skip_landing') {
+          // Local history and --version don't require a project or a live session.
+          void this.disconnect()
+          void kernel.refresh()
+          return
+        }
+        if (this.view === 'chat' && m.compat === 'retry_without_forwarding' && !this.retriedStartup) {
+          // No protocol output yet. Preserve pre-init actions, including the
+          // first send, and run them only after the replacement CLI is ready.
+          this.retriedStartup = true
+          clearTimeout(this.watchdog)
+          connections.delete(this.generation)
+          this.status = 'off'
+          void this.connect()
+          return
+        }
+      }
       if (
         m.type === 'ccg_exit' &&
         this === active &&
@@ -1615,8 +1780,8 @@ class Workspace {
         this.meta = m
         this.actualModel = m.model || this.actualModel
         if ('effort' in m) this.actualEffort = m.effort || ''
-        if (m.model && !this.confirmedModel.model) this.recordModel(this.actualEffort)
-        this.id = m.session_id || this.id
+        if (m.model && !this.confirmedModel.model) this.recordModel()
+        this.identifySession(m.session_id)
         if (!m.parent_tool_use_id) void this.nameFirstTurn()
         this.fork = false
         this.forkSource = this.resumeAt = ''
@@ -1669,34 +1834,39 @@ class Workspace {
         (!m.result || failureDetail(m) === failureDetail(last))
       )
         m = { ...m, is_error: true }
-      this.id = m.session_id || this.id
+      // A receipt closes the preceding output, even when it came from an
+      // autonomous turn. Only its own prompts can become editable or retryable.
+      const answered = takeAnswered(this.outgoing, m)
+      const wasBusy = this.busy
+      const stopped = this.stopping
+      const failed = turnFailed(m)
+      this.busy = this.outgoing.size > 0
+      this.stopping = false
+      if (stopped) this.note(t('已中断', 'Interrupted'))
+      else
+        this.append({
+          ...m,
+          ccgMoreSteers: this.busy,
+          timestamp: m.timestamp ?? new Date().toISOString(),
+        })
+      this.flush()
+      if (this.busy && !answered.length) return
+
+      if (wasBusy) this.progress.consume(m, Date.now())
+      this.identifySession(m.session_id)
       this.usage = m
       void this.syncSettings()
       void this.refreshContext()
       this.activity = ''
       this.approvals = []
-      const wasBusy = this.busy
-      const stopped = this.stopping
-      const failed = turnFailed(m)
-      const answered = takeAnswered(this.outgoing, m)
-      this.busy = this.outgoing.size > 0
-      this.stopping = false
       if (failed && !stopped) this.recover(answered)
       if (stopped) this.acknowledge()
       else if (wasBusy) {
         if (failed) this.report('action')
         else this.completeIfIdle()
       }
-      if (stopped) this.note(t('已中断', 'Interrupted'))
-      else
-        this.append({
-          ...m,
-          ccgMoreSteers: this.outgoing.size > 0,
-          timestamp: m.timestamp ?? new Date().toISOString(),
-        })
       if (this.historyOpen && !this.busy) void this.refresh()
       if (this !== active) this.releaseIdle()
-      this.flush()
       if (!this.busy && !stopped && !failed && this.queue.length) {
         const [prompt, ...rest] = this.queue
         this.queue = rest
@@ -1715,6 +1885,7 @@ class Workspace {
   }
   private canRewind() {
     if (
+      this.removing ||
       this.busy ||
       this.sidePending ||
       this.rewindPending ||
@@ -1804,7 +1975,15 @@ class Workspace {
     } else {
       const response = await this.control({ subtype: 'rewind_conversation', target_message_uuid: id })
       if (!response?.rewound)
-        throw new Error(t('Claude Code 无法回退到此处。', 'Claude Code could not rewind to this point.'))
+        throw new Error(
+          response?.reason === 'turn_running'
+            ? t(
+                '当前请求尚未结束，请稍后再编辑。',
+                'Wait for the current turn to finish before editing.',
+              )
+            : response?.error ||
+                t('Claude Code 无法回退到此处。', 'Claude Code could not rewind to this point.'),
+        )
       // CLI prefill is text-only. The original multimodal blocks keep their positions.
       if (!prefill.files.length) prefill.text = response.prefillText ?? prefill.text
       this.events = previous
@@ -1883,7 +2062,7 @@ class Workspace {
       this.view = 'chat'
       this.context = null
       this.summary = null
-      this.effort = ''
+      this.effort = projectEffort(this.cwd, load)
       this.model = ''
       this.restorePermission()
       this.prepare()

@@ -20,7 +20,7 @@
     }
   })
 
-  type Sample = {
+  export type Sample = {
     started?: number
     status?: string
     subtype?: string

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { tick, onMount } from 'svelte'
   import {
-    Search,
+    Archive,
+    ArchiveRestore,
+    Settings,
     CircleAlert,
     ChevronRight,
     Folder,
@@ -10,21 +12,26 @@
     PinOff,
     SquarePen,
     RotateCw,
-    X,
     ArrowLeft,
   } from 'lucide-svelte'
+  import Segmented from './Segmented.svelte'
   import RunIcon from './RunIcon.svelte'
-  import { disclose, drawer } from './motion'
+  import { disclose } from './motion'
+  import Sidebar from './Sidebar.svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   import { historyRows, historyPage } from './historyRows'
+  import { dragSession } from './sessionDrag'
   import { basename, search, type Session } from './claude'
   import {
-    canPin,
+    archiveGroup,
+    archivedSessions,
     historyView,
+    isSavedSession,
     pinGroup,
     pinnedSessions,
     rememberHistory,
+    setArchived,
     setPinned,
     type HistoryMode,
   } from './historyPreferences'
@@ -45,12 +52,13 @@
   const expandedRows = $derived(query.trim() ? searchLimits : limits)
   let cursor = $state('')
   let list: HTMLElement
-  let input: HTMLInputElement
+  let sidebar: ReturnType<typeof Sidebar>
   export function focusSearch(select = false) {
-    input.focus({ preventScroll: true })
-    if (select) input.select()
+    sidebar.focusSearch(select)
   }
   const items = $derived(query.trim() ? search(app.sessions, query) : app.sessions)
+  const regular = $derived(items.filter((s) => !archivedSessions.has(s.id)))
+  const archived = $derived(items.filter((s) => archivedSessions.has(s.id)))
   let now = $state(Date.now())
   onMount(() => {
     const timer = setInterval(() => {
@@ -68,8 +76,12 @@
     const unread = attention || states.includes('done')
     return { attention, running, unread, count: Number(running) + Number(unread) }
   }
-  const dates = $derived(historyRows(items, now, keep, !!query.trim(), pinnedSessions))
+  const dates = $derived(historyRows(regular, now, keep, !!query.trim(), pinnedSessions))
   const pinsOpen = $derived(!collapsed.has(pinGroup))
+  const archiveOpen = $derived(!collapsed.has(archiveGroup))
+  const archivePage = $derived(
+    historyPage(archived, [], 50, (s) => keep(s.id), expandedRows[archiveGroup] || 0),
+  )
   const recentPage = $derived(
     historyPage(dates.all.recent, dates.all.older, 50, (s) => keep(s.id), expandedRows.recents || 0),
   )
@@ -92,10 +104,6 @@
     searchClosed = new Set()
     searchLimits = {}
     resetList()
-  }
-  function clearSearch() {
-    filter('')
-    focusSearch()
   }
   function changeMode(next: HistoryMode) {
     if (mode === next) return
@@ -166,17 +174,16 @@
     document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
   }
   function keys(e: KeyboardEvent) {
-    if (e.isComposing || e.keyCode === 229) return
-    if (e.key === 'Escape' && query) {
-      e.preventDefault()
-      clearSearch()
-      return
-    }
-    const regular =
+    const visible =
       mode === 'recents'
         ? recents
         : shown.flatMap((g) => (collapsed.has(g.key) ? [] : [...g.visible, ...g.extra]))
-    const rows = pinsOpen ? [...dates.pinned, ...regular] : regular
+    const rows = [
+      ...(pinsOpen ? dates.pinned : []),
+      ...visible,
+      ...(archiveOpen ? archivePage.visible : []),
+      ...(archiveOpen ? archivePage.extra : []),
+    ]
     if (!rows.length) return
     const i = rows.findIndex((s) => s.id === cursor)
     if (e.key === 'Enter') {
@@ -198,12 +205,13 @@
   </span>
 {/snippet}
 
-{#snippet session(s: Session, pinned = false)}
+{#snippet session(s: Session)}
   {@const state = app.sessionState(s.id)}
-  <div class="session" class:active={app.isCurrent(s.id)} class:pointed={s.id === cursor}>
+  <div class="session sidebar-row" class:active={app.isCurrent(s.id)} class:pointed={s.id === cursor}>
     <button
       class="main"
       data-session-id={s.id}
+      onpointerdown={(event) => dragSession(event, s)}
       aria-current={app.isCurrent(s.id) ? 'page' : undefined}
       title={s.title + '\n' + s.cwd}
       onclick={() => choose(s)}
@@ -227,22 +235,33 @@
         <time>{stamp(s.updated)}</time>
       {/if}
     </button>
-    {#if canPin(s.id)}
-      {@const label = pinned ? t('取消置顶', 'Unpin chat') : t('置顶', 'Pin chat')}
+    {#if isSavedSession(s.id)}
+      {@const restore = archivedSessions.has(s.id)}
+      {@const pinned = pinnedSessions.has(s.id)}
+      {@const label = restore
+        ? t('取消归档', 'Unarchive chat')
+        : pinned
+          ? t('取消置顶', 'Unpin chat')
+          : t('置顶', 'Pin chat')}
       <button
-        class="pin-chat"
+        class="row-action"
+        class:pin-chat={!restore}
+        class:unarchive-chat={restore}
         title={label}
         aria-label={label}
         onclick={async (event) => {
-          setPinned(s.id, !pinned)
+          if (restore) setArchived(s.id, false)
+          else setPinned(s.id, !pinned)
           if (event.detail) return
           await tick()
           const next = list.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(s.id)}"]`)
-          const focus = next ?? list.querySelector<HTMLElement>('.pinned-heading, .main')
+          const focus = next ?? list.querySelector<HTMLElement>('.section-heading, .main, .more')
           focus?.focus()
         }}
       >
-        {#if pinned}<PinOff size={14} />{:else}<Pin size={14} />{/if}
+        {#if restore}<ArchiveRestore size={14} />{:else if pinned}<PinOff size={14} />{:else}<Pin
+            size={14}
+          />{/if}
       </button>
     {/if}
   </div>
@@ -272,6 +291,17 @@
     {/if}
   </button>
 {/snippet}
+{#snippet pageRows(page: typeof recentPage, key: string)}
+  {#each page.visible as s (app.historyKey(s.id))}{@render session(s)}{/each}
+  {#if page.count}
+    {#if page.extra.length}
+      <div transition:disclose>
+        {#each page.extra as s (app.historyKey(s.id))}{@render session(s)}{/each}
+      </div>
+    {/if}
+    {@render remaining(key, page.count, page.extra.length)}
+  {/if}
+{/snippet}
 {#snippet groupState(status: ReturnType<typeof signals>)}
   {@const attention = status.attention}
   {#if status.running}
@@ -286,7 +316,7 @@
 {#snippet project(g: ReturnType<typeof folderRows>)}
   {@const expanded = !collapsed.has(g.key)}
   {@const status = signals(g.visible)}
-  <div class="project" style:--markers={status.count}>
+  <div class="project sidebar-row" style:--markers={status.count}>
     <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
       <span class="folder-icon">
         <Folder size={15} />
@@ -302,54 +332,30 @@
   </div>
   {#if expanded}
     <div class="project-rows" transition:disclose>
-      {#each g.visible as s (app.historyKey(s.id))}
-        {@render session(s)}
-      {/each}
-      {#if g.count}
-        {#if g.extra.length}
-          <div transition:disclose>
-            {#each g.extra as row (app.historyKey(row.id))}{@render session(row)}{/each}
-          </div>
-        {/if}
-        {@render remaining(g.oldKey, g.count, g.extra.length)}
-      {/if}
+      {@render pageRows(g, g.oldKey)}
     </div>
   {/if}
 {/snippet}
 
-<nav class="history" aria-label={t('历史会话', 'History')} out:drawer|global>
-  <div class="searchbox">
-    <Search size={15} />
-    <input
-      bind:this={input}
-      value={query}
-      onkeydown={keys}
-      oninput={(e) => filter(e.currentTarget.value)}
-      placeholder={t('搜索会话', 'Search chats')}
-      aria-label={t('搜索会话', 'Search chats')}
-    />
-    {#if query}<button onclick={clearSearch} aria-label={t('清除', 'Clear')}>
-        <X size={14} />
-      </button>
-    {:else}<kbd>Ctrl K</kbd>{/if}
-  </div>
+<Sidebar
+  history
+  bind:this={sidebar}
+  label={t('历史会话', 'History')}
+  searchLabel={t('搜索会话', 'Search chats')}
+  bind:query={() => query, filter}
+  onkeydown={keys}
+>
   <div class="heading">
-    <div class="modes" role="group" aria-label={t('会话排序', 'Chat order')}>
-      <button
-        data-mode="projects"
-        aria-pressed={mode === 'projects'}
-        onclick={() => changeMode('projects')}
-      >
-        {t('项目', 'Projects')}
-      </button>
-      <button
-        data-mode="recents"
-        aria-pressed={mode === 'recents'}
-        onclick={() => changeMode('recents')}
-      >
-        {t('最近', 'Recents')}
-      </button>
-    </div>
+    <Segmented
+      variant="modes"
+      label={t('会话排序', 'Chat order')}
+      value={mode}
+      options={[
+        { value: 'projects', label: t('项目', 'Projects') },
+        { value: 'recents', label: t('最近', 'Recents') },
+      ] as const}
+      onchange={changeMode}
+    />
     <button
       title={t('刷新', 'Refresh')}
       aria-disabled={app.historyLoading}
@@ -374,14 +380,18 @@
   <div class="items" class:flat={mode === 'recents'} bind:this={list} data-count={items.length}>
     {#if dates.pinned.length}
       <div class="pinned">
-        <button class="pinned-heading" aria-expanded={pinsOpen} onclick={() => toggleProject(pinGroup)}>
+        <button
+          class="section-heading pinned-heading"
+          aria-expanded={pinsOpen}
+          onclick={() => toggleProject(pinGroup)}
+        >
           {t('置顶', 'Pinned')}
           <span class="chevron"><ChevronRight size={13} /></span>
           {#if !pinsOpen}{@render groupState(signals(dates.pinned))}{/if}
         </button>
         {#if pinsOpen}
           <div transition:disclose>
-            {#each dates.pinned as s (app.historyKey(s.id))}{@render session(s, true)}{/each}
+            {#each dates.pinned as s (app.historyKey(s.id))}{@render session(s)}{/each}
           </div>
         {/if}
       </div>
@@ -395,15 +405,7 @@
             : t('暂无会话', 'No chats yet')}
       </div>
     {:else if mode === 'recents'}
-      {#each recentPage.visible as s (app.historyKey(s.id))}{@render session(s)}{/each}
-      {#if recentPage.count}
-        {#if recentPage.extra.length}
-          <div transition:disclose>
-            {#each recentPage.extra as s (app.historyKey(s.id))}{@render session(s)}{/each}
-          </div>
-        {/if}
-        {@render remaining('recents', recentPage.count, recentPage.extra.length)}
-      {/if}
+      {@render pageRows(recentPage, 'recents')}
     {:else}
       {#each shown.slice(0, projects.visible.length) as g (g.key)}{@render project(g)}{/each}
       {#if projects.count}
@@ -415,61 +417,65 @@
         {@render remaining('projects', projects.count, projects.extra.length)}
       {/if}
     {/if}
+    {#if archived.length}
+      <div class="archive">
+        <button
+          class="section-heading archive-heading"
+          aria-expanded={archiveOpen}
+          onclick={() => toggleProject(archiveGroup)}
+        >
+          <Archive size={14} />
+          {t('已归档', 'Archived')}
+          {archived.length}
+          <span class="chevron"><ChevronRight size={13} /></span>
+          {#if !archiveOpen}{@render groupState(signals(archived))}{/if}
+        </button>
+        {#if archiveOpen}
+          <div transition:disclose>
+            {@render pageRows(archivePage, archiveGroup)}
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
-</nav>
+  <footer>
+    <button class="settings-link" aria-keyshortcuts="Control+," onclick={() => app.show('settings')}>
+      <Settings size={16} />{t('设置', 'Settings')}<kbd>Ctrl ,</kbd>
+    </button>
+  </footer>
+</Sidebar>
 
 <style>
-  .history {
-    position: absolute;
-    inset: 0 auto 0 0;
-    z-index: 2;
-    width: var(--history-width);
+  footer {
+    margin: 0 11px;
+    padding: 7px 0 10px;
     flex: none;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    background: var(--history-bg);
-    border-right: 1px solid var(--line);
-    user-select: none;
-    transition: translate var(--history-motion);
   }
-  .history:global([inert]) {
-    translate: -100% 0;
+  .settings-link {
+    justify-content: start;
+    width: 100%;
+    height: 35px;
+    padding: 0 11px;
+    gap: 10px;
+    font-size: 13px;
   }
-  @starting-style {
-    .history {
-      translate: -100% 0;
-    }
+  .settings-link:hover {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
   }
-  .searchbox,
+  .settings-link kbd {
+    margin-left: auto;
+    opacity: 0;
+    transition: opacity 140ms var(--ease-out);
+  }
+  .settings-link:is(:hover, :focus-visible) kbd {
+    opacity: 1;
+  }
   .heading,
   .project {
     display: flex;
     align-items: center;
     gap: 8px;
     color: var(--muted);
-  }
-  .searchbox {
-    height: 33px;
-    flex: none;
-    border-radius: 9px;
-    padding: 0 9px;
-    margin: 4px 12px 12px;
-    background: var(--bg);
-    box-shadow: 0 0 0 1px var(--line);
-  }
-  .searchbox:focus-within {
-    box-shadow: 0 0 0 1px var(--subtle);
-  }
-  input {
-    flex: 1;
-    min-width: 0;
-    background: none;
-    outline: none;
-    border: 0;
-    font: inherit;
-    font-size: 13px;
-    color: var(--ink);
   }
   kbd {
     font: 11px var(--sans);
@@ -480,20 +486,6 @@
     justify-content: space-between;
     padding: 0 13px 7px 11px;
     flex: none;
-  }
-  .modes {
-    display: flex;
-    gap: 2px;
-  }
-  .modes button[data-mode] {
-    padding: 0 9px;
-    height: 26px;
-    font-weight: 500;
-    border-radius: 7px;
-  }
-  .modes button[aria-pressed='true'] {
-    color: var(--ink);
-    background: color-mix(in srgb, var(--ink) 7%, transparent);
   }
   .scope {
     justify-content: start;
@@ -507,23 +499,15 @@
     max-width: 50%;
   }
   .heading button,
-  .create,
-  .searchbox button {
+  .create {
     height: 24px;
     min-width: 24px;
     color: var(--muted);
     font-size: 12px;
   }
   .items {
-    --row-height: 32px;
     --status-width: 24px;
     --status-inset: 9px;
-    flex: 1 1 0;
-    min-height: 0;
-    overflow-x: hidden;
-    overflow-y: auto;
-    padding: 0 9px 22px;
-    overscroll-behavior: contain;
   }
   .pinned:not(:last-child) {
     margin-bottom: 7px;
@@ -532,7 +516,7 @@
     padding-bottom: 6px;
     border-bottom: 1px solid var(--line);
   }
-  .pinned-heading {
+  .section-heading {
     display: flex;
     width: 100%;
     justify-content: flex-start;
@@ -546,7 +530,7 @@
   .session {
     position: relative;
   }
-  .pin-chat {
+  .row-action {
     position: absolute;
     inset: 4px var(--status-inset) auto auto;
     width: var(--status-width);
@@ -555,18 +539,18 @@
     opacity: 0;
     pointer-events: none;
   }
-  .session:hover .pin-chat,
-  .pin-chat:focus-visible {
+  .session:hover .row-action,
+  .row-action:focus-visible {
     opacity: 1;
     pointer-events: auto;
   }
-  .session:is(:hover, :has(.pin-chat:focus-visible)):has(.pin-chat) time {
+  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) time {
     opacity: 0;
   }
-  .session:has(.state) .pin-chat {
+  .session:has(.state) .row-action {
     right: calc(var(--status-inset) + var(--status-width));
   }
-  .session:is(:hover, :has(.pin-chat:focus-visible)):has(.pin-chat) .ellipsis:has(+ .state) {
+  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) .ellipsis:has(+ .state) {
     margin-right: var(--status-width);
   }
   .project {
@@ -575,7 +559,6 @@
       var(--markers) * var(--status-width) + max(0, var(--markers) - 1) * var(--marker-gap)
     );
     position: relative;
-    height: var(--row-height);
     gap: 0;
     padding-right: var(--status-inset);
   }
@@ -650,17 +633,6 @@
     opacity: 1;
     pointer-events: auto;
   }
-  .project:hover,
-  .session:hover,
-  .pointed {
-    background: var(--hover);
-    border-radius: 8px;
-  }
-  .active,
-  .session.active:hover {
-    background: color-mix(in srgb, var(--ink) 8%, transparent);
-    border-radius: 8px;
-  }
   .main,
   .more {
     display: flex;
@@ -677,6 +649,8 @@
   }
   .flat .main,
   .pinned .main,
+  .archive .main,
+  .archive .more,
   .items > .more {
     padding-left: 10px;
   }

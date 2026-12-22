@@ -1,0 +1,279 @@
+// Windows · node scripts/reference-smoke.mjs
+// Exercise the real editor and sidebar without touching the desktop or clipboard.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+const server = await createServer({
+  cacheDir: '.qa/reference-vite',
+  server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
+  logLevel: 'error',
+})
+let browser
+try {
+  await server.listen()
+  const base = server.resolvedUrls.local[0]
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const page = await browser.newPage({
+    locale: 'en-US',
+    viewport: { width: 1240, height: 740 },
+    reducedMotion: 'no-preference',
+  })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
+  await page.goto(base)
+  page.setDefaultTimeout(12000)
+  const id = '17bd9fb9-d7bd-4229-8e19-91b597e77614'
+  const folder = 'C:\\Users\\dev\\Desktop\\tmp\\sample-media\\'
+  await page.evaluate(
+    async ({ id, folder }) => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      const app = ui.app
+      app.view = 'chat'
+      app.status = 'ready'
+      app.historyOpen = true
+      app.cwd = 'D:/Notes'
+      const source = { id, title: '上周 [图表] / 结论', cwd: app.cwd, updated: Date.now() }
+      window.openedFolders = []
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (key, params) => {
+          if (key === 'list_sessions') return [source]
+          if (key === 'session_reference' && params.id === id) return 'D:/Project data/' + id + '.jsonl'
+          if (key === 'open_directory') return window.openedFolders.push(params)
+          throw new Error('Unexpected call ' + key)
+        },
+      }
+      await app.refresh()
+      app.events = [
+        { type: 'user', message: { role: 'user', content: 'Review' } },
+        {
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'text',
+                text:
+                  '需要核对这段话。\n\n找到了：**Example Studio（现名 Example Media）**的动画。见 `notes.md`。\n\n存到 `' +
+                  folder +
+                  '`。',
+              },
+            ],
+          },
+        },
+      ]
+      const data = document.createElement('canvas').toDataURL()
+      app.draft = {
+        text: '看@"src/main.ts"[Image #1]和[Image #2]',
+        files: [
+          { path: 'D:/测试/封面 图.png', name: '封面 图.png', data },
+          { name: 'image.png', data },
+        ],
+      }
+      window.app = app
+      window.opened = []
+      app.choose = async (row) => window.opened.push(row.id)
+    },
+    { id, folder },
+  )
+  const area = page.locator('.composer textarea')
+  const mirror = page.locator('.composer .mirror')
+  const row = page.locator('.history [data-session-id="' + id + '"]')
+  await row.waitFor()
+  await mirror.waitFor()
+  assert.equal(await area.inputValue(), await mirror.textContent())
+  assert.equal(await mirror.locator('.reference-icon svg').count(), 3)
+  assert.match(await area.inputValue(), /main\.ts.*封面 图\.png.*image-2/)
+  await page.locator('.thread .prose .file-link .reference-icon .lucide-file-text').waitFor()
+  const directory = page.locator('.thread .prose .file-link:has(.lucide-folder)')
+  assert.equal(await directory.innerText(), folder.split('\\').at(-2))
+  assert.equal(await directory.getAttribute('title'), folder)
+  await directory.click()
+  assert.deepEqual(await page.evaluate(() => window.openedFolders), [{ cwd: 'D:/Notes', path: folder }])
+  assert.equal(await page.locator('#tab-document').count(), 0)
+  await directory.click({ button: 'right' })
+  await page.locator('.context-menu [data-action=open-folder]').waitFor()
+  assert.equal(await page.locator('.context-menu [data-action=preview-file]').count(), 0)
+  await page.keyboard.press('Escape')
+  const links = await page.evaluate(async () => {
+    const { enhance } = await import('/src/lib/fold/markdown.ts')
+    const body = document.createElement('div')
+    const text =
+      '看`src/main.ts`、[文档](https://example.org/guide.pdf)、`D:\\Notes\\样本\\`、`./docs/`。' +
+      '\n\n<svg onload="alert(1)"></svg> [无效](javascript:alert(1))'
+    const state = enhance(body, { text, lang: 'zh', streaming: true })
+    const icons = [...body.querySelectorAll('.reference-icon svg')]
+    for (let i = 1; i <= 10; i++)
+      state.update({ text: text + 'x'.repeat(i), lang: 'zh', streaming: true })
+    const result = {
+      text: body.firstElementChild.textContent,
+      paths: [...body.querySelectorAll('[data-file-path]')].map((el) => [el.dataset.filePath, el.title]),
+      types: icons.map((el) => [...el.classList].at(-1)),
+      stable: icons.every((el, i) => el === body.querySelectorAll('svg')[i]),
+      same: icons[0]?.isEqualNode(document.querySelector('.mirror .reference-icon svg')),
+      unsafe: body.querySelectorAll('svg:not(.reference-icon svg), [onload], a:not([href^="https:"])')
+        .length,
+    }
+    state.destroy()
+    return result
+  })
+  assert.equal(links.text, '看main.ts、文档、样本、docs。')
+  assert.deepEqual(
+    links.paths,
+    ['src/main.ts', 'D:\\Notes\\样本\\', './docs/'].map((p) => [p, p]),
+  )
+  assert.deepEqual(links.types, ['lucide-file-code', 'lucide-globe', 'lucide-folder', 'lucide-folder'])
+  assert.ok(links.stable && links.same)
+  assert.equal(links.unsafe, 0)
+  const p = page.locator('.thread .prose p').first()
+  assert.equal(
+    await page.locator('.thread .prose strong').innerText(),
+    'Example Studio（现名 Example Media）',
+  )
+  const sources = await p.evaluate(async (first) => {
+    const { quoteSource } = await import('/src/lib/quoteSource.ts')
+    const bold = first.nextElementSibling.querySelector('strong')
+    const range = document.createRange()
+    range.selectNodeContents(bold)
+    const phrase = quoteSource(range)
+    range.setStart(first, 0)
+    return [phrase, quoteSource(range)]
+  })
+  assert.match(
+    sources[0],
+    /assistant reply .*paragraph 2 .*preceded by “找到了：” .*followed by “的动画。见 notes.md。”.*/,
+  )
+  assert.match(sources[1], /paragraphs 1–2/)
+  await p.evaluate((el) => {
+    window.getSelection().selectAllChildren(el)
+    const { x, y } = el.getBoundingClientRect()
+    el.dispatchEvent(
+      new MouseEvent('contextmenu', { clientX: x + 4, clientY: y + 5, bubbles: true, cancelable: true }),
+    )
+  })
+  await page.locator('.context-menu [data-action=quote]').click()
+  const before = await page.evaluate(() => app.draft.text)
+  const origin = 'Main chat · assistant reply · after user request “Review” · paragraph 1'
+  assert.equal(
+    before,
+    '看@"src/main.ts"[Image #1]和[Image #2] [Quoted from ' + origin + ']\n> 需要核对这段话。\n[/quote] ',
+  )
+  assert.ok(!(await area.inputValue()).includes('>'))
+  assert.equal(await area.inputValue(), await mirror.textContent())
+  const quote = mirror.locator('[data-quote-ref]')
+  assert.equal(await quote.getAttribute('title'), origin + '\n需要核对这段话。')
+  assert.equal(await quote.locator('.lucide-quote').count(), 1)
+  assert.equal(await area.evaluate((el) => el === document.activeElement), true)
+  assert.equal(await page.evaluate(() => app.draft.files.length), 2)
+  const drag = async (cancel = false) => {
+    const from = await row.boundingBox()
+    const to = await area.boundingBox()
+    await page.mouse.move(from.x + 10, from.y + 14)
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width * 0.76, to.y + 10, { steps: 10 })
+    await page.locator('.composer[data-session-drop]').waitFor()
+    if (cancel) await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await page.locator('.session-ghost').waitFor({ state: 'detached' })
+  }
+  await drag(true)
+  assert.equal(await page.evaluate(() => app.draft.text), before)
+  await drag()
+  await mirror.locator('mark').nth(4).waitFor()
+  assert.equal(await area.inputValue(), await mirror.textContent())
+  assert.match(await area.inputValue(), /上周 \[图表\] \/ 结论/)
+  assert.deepEqual(await page.evaluate(() => opened), [])
+  const raw = await page.evaluate(() => app.draft.text)
+  assert.ok(raw.startsWith(before) && raw.includes(id + '.jsonl'))
+  const referenceStyle = (locator) =>
+    locator.first().evaluate((el) => {
+      const css = getComputedStyle(el)
+      const icon = el.querySelector('.reference-icon svg').getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      range.setStartAfter(el.querySelector('.reference-icon'))
+      const label = range.getBoundingClientRect()
+      return {
+        line: [
+          css.textDecorationLine,
+          css.textDecorationSkipInk,
+          css.textDecorationThickness,
+          css.textUnderlineOffset,
+        ],
+        left: icon.left - el.getBoundingClientRect().left,
+        center: (icon.top + icon.bottom - label.top - label.bottom) / 2,
+        height: icon.height / parseFloat(css.fontSize),
+        gap: label.left - icon.right,
+      }
+    })
+  const draftStyle = await referenceStyle(mirror.locator('mark[data-image]'))
+  await page.evaluate(async () => {
+    const { messageFor } = await import('/src/lib/claude.ts')
+    app.events = [
+      ...app.events,
+      { ...messageFor(app.draft, crypto.randomUUID(), ''), ccgImageNames: ['封面 图.png', undefined] },
+    ]
+  })
+  const last = page.locator('.prompt').last()
+  await last.locator('[data-session-ref]').click()
+  assert.equal(await last.locator('.reference-icon svg').count(), 5)
+  assert.equal(await last.innerText(), await last.textContent())
+  assert.deepEqual(draftStyle.line.slice(0, 3), ['underline', 'none', '1px'])
+  assert.ok(
+    Math.abs(draftStyle.left) < 1 && Math.abs(draftStyle.center) <= 1,
+    JSON.stringify(draftStyle),
+  )
+  assert.ok(draftStyle.gap >= 0 && draftStyle.height > 0.8)
+  for (const ref of [
+    last.locator('.file-link[data-image]'),
+    page.locator('.thread .prose .file-link'),
+  ]) {
+    const style = await referenceStyle(ref)
+    assert.deepEqual(style.line, draftStyle.line)
+    assert.ok(Math.abs(style.height - draftStyle.height) < 0.02)
+    for (const key of ['left', 'center', 'gap'])
+      assert.ok(Math.abs(style[key] - draftStyle[key]) <= 1, JSON.stringify({ style, draftStyle }))
+  }
+  const sent = last.locator('[data-quote-ref]')
+  assert.equal(await sent.getAttribute('title'), origin + '\n需要核对这段话。')
+  await sent.click()
+  assert.equal(await sent.getAttribute('aria-expanded'), 'true')
+  await sent.click()
+  assert.deepEqual(await page.evaluate(() => opened), [id])
+  await row.click()
+  assert.deepEqual(await page.evaluate(() => opened), [id, id])
+  // An overlay sidebar makes the workspace inert until a successful drop.
+  await page.setViewportSize({ width: 735, height: 740 })
+  await page.locator('.workspace[inert]').waitFor()
+  await drag()
+  await mirror.locator('mark').nth(5).waitFor()
+  await page.locator('.history').waitFor({ state: 'detached' })
+  assert.deepEqual(await page.evaluate(() => opened), [id, id])
+  await page.evaluate(() => {
+    app.events = []
+  })
+  await page.locator('.welcome img').waitFor()
+  await page.waitForTimeout(250)
+  const motion = await page.evaluate(async () => {
+    const box = document.querySelector('.welcome img').getBoundingClientRect()
+    app.events = [{ type: 'user', message: { role: 'user', content: 'New message' } }]
+    const d = []
+    for (let i = 0; i < 32; i++) {
+      await new Promise(requestAnimationFrame)
+      const mark = document.querySelector('.welcome img')
+      if (!mark) break
+      const rect = mark.getBoundingClientRect()
+      d.push(Math.abs(box.x - rect.x) + Math.abs(box.y - rect.y))
+    }
+    return d
+  })
+  assert.ok(motion.length && Math.max(...motion) < 2, JSON.stringify(motion))
+  assert.deepEqual(errors, [])
+  console.log(
+    'Selection, mixed attachments, drag cancel, session reference, message and sidebar clicks OK',
+  )
+} finally {
+  await browser?.close()
+  await server.close()
+}

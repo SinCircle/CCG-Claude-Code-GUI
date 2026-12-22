@@ -280,9 +280,8 @@ export function summarize(actions: Action[], lang: Lang) {
 }
 
 export function pendingAction(actions: Action[]) {
-  return actions.findLast(
-    (item) => !item.done && !item.error && (item.role === 'tool' || item.role === 'activity'),
-  )
+  // Background-only task events have a separate status below the transcript.
+  return actions.findLast((item) => !item.done && !item.error && item.role === 'tool')
 }
 
 export function liveAction({ actions, lastResult }: Group) {
@@ -500,9 +499,19 @@ export function currentTitle(item: Action, lang: Lang, cwd = '') {
 // Switch the title, icon and animation identity as a unit. A parallel
 // receipt can arrive after the following call has already started.
 export function liveCaption(group: Group, current: Action, lang: Lang, cwd: string) {
+  if (current.role === 'tool' && current.done && !current.error && group.batchSummary) {
+    const batch = subject(group.batchSummary)
+    if (batch) return { item: current, label: batch }
+  }
   const label = currentTitle(current, lang, cwd)
   if (label || current.role !== 'tool') return { item: current, label }
   const { actions, lastResult } = group
+  // Only bridge incomplete JSON. If a command genuinely has no description,
+  // show the tool counts instead of leaving an unrelated title on screen.
+  if (current.done || (current.partial == null && toolInput(current).command)) {
+    const tools = actions.filter((a) => a.role === 'tool')
+    return { item: current, label: summarize(tools, lang).caption }
+  }
   const prior = (item: Action) => {
     if (item === current || item.role !== 'tool') return
     const title = currentTitle(item, lang, cwd)

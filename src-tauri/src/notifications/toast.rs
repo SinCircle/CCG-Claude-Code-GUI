@@ -1,6 +1,6 @@
 //! The application is unpackaged. Register the display name and icon in the
 //! current user's volatile hive, never a startup command or a COM server.
-use super::{Notice, MAX_PENDING};
+use super::{sound, Notice, MAX_PENDING};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
@@ -179,9 +179,14 @@ fn tag(key: &str) -> HSTRING {
     format!("{:016x}", hasher.finish()).into()
 }
 
-fn content(notice: &Notice) -> windows::core::Result<XmlDocument> {
+fn content(notice: &Notice, silent: bool) -> windows::core::Result<XmlDocument> {
     let doc = XmlDocument::new()?;
-    doc.LoadXml(h!(r#"<toast duration="short"><visual><binding template="ToastGeneric"><text hint-wrap="true" hint-maxLines="2"/><text hint-wrap="true" hint-maxLines="4"/></binding></visual><audio src="ms-winsoundevent:Notification.Default"/></toast>"#))?;
+    doc.LoadXml(h!(r#"<toast duration="short"><visual><binding template="ToastGeneric"><text hint-wrap="true" hint-maxLines="2"/><text hint-wrap="true" hint-maxLines="4"/></binding></visual></toast>"#))?;
+    if silent {
+        let audio = doc.CreateElement(h!("audio"))?;
+        audio.SetAttribute(h!("silent"), h!("true"))?;
+        doc.DocumentElement()?.AppendChild(&audio)?;
+    }
     let nodes = doc.GetElementsByTagName(h!("text"))?;
     for (i, value) in [&notice.title[..], &notice.body[..]].iter().enumerate() {
         let end = value.iter().position(|c| *c == 0).unwrap_or(value.len());
@@ -196,11 +201,13 @@ fn content(notice: &Notice) -> windows::core::Result<XmlDocument> {
 fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
     let main = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let Some(notice) = take(id) else { return };
+        let Some(mut notice) = take(id) else { return };
         match failure {
             None => super::open(&main, notice.key),
             Some(Failure::Unavailable) => {
                 if notifier(&main).and_then(|n| check(n.Setting()?)).is_ok() {
+                    // A late failure can arrive after the chime has played.
+                    notice.silent_fallback = true;
                     let _ = super::fallback(&main, notice);
                 }
             }
@@ -209,8 +216,8 @@ fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
     });
 }
 
-fn prepare(notice: &Notice) -> windows::core::Result<ToastNotification> {
-    let toast = ToastNotification::CreateToastNotification(&content(notice)?)?;
+fn prepare(notice: &Notice, silent: bool) -> windows::core::Result<ToastNotification> {
+    let toast = ToastNotification::CreateToastNotification(&content(notice, silent)?)?;
     toast.SetTag(&tag(&notice.key))?;
     toast.SetGroup(&group())?;
     let _ = toast.SetNotificationMirroring(NotificationMirroring::Disabled);
@@ -241,7 +248,8 @@ fn submit(notifier: &ToastNotifier, toast: &ToastNotification) -> Result<(), Fai
 
 pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
     let notifier = notifier(app)?;
-    let toast = prepare(notice)?;
+    let chime = sound::can_play(APP_ID);
+    let toast = prepare(notice, chime)?;
     let id = NEXT.with(|next| next.replace(next.get() + 1));
     let target = app.clone();
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
@@ -277,6 +285,11 @@ pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
         // A synchronous Failed callback may already have handled this ID.
         if take(id).is_some() {
             return Err(error);
+        }
+    } else if chime {
+        // Show can dispatch a failure, dismissal or click before returning.
+        if VISIBLE.with_borrow(|items| items.iter().any(|item| item.id == id)) {
+            sound::play();
         }
     }
     Ok(())
@@ -334,10 +347,11 @@ mod tests {
             title: wide("CCG · 会话完成"),
             body: wide("A & <action/> 🧪\u{202e}"),
             created: Instant::now(),
+            silent_fallback: false,
         };
         Visible {
             id,
-            toast: prepare(&notice).unwrap(),
+            toast: prepare(&notice, false).unwrap(),
             notice,
         }
     }
@@ -371,6 +385,35 @@ mod tests {
     }
 
     #[test]
+    fn only_custom_playback_silences_the_shell() {
+        let _runtime = Apartment::new().unwrap();
+        let original = item(1, "audio");
+        let system = original.toast.Content().unwrap();
+        assert_eq!(
+            system
+                .GetElementsByTagName(h!("audio"))
+                .unwrap()
+                .Length()
+                .unwrap(),
+            0
+        );
+        let custom = prepare(&original.notice, true).unwrap().Content().unwrap();
+        let audio = custom.GetElementsByTagName(h!("audio")).unwrap();
+        assert_eq!(audio.Length().unwrap(), 1);
+        let node = audio.Item(0).unwrap();
+        assert_eq!(
+            node.Attributes()
+                .unwrap()
+                .GetNamedItem(h!("silent"))
+                .unwrap()
+                .InnerText()
+                .unwrap(),
+            "true"
+        );
+        assert!(!custom.GetXml().unwrap().to_string().contains("src="));
+    }
+
+    #[test]
     fn out_of_order_clicks_and_failures_resolve_each_delivery_once() {
         let _runtime = Apartment::new().unwrap();
         assert!(remember(item(1, "first")).is_none());
@@ -387,12 +430,16 @@ mod tests {
     fn local_silent_notification() {
         identify();
         let client = Client::new(None).unwrap();
-        let toast = prepare(&Notice {
-            key: "local-silent-probe".into(),
-            title: wide("CCG"),
-            body: wide("系统通知测试"),
-            created: Instant::now(),
-        })
+        let toast = prepare(
+            &Notice {
+                key: "local-silent-probe".into(),
+                title: wide("CCG"),
+                body: wide("系统通知测试"),
+                created: Instant::now(),
+                silent_fallback: false,
+            },
+            true,
+        )
         .unwrap();
         toast.SetSuppressPopup(true).unwrap();
         let history = ToastNotificationManager::History().unwrap();

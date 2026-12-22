@@ -10,8 +10,21 @@
   import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
-  import { disclose } from '../motion'
-  import type { FollowCaption } from '../activity'
+  import { disclose, showTool } from '../motion'
+  import { localScroll } from './localScroll'
+
+  // A mounted preview stays in place. On overflow, keep the list at its
+  // full height so the bottom is reachable before the first paint.
+  function discloseItems(node: HTMLElement) {
+    const motion = disclose(node)
+    const frame = node.previousElementSibling
+    if (!frame) return motion
+    // Release the compact height before measuring the expanded sheet.
+    if (open) frame.querySelector<HTMLElement>('.viewport')?.style.removeProperty('height')
+    const body = node.parentElement!
+    if (!motion.css || body.scrollHeight <= body.clientHeight) return motion
+    return { ...motion, css: (t: number) => 'opacity:' + t }
+  }
 
   let {
     group,
@@ -25,7 +38,6 @@
     open,
     toggle,
     oninspect,
-    followCaption,
   }: {
     group: Group
     lang: Lang
@@ -38,8 +50,15 @@
     open: boolean
     toggle: () => void
     oninspect?: () => void
-    followCaption?: FollowCaption
   } = $props()
+  let body = $state<HTMLDivElement>()
+  // The body can already be mounted for a file preview or a closing transition.
+  // Only position on opening, never in response to new tool calls.
+  const showLatest = $derived(open && live)
+  $effect(() => {
+    if (!showLatest || !body) return
+    body.scrollTop = body.scrollHeight
+  })
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
@@ -74,11 +93,6 @@
     if (preview && (file || open || changes?.lines.length))
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
     return liveCaption(group, previewItem, lang, cwd)
-  })
-  // Register once per live group. The footer reads the exact derived caption
-  // (including a held label) directly, without mirroring each stream update.
-  $effect.pre(() => {
-    if (live && !embedded && followCaption) return followCaption(() => caption)
   })
   const others = $derived(
     open
@@ -121,15 +135,20 @@
   })
 </script>
 
+{#snippet icon()}
+  {#if live && (onlyThought ? !retrying : compacting)}
+    <span class="glyph"><Mark size={18} active /></span>
+  {:else}
+    <span class="glyph" use:showTool={live}>
+      {#if onlyThought && !live}<Ellipsis size={15} />{:else}<ToolIcon name={glyph} active={live} />{/if}
+    </span>
+  {/if}
+{/snippet}
+
 <section>
   {#if onlyThought}
     <div class="summary" class:live>
-      <span class="glyph">
-        {#if live && retrying}<ToolIcon name="Retry" active />{:else if live}<Mark
-            size={18}
-            active
-          />{:else}<Ellipsis size={15} />{/if}
-      </span>
+      {@render icon()}
       <span class="label ellipsis">{label}</span>{#if live && !embedded}<Progress />{/if}
     </div>
   {:else}
@@ -144,13 +163,7 @@
       aria-label={label ? undefined : toolName(glyph, lang)}
       title={(file?.path || label || toolName(glyph, lang)) + (embedded ? '' : ' · Ctrl+O')}
     >
-      <span class="glyph">
-        {#if live && compacting}
-          <Mark size={18} active />
-        {:else}
-          <ToolIcon name={glyph} active={live} />
-        {/if}
-      </span>
+      {@render icon()}
       {#snippet named()}
         {#if file}
           <span class="label named">
@@ -170,26 +183,33 @@
         </span>
       {/if}
     </button>
-    <PreviewFrame visible={preview && (open || !!image || !!changes?.lines.length)} identity={callId}>
-      {#if image}
-        <Tool {lang} {cwd} item={previewItem} imagePreview={image} compact={!open} />
-      {:else if changes && !open}
-        <Changes item={previewItem} {lang} compact preview={changes} />
-      {:else}
-        <Tool {lang} {cwd} item={previewItem} preview={changes} />
-      {/if}
-    </PreviewFrame>
-    {#if others.length}
-      <div class="items" transition:disclose>
-        {#each others as item}
-          <Tool
-            {lang}
-            {cwd}
-            {item}
-            {oninspect}
-            active={live && item.role === 'tool' && !item.done && !item.error}
-          />
-        {/each}
+    {#if open || preview}
+      <div class="fold-body" bind:this={body} use:localScroll transition:disclose={preview}>
+        <PreviewFrame
+          visible={preview && (open || !!image || !!changes?.lines.length)}
+          identity={callId}
+        >
+          {#if image}
+            <Tool {lang} {cwd} item={previewItem} imagePreview={image} compact={!open} />
+          {:else if changes && !open}
+            <Changes item={previewItem} {lang} compact preview={changes} />
+          {:else}
+            <Tool {lang} {cwd} item={previewItem} preview={changes} />
+          {/if}
+        </PreviewFrame>
+        {#if others.length}
+          <div class="items" transition:discloseItems>
+            {#each others as item}
+              <Tool
+                {lang}
+                {cwd}
+                {item}
+                {oninspect}
+                active={live && item.role === 'tool' && !item.done && !item.error}
+              />
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
   {/if}
@@ -240,7 +260,7 @@
     flex-direction: column;
     gap: 6px;
     border-inline-start: 1px solid var(--line);
-    margin: 6px 0 2px 3px;
+    margin: 6px 0 3px 3px;
     padding-inline-start: 9px;
   }
 </style>

@@ -115,11 +115,11 @@ async function waitFor(check, message) {
 }
 
 async function checkSettings(page, compiled) {
-  const dialog = page.locator('dialog[open]')
-  const version = dialog.locator('.kernel-version')
-  const button = dialog.locator('.kernel-update')
-  const check = dialog.locator('.kernel-check')
-  const status = dialog.locator('.kernel-status')
+  const settings = page.locator('.settings')
+  const version = settings.locator('.kernel-version')
+  const button = settings.locator('.kernel-update')
+  const check = settings.locator('.kernel-check')
+  const status = button.locator('.kernel-status')
   const capture = (name) =>
     page.screenshot({
       scale: 'device',
@@ -127,51 +127,66 @@ async function checkSettings(page, compiled) {
     })
   let baseline
   async function checkLayout(phase) {
-    const { bounds, overflow } = await dialog.evaluate(async (root) => {
+    const { bounds, overflow } = await settings.evaluate(async (root) => {
       await document.fonts.ready
-      // Wait for the dialog's entrance, never for the infinite spinner inside the button.
-      const panel = root.querySelector('.pad')
+      // Wait for page entrance, never for the infinite spinner inside the button.
+      const panel = root.querySelector('.settings-scroll > section')
       await Promise.all(
         [...root.getAnimations(), ...panel.getAnimations()].map((animation) => animation.finished),
       )
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      // On smaller windows the controls can scroll into view. Measure relative
+      // to the settings content so scrolling cannot mask a row changing height.
+      const top = panel.getBoundingClientRect().top
       const rect = (node) => {
         const { x, y, width, height } = node.getBoundingClientRect()
-        return { x, y, width, height }
+        return { x, y: y - top, width, height }
       }
-      const parts = ['.kernel', '.kernel-version', '.kernel-check', '.kernel-update', '.kernel-status']
-      const bounds = { dialog: rect(panel) }
+      const parts = [
+        '.kernel',
+        '.kernel-name',
+        '.kernel-version',
+        '.kernel-check',
+        '.kernel-update',
+        '.kernel-status',
+      ]
+      const bounds = { section: rect(panel) }
       const overflow = []
       for (const selector of parts) {
-        const node = root.querySelector(selector)
+        const node = panel.querySelector(selector)
         bounds[selector] = rect(node)
-        if (node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight)
+        // In the stacked layout the version is as wide as its digits. Its
+        // origin, height and the containing column must stay fixed.
+        if (
+          selector === '.kernel-version' &&
+          getComputedStyle(node.parentElement).flexDirection === 'column'
+        )
+          delete bounds[selector].width
+        if (
+          !node.clientHeight ||
+          !node.clientWidth ||
+          node.scrollWidth > node.clientWidth ||
+          node.scrollHeight > node.clientHeight
+        )
           overflow.push(selector)
       }
-      bounds.shortcuts = [...root.querySelectorAll('kbd')].map((key) => [
-        rect(key.parentElement),
-        rect(key),
-      ])
-      const body = root.querySelector('.body')
-      if (innerHeight >= 800 && body.scrollHeight > body.clientHeight) overflow.push('settings')
+      const body = root.querySelector('.settings-scroll')
+      if (body.scrollWidth > body.clientWidth) overflow.push('settings')
       return { bounds, overflow }
     })
     assert.deepEqual(overflow, [], 'Clipped update text during ' + phase)
-    assert.ok(bounds.shortcuts.length > 0)
-    assert.equal(
-      bounds['.kernel'].height,
-      bounds.shortcuts[0][0].height,
-      'The update row must stay as compact as a shortcut',
-    )
-    assert.ok(await button.locator('.kernel-status').count())
-    assert.equal(await dialog.locator('.kernel + hr').count(), 1, 'No extra status row or spacer')
+    const row = bounds['.kernel']
+    const action = bounds['.kernel-update']
+    assert.ok(Math.abs(row.y + row.height / 2 - action.y - action.height / 2) <= 1, 'Single update row')
+    assert.equal(await settings.locator('.kernel:last-child').count(), 1, 'No extra status row')
     baseline ??= bounds
     assert.deepEqual(bounds, baseline, 'Settings layout changed during ' + phase)
   }
   async function open() {
     await page.keyboard.press('Control+,')
-    await dialog.waitFor()
+    await settings.locator('[data-page="general"][aria-current="page"]').waitFor()
     await button.waitFor()
+    await button.scrollIntoViewIfNeeded()
   }
   async function verify(expected, count) {
     assert.equal(await realpath(mock), mock)
@@ -187,13 +202,13 @@ async function checkSettings(page, compiled) {
     assert.equal((await version.innerText()).trim(), expected)
   }
   async function update(expected, count) {
-    await dialog.locator('.kernel-update:enabled').waitFor()
+    await settings.locator('.kernel-update:enabled').waitFor()
     await verify(expected, count)
     // Recheck the exact executable and version at the instant of dispatch.
     // Do not let Playwright retry a click against a different settings panel.
     await button.evaluate(
       (target, { path, expected }) => {
-        const value = target.closest('dialog[open]')?.querySelector('.kernel-version')
+        const value = target.closest('.settings .kernel')?.querySelector('.kernel-version')
         if (
           !target.isConnected ||
           target.disabled ||
@@ -205,7 +220,7 @@ async function checkSettings(page, compiled) {
       },
       { path: mock, expected },
     )
-    await dialog.locator('.kernel-update:disabled').waitFor()
+    await settings.locator('.kernel-update:disabled').waitFor()
   }
   async function finished(message, count) {
     await status.filter({ hasText: message }).waitFor()
@@ -224,7 +239,13 @@ async function checkSettings(page, compiled) {
     window.fetch = async (url, init) => {
       if (String(url) !== endpoint) return original(url, init)
       window.lookups.push(JSON.parse(init.body))
-      await new Promise((resolve) => setTimeout(resolve, 300))
+      // Hold the manual lookup while WebView renders its busy state, including
+      // on background desktops where frame timing can exceed the mock latency.
+      if (window.lookups.length === 2)
+        await new Promise((resolve) => {
+          window.finishLookup = resolve
+        })
+      else await new Promise((resolve) => setTimeout(resolve, 300))
       return new Response(JSON.stringify(window.available), {
         headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
       })
@@ -232,7 +253,7 @@ async function checkSettings(page, compiled) {
   }, latest)
   if (process.argv.includes('--english')) await page.setViewportSize({ width: 520, height: 800 })
   await open()
-  await dialog
+  await settings
     .getByText(process.argv.includes('--english') ? 'English' : '简体中文', { exact: true })
     .click()
   await verify(initial, 0)
@@ -240,15 +261,16 @@ async function checkSettings(page, compiled) {
   await checkLayout('idle')
   await capture('kernel-before')
   await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
+  await settings.waitFor({ state: 'detached' })
   await open()
-  await dialog.locator('.kernel-check:enabled').waitFor()
+  await settings.locator('.kernel-check:enabled').waitFor()
   assert.equal(await page.evaluate(() => window.lookups.length), 1)
   await status.filter({ hasText: latest }).waitFor()
   await check.click()
   await check.locator('.spin').waitFor()
   await checkLayout('checking')
-  await dialog.locator('.kernel-check:enabled').waitFor()
+  await page.evaluate(() => window.finishLookup())
+  await settings.locator('.kernel-check:enabled').waitFor()
   assert.deepEqual(await page.evaluate(() => window.lookups), [
     { channel: 'latest' },
     { channel: 'latest' },
@@ -258,7 +280,7 @@ async function checkSettings(page, compiled) {
   await update(initial, 0)
   await checkLayout('updating')
   await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
+  await settings.waitFor({ state: 'detached' })
   await open()
   assert.ok(await button.isDisabled(), 'Reopening settings should preserve the in-flight update')
   await button.locator('.run-icon .spin').waitFor()
@@ -271,7 +293,7 @@ async function checkSettings(page, compiled) {
   await checkLayout('updated')
   await capture('kernel-update')
   await button.hover()
-  await dialog
+  await settings
     .locator('#kernel-detail')
     .filter({ hasText: /新会话|New sessions/ })
     .waitFor()
@@ -281,7 +303,7 @@ async function checkSettings(page, compiled) {
   await checkLayout('ready again')
   assert.ok(await button.isDisabled())
   await check.click()
-  await dialog.locator('.kernel-check:enabled').waitFor()
+  await settings.locator('.kernel-check:enabled').waitFor()
   assert.ok(await button.isDisabled())
   await verify(latest, 1)
   await checkLayout('up to date')
@@ -297,7 +319,7 @@ async function checkSettings(page, compiled) {
   await checkLayout('failure')
   await capture('kernel-failure')
   await button.hover()
-  await dialog
+  await settings
     .locator('#kernel-detail')
     .filter({ hasText: /失败|failed|重试|try again/i })
     .waitFor()

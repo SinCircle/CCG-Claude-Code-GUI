@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { opensExternally } from '../documentTypes'
+import { isDirectoryPath, opensExternally } from '../documentTypes'
 
 const drive = /^[a-z]:[\\/]/i
 const explicit = /^(?:\.{1,2}[\\/]|\/(?!\/))/
@@ -13,14 +13,14 @@ function bareFile(name: string) {
   if (imageExtension.test(name)) return true
   return (
     (documentExtension.test(name) || opensExternally(name)) &&
-    /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}\p{Pd}_.+ ()（）【】·]{1,254}$/u.test(name) &&
+    /^[\p{L}\p{N}_\[（(【《][\p{L}\p{M}\p{N}\p{Pd}_.+ ()（）【】\[\]《》：·]{1,254}$/u.test(name) &&
     !/^(?:node|next|vue|react|express|three|nuxt)\.js$/i.test(name)
   )
 }
 // A hyphenated title followed by a space (Pre-lab Report.pdf) is not by
 // itself a PowerShell command. Match the verb as well as the hyphen.
 const shell =
-  /^(?:[$>]|PS>|cd|ls|cat|type|echo|dir|git|rg|cp|mv|rm|start|open|node|npm|pnpm|yarn|pip|python[.\d]*|py|bash|sh|cmd|pwsh|powershell|(?:pdf|xe|lua)?latex|latexmk|pandoc|(?:get|set|add|out|read|write|find|select|test|invoke|import|export|new|remove|copy|move|rename|start|stop|clear|convertto|convertfrom)-[a-z]+)\s+/i
+  /^(?:[$>]|PS>|cd|ls|cat|type|echo|dir|git|rg|cp|mv|rm|mkdir|rmdir|rd|md|pushd|popd|del|explorer|tree|start|open|node|npm|pnpm|yarn|pip|python[.\d]*|py|bash|sh|cmd|pwsh|powershell|(?:pdf|xe|lua)?latex|latexmk|pandoc|(?:get|set|add|out|read|write|find|select|test|invoke|import|export|new|remove|copy|move|rename|start|stop|clear|convertto|convertfrom)-[a-z]+)\s+/i
 
 // Only accept an entire code span or link destination. Never turn one
 // argument of a command into a button, nor interpret remote shares as local.
@@ -40,13 +40,20 @@ export function localFile(raw: string, link = false) {
   if (
     !path ||
     path.length > 2048 ||
-    /[\x00-\x1f<>:"|?*]|[\\/]{2}|[\\/]$/.test(tail) ||
+    /[\x00-\x1f<>:"|?*]|[\\/]{2}/.test(tail) ||
     /&&|\$\(|;\s|\s(?:--?[\w-]+|[&;])(?:\s|$)|\s+(?:[a-z]:|\.\.?)[\\/]/i.test(path) ||
     /\.(?:exe|bat|cmd|ps1|sh|py|js)\s+\S/i.test(path) ||
     /^(?:\\|@|~|\$)|^[^\\/]*@[^\s]+/.test(path) ||
     shell.test(path)
   )
     return
+  if (isDirectoryPath(path)) {
+    // Require a local path and a deliberate separator. Bare "a/b" remains
+    // ordinary text. A folder is checked again on disk only after a click.
+    if (/^\/|^[\w-]+\.[a-z]{2,}[\\/]|[=;\x60]|[\\/]\s|\s[\\/]/i.test(path)) return
+    if (/(?:^|[\\/])(?:con|nul|prn|aux|com[0-9]|lpt[0-9])(?:\.[^\\/]*)?[\\/]/i.test(path)) return
+    return path
+  }
   const name = path.split(/[\\/]/).at(-1)!
   if (!name || name === '.' || name === '..') return
   if (!absolute && !explicit.test(path)) {
@@ -84,6 +91,12 @@ const unquoted =
 const end = /$|\.(?![\w-])|[\s,:;!?'"，。！？：；、“”‘’（）)\]}【】《》]|\((?!\))/
 const bareName = `(${quoted.source}|${unquoted.source})(?=${end.source})`
 const start = new RegExp(String.raw`(?<![\w./\\@#?=&+%-])(?:${pathStart.source}|${bareName})`, 'giu')
+// In unquoted prose, stop at whitespace and sentence boundaries. A code
+// span or explicit link can instead delimit a folder name containing spaces.
+const folder = new RegExp(
+  String.raw`^(?:[a-z]:[\\/])?(?:[\p{L}\p{M}\p{N}\p{Pd}_.+【】（）-]+[\\/])+(?=$|\.(?![\w-])|[\s,:;!?'"，。！？：；、“”‘’）)\]}】》])`,
+  'iu',
+)
 const file = new RegExp(
   String.raw`^[^<>"|?*\r\n，。！？；、“”‘’]{1,2048}?\.[a-z0-9][a-z0-9_+-]{0,19}(?=${end.source}|\p{Script=Han})`,
   'iu',
@@ -96,7 +109,7 @@ export function proseFiles(text: string) {
     localFile(text)
   )
     return [{ index: 0, path: text }]
-  if (!text.includes('.')) return matches
+  if (!/[.\\/]/.test(text)) return matches
   for (const candidate of text.matchAll(start)) {
     const index = candidate.index
     if (matches.length && index < matches.at(-1)!.index + matches.at(-1)!.path.length) continue
@@ -106,7 +119,8 @@ export function proseFiles(text: string) {
       .at(-1)!
       .trimStart()
     if (shell.test(before) || /(?:^|\s)\S*[:=]\/\/\S*$/.test(before)) continue
-    const raw = candidate[1] || file.exec(text.slice(index, index + 2049))?.[0]
+    const rest = text.slice(index, index + 2049)
+    const raw = candidate[1] || folder.exec(rest)?.[0] || file.exec(rest)?.[0]
     if (!raw || (!candidate[1] && !drive.test(raw) && !explicit.test(raw) && /\s/.test(raw))) continue
     if (/^[ \t]+(?:--?\w|&&|[|<>])/.test(text.slice(index + raw.length, index + raw.length + 20)))
       continue

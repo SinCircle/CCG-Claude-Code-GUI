@@ -1,0 +1,373 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { MediaQuery } from 'svelte/reactivity'
+  import { Settings2, Keyboard, Server, BookOpen, FileText, Brain, Info, X } from 'lucide-svelte'
+  import { t, ui } from '../session.svelte'
+  import { surface } from '../motion'
+  import Sidebar from '../Sidebar.svelte'
+  import General from './General.svelte'
+  import About from './About.svelte'
+  import Shortcuts from './Shortcuts.svelte'
+  import Files from './Files.svelte'
+  import Mcp from './Mcp.svelte'
+
+  const app = $derived(ui.app)
+  const pages = $derived([
+    {
+      id: 'general',
+      icon: Settings2,
+      title: t('通用', 'General'),
+      terms:
+        '语言 外观 主题 通知 系统 更新 安装 右键 宽度 字号 字体 正文 消息 对话 language theme appearance notifications explorer update cli install windows dark light width size font text',
+    },
+    {
+      id: 'keys',
+      icon: Keyboard,
+      title: t('快捷键', 'Keyboard shortcuts'),
+      terms: '快捷键 keyboard shortcuts hotkeys',
+    },
+    {
+      id: 'about',
+      icon: Info,
+      title: t('关于', 'About'),
+      terms: 'CCG 关于 版本 第三方 许可 about version licenses notices',
+    },
+    {
+      id: 'mcp',
+      icon: Server,
+      title: t('MCP 服务器', 'MCP servers'),
+      terms: '服务器 工具 连接 mcp tools servers integrations',
+    },
+    {
+      id: 'skills',
+      icon: BookOpen,
+      title: t('技能', 'Skills'),
+      terms: '技能 命令 skills slash SKILL.md',
+    },
+    {
+      id: 'instructions',
+      icon: FileText,
+      title: 'CLAUDE.md',
+      terms: '指令 规则 全局 项目 instructions rules claude.local.md',
+    },
+    {
+      id: 'memory',
+      icon: Brain,
+      title: t('记忆', 'Memory'),
+      terms: '自动记忆 memory.md auto memory',
+    },
+  ] as const)
+  type Page = (typeof pages)[number]['id']
+  let current = $state<Page>('general')
+  let query = $state('')
+  let area: HTMLElement
+  let sidebar: ReturnType<typeof Sidebar>
+  let editing = $state(false)
+  let files = $state.raw<ReturnType<typeof Files>>()
+  const selected = $derived(pages.find((p) => p.id === current)!)
+  const compact = new MediaQuery('(max-width: 699px)')
+  const groups = $derived(
+    [
+      { title: t('应用', 'Application'), items: pages.slice(0, 3) },
+      { title: 'Claude Code', items: pages.slice(3) },
+    ]
+      .map((g) => ({
+        ...g,
+        items: g.items.filter(
+          (p) =>
+            compact.current ||
+            (p.title + ' ' + p.terms).toLowerCase().includes(query.trim().toLowerCase()),
+        ),
+      }))
+      .filter((g) => g.items.length),
+  )
+  onMount(() => {
+    if (!sidebar.focusSearch())
+      document.querySelector<HTMLElement>('.section-link[aria-current]')?.focus({ preventScroll: true })
+  })
+  async function select(page: Page) {
+    if (current === page) {
+      query = ''
+      return
+    }
+    if (files && !(await files.canLeave())) return
+    editing = false
+    current = page
+    query = ''
+    area.scrollTop = 0
+  }
+  export async function close() {
+    if (files && !(await files.canLeave())) return
+    app.panel = ''
+  }
+  export async function escape() {
+    if (query && !compact.current) {
+      query = ''
+      return
+    }
+    if (files && (await files.escape())) return
+    await close()
+  }
+</script>
+
+<div class="settings" transition:surface|global={'dialog'}>
+  <Sidebar
+    bind:this={sidebar}
+    label={t('设置', 'Settings')}
+    searchLabel={t('搜索设置', 'Search settings')}
+    bind:query
+    submit={() => {
+      if (groups[0]) void select(groups[0].items[0].id)
+    }}
+  >
+    <div class="items">
+      {#each groups as group}
+        <div class="group">
+          <div class="legend">{group.title}</div>
+          {#each group.items as page (page.id)}
+            <button
+              class="section-link sidebar-row"
+              data-page={page.id}
+              title={page.title}
+              aria-label={page.title}
+              aria-current={current === page.id ? 'page' : undefined}
+              onclick={() => select(page.id)}
+            >
+              <page.icon size={16} /><span>{page.title}</span>
+            </button>
+          {/each}
+        </div>
+      {:else}
+        <p class="settings-note">{t('未找到匹配的设置', 'No matching settings')}</p>
+      {/each}
+    </div>
+  </Sidebar>
+  <div class="settings-scroll" class:editing bind:this={area}>
+    {#key current}
+      <section aria-labelledby="settings-title">
+        {#if !editing}<h1 id="settings-title">{selected.title}</h1>{/if}
+        {#if app.error}
+          <button class="settings-error" onclick={() => (app.error = '')}>
+            {app.error}<X size={15} />
+          </button>
+        {/if}
+        {#if current === 'general'}
+          <General />
+        {:else if current === 'keys'}
+          <Shortcuts />
+        {:else if current === 'about'}
+          <About />
+        {:else if current === 'mcp'}
+          <Mcp />
+        {:else}
+          <Files kind={current} bind:this={files} bind:editing />
+        {/if}
+      </section>
+    {/key}
+  </div>
+</div>
+
+<style>
+  .settings {
+    position: fixed;
+    inset: 48px 0 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: var(--settings-width) minmax(0, 1fr);
+    background: var(--bg);
+    user-select: none;
+  }
+  .group + .group {
+    margin-top: 21px;
+  }
+  .legend {
+    color: var(--subtle);
+    font: var(--meta-font);
+    font-weight: 500;
+    padding: 6px 10px;
+  }
+  .section-link {
+    justify-content: flex-start;
+    padding: 0 10px;
+    gap: 10px;
+    margin-bottom: 2px;
+  }
+  .section-link :global(svg) {
+    color: var(--muted);
+  }
+  .section-link[aria-current] :global(svg) {
+    color: var(--ink);
+  }
+  .settings-scroll {
+    min-width: 0;
+    overflow-y: auto;
+    min-height: 0;
+    scrollbar-gutter: stable both-edges;
+    padding: clamp(10px, 2.3vh, 30px) clamp(20px, 4.5vw, 68px) 48px;
+    container: settings / size;
+  }
+  section {
+    width: min(100%, 720px);
+    margin: 0 auto;
+    animation: reveal 205ms var(--ease-out);
+  }
+  @keyframes reveal {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  h1 {
+    font-size: 25px;
+    font-weight: 580;
+    line-height: 1.35;
+    letter-spacing: -0.025em;
+    margin: 0 0 26px;
+  }
+  .settings-scroll.editing {
+    padding-block: 10px 20px;
+  }
+  .editing section {
+    width: min(100%, 864px);
+  }
+  .settings :global(h2) {
+    color: var(--muted);
+    font: var(--ui-font);
+    font-weight: 550;
+    overflow-wrap: anywhere;
+    margin: 26px 0 10px;
+  }
+  .settings :global(.settings-list) {
+    --inset: 18px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel);
+    min-width: 0;
+  }
+  .settings :global(.settings-row) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+    gap: 16px;
+    padding: 14px 0;
+    margin-inline: var(--inset, 0);
+  }
+  .settings :global(.settings-row + .settings-row) {
+    box-shadow: inset 0 1px var(--line);
+  }
+  .settings :global(.settings-row > :first-child) {
+    min-width: 0;
+  }
+  .settings :global(.settings-label) {
+    font-size: 14px;
+    line-height: 21px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .settings :global(.settings-note) {
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .settings :global(.settings-label + .settings-note) {
+    margin-top: 3px;
+  }
+  .settings :global(.settings-action) {
+    height: 32px;
+    flex: none;
+    padding: 0 11px;
+    font: var(--ui-font);
+    border-radius: 9px;
+    background: var(--hover);
+    font-weight: 500;
+    gap: 6px;
+  }
+  .settings :global(.settings-action:hover:not(:disabled)) {
+    background: var(--line);
+  }
+  .settings :global(.settings-toolbar) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 24px 0 10px;
+  }
+  .settings :global(.settings-toolbar > :first-child) {
+    margin-right: auto;
+    min-width: 0;
+  }
+  .settings :global(.settings-toolbar h2) {
+    margin-block: 0;
+  }
+  .settings :global(.settings-toolbar .settings-action) {
+    background: var(--ink);
+    color: var(--bg);
+  }
+  .settings :global(.settings-toolbar .settings-action:hover:not(:disabled)) {
+    background: color-mix(in srgb, var(--ink) 85%, var(--bg));
+  }
+  .settings :global(.settings-empty) {
+    padding: 24px 16px;
+    color: var(--muted);
+    text-align: center;
+    font: var(--ui-font);
+    overflow-wrap: anywhere;
+  }
+  .settings :global(.settings-error) {
+    white-space: normal;
+    text-align: left;
+    font: var(--ui-font);
+    color: var(--red);
+    margin-block: 10px;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .settings :global(.settings-context) {
+    margin-inline-start: 0.3em;
+    font-weight: 400;
+    color: var(--subtle);
+    overflow-wrap: anywhere;
+  }
+  @container settings (max-width:440px) {
+    .settings :global(.settings-list) {
+      --inset: 13px;
+      border-radius: 12px;
+    }
+    .settings :global(.settings-row) {
+      gap: 10px;
+      padding-block: 12px;
+    }
+    .settings :global(.settings-toolbar) {
+      gap: 4px;
+    }
+  }
+  @media (max-width: 699px) {
+    .legend,
+    .section-link span {
+      display: none;
+    }
+    .section-link {
+      justify-content: center;
+    }
+    .group + .group {
+      border-top: 1px solid var(--line);
+      margin-top: 12px;
+      padding-top: 12px;
+    }
+    .settings-scroll {
+      padding: 12px 16px 36px;
+      scrollbar-gutter: stable;
+    }
+    h1 {
+      font-size: 22px;
+      margin-bottom: 20px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    section {
+      animation: none;
+    }
+  }
+</style>

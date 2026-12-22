@@ -486,6 +486,52 @@ it('only uses Claude’s summary for one specific tool when it has no explicit d
   expect(labels()).toEqual(['Check the build', 'Read the current time'])
 })
 
+it('does not let background task events steal the live caption after their launcher returned', () => {
+  const feed = new Feed()
+  const events: any[] = [
+    assistant(use('a', 'Bash', { description: 'Start background job' })),
+    result('a'),
+    { type: 'system', subtype: 'task_started', task_id: 'job', tool_use_id: 'a' },
+    assistant(use('b', 'Read', { file_path: 'notes.md' })),
+    { type: 'system', subtype: 'task_progress', task_id: 'job', description: 'Still running' },
+  ]
+  const group = () => feed.update(events)[0] as Group
+  expect(group().actions[0]).toMatchObject({ done: true, progress: 'Still running' })
+  expect(liveAction(group())?.toolUseId).toBe('b')
+  events.push(result('b'), { type: 'system', subtype: 'task_progress', task_id: 'other' })
+  expect(liveAction(group())?.toolUseId).toBe('b')
+  events.push({ type: 'system', subtype: 'task_notification', task_id: 'job', status: 'completed' })
+  expect(liveAction(group())?.toolUseId).toBe('b')
+})
+
+it('uses actual progress and batch captions without retaining or overwriting unrelated titles', () => {
+  const feed = new Feed()
+  const events: any[] = [
+    assistant(use('a', 'Bash', { description: 'First task' })),
+    result('a'),
+    assistant(use('b', 'PowerShell', { command: 'private command' })),
+  ]
+  const caption = () => {
+    const group = feed.update(events)[0] as Group
+    return liveCaption(group, liveAction(group)!, 'en', '').label
+  }
+  expect(caption()).toBe('2 commands')
+  const progress = { type: 'tool_progress', tool_use_id: 'b', description: 'Validating results' }
+  events.push(progress, { type: 'tool_progress', tool_use_id: 'b', elapsed_time_seconds: 3 })
+  expect(caption()).toBe('Validating results')
+  const batch = {
+    type: 'tool_use_summary',
+    preceding_tool_use_ids: ['a', 'b'],
+    summary: 'Checks finished',
+  }
+  events.push(batch)
+  expect(caption()).toBe('Validating results')
+  events.push(result('b'))
+  expect(caption()).toBe('Checks finished')
+  events.push(assistant(use('c', 'Read', { file_path: 'next.md' })), result('c'), batch)
+  expect(caption()).toBe('Read next.md')
+})
+
 it.each([
   ['Write', 'file_path'],
   ['Edit', 'path'],

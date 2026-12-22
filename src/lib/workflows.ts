@@ -11,6 +11,7 @@ export type Worker = {
   lookupSummary?: string
   toolCalls?: number
   tokens?: number
+  started?: number
   duration?: number
 }
 export type Phase = { index: number; title: string; workers: Worker[]; started?: boolean }
@@ -90,7 +91,7 @@ export function phaseInfo(run: WorkflowView, phase: Phase) {
   const total = workers.length
   const done = workers.filter((w) => w.state === 'completed' || w.state === 'cached').length
   const working = workers.some((w) => w.state === 'running' || w.state === 'queued')
-  const stopped = workers.some((w) => w.state === 'stopped')
+  const stoppedCount = workers.filter((w) => w.state === 'stopped').length
   // A snapshot may arrive between two workers in one phase. Wait for
   // the next phase or the final receipt before automatically folding it.
   const current =
@@ -103,8 +104,8 @@ export function phaseInfo(run: WorkflowView, phase: Phase) {
     done,
     working,
     current,
-    stopped,
-    defaultOpen: !!total && (current || stopped || workers.some((w) => w.state === 'paused')),
+    stoppedCount,
+    defaultOpen: !!total && (current || stoppedCount > 0 || workers.some((w) => w.state === 'paused')),
   }
 }
 
@@ -139,12 +140,16 @@ function project(row: RecordData, live?: any): WorkflowView {
       index,
       id: text(p.agentId),
       name: text(p.label),
-      state: workerState(p.state, status),
+      state: workerState(
+        p.skipped === true ? 'skipped' : p.cached === true ? 'cached' : p.state,
+        status,
+      ),
       // A command prefix or URL, exclusively for verifying a transcript match.
       tool: text(p.lastToolName),
       lookupSummary: text(p.lastToolSummary),
       toolCalls: number(p.toolCalls),
       tokens: number(p.tokens),
+      started: number(p.startedAt) || undefined,
       duration: number(p.durationMs),
     })
   }

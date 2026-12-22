@@ -325,6 +325,34 @@ dialog[open] {
   --modal-time: 220ms;
   display: grid;
 }
+dialog.modal {
+  color: var(--ink);
+  --veil: #26231c38;
+}
+dialog.modal > .pad {
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  width: min(92vw, var(--modal-width, 482px));
+  background: var(--panel);
+  box-shadow: 0 24px 90px #0002;
+  overflow: hidden;
+  padding: var(--modal-padding, 20px 12px 20px 23px);
+  translate: 0 7px;
+  scale: 0.986;
+  transition:
+    translate var(--modal-time) var(--ease-out),
+    scale var(--modal-time) var(--ease-out);
+}
+dialog.modal[open] > .pad {
+  translate: 0 0;
+  scale: 1;
+}
+@starting-style {
+  dialog.modal[open] > .pad {
+    translate: 0 7px;
+    scale: 0.986;
+  }
+}
 dialog::backdrop {
   background: transparent;
 }
@@ -362,6 +390,7 @@ button:is(:hover, :focus-visible) + [role='tooltip']:not([aria-hidden='true']) {
   }
 }
 
+a.file-link,
 button.file-link {
   display: inline;
   max-width: 100%;
@@ -377,13 +406,16 @@ button.file-link {
 .file-link {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
-  text-underline-offset: 0.19em;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.23em;
   text-decoration-thickness: 1px;
 }
+a.file-link:hover,
 button.file-link:hover {
   text-decoration-color: currentColor;
   background: transparent;
 }
+a.file-link:focus-visible,
 button.file-link:focus-visible {
   outline: 1px solid var(--muted);
   outline-offset: 2px;
@@ -396,4 +428,19 @@ button.file-link:focus-visible {
   flex: none;
   border-radius: 50%;
   background: #d34d38;
+}
+.session-ghost {
+  pointer-events: none;
+  position: fixed;
+  z-index: 100;
+  left: 0;
+  top: 0;
+  max-width: min(300px, 48vw);
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font: 500 13px/20px var(--sans);
 }

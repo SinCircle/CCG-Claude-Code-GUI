@@ -32,7 +32,10 @@ npm run desktop
 - `.\scripts\msvc.cmd cargo test --release --manifest-path src-tauri/Cargo.toml` 测试历史与通信适配。
 - `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-explorer-menu.ps1` 在内存中模拟资源管理器菜单注册和恢复。
 - `powershell.exe -NoProfile -File scripts/test-cli-install.ps1` 离线验证安装流程、发布者签名和校验失败处理。
-- `node scripts/project-model-smoke.mjs` 验证跨项目切换、历史会话及空闲重连时实际生效的模型和推理强度。
+- `node scripts/reference-smoke.mjs` 在无头 Edge 中检查文件图标、选文引用、会话拖放与消息回放。
+- `node scripts/segments-smoke.mjs` 逐帧检查分段控件的滑动、最终对齐与减少动画设置。
+- `node scripts/side-chat-motion-smoke.mjs` 验证侧聊新回答的分段呈现及历史回答的直接显示。
+- `node scripts/project-model-smoke.mjs` 验证模型与推理强度的独立选择、Max 回退处理，以及跨项目切换、历史会话和空闲重连时的生效值。
 - `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。
 
 ## 桌面与集成测试
@@ -41,6 +44,7 @@ npm run desktop
 
 - `.\scripts\msvc.cmd cargo test --release --manifest-path src-tauri/Cargo.toml bridge:: -- --include-ignored` 使用本机 CLI 和临时目录的模拟模型接口。
 - `node scripts/landing-smoke.mjs release/ccg.exe` 用模拟 CLI 验证全局历史页自动初始化、读取设置和隔离参数，检查进入项目时释放连接，全程不发送消息。
+- `node scripts/cli-compat-smoke.mjs release/ccg.exe` 模拟两种 CLI 参数支持情况，验证历史页隔离、项目重连及首次消息仅发送一次。
 - `node scripts/startup-smoke.mjs release/ccg.exe` 用本机 CLI 和本地模拟接口验证已信任目录自动连接、未信任目录取消与确认，以及首次发送复用连接。
 - `node scripts/ui-smoke.mjs release/ccg.exe` 用 WebView2 和本地模拟接口验证窗口交互，包括单项和多项后台活动默认折叠、详情跳转、展开后的首行和缩进对齐。
 - `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新检查、缓存、版本复查与失败重试。
@@ -52,6 +56,9 @@ npm run desktop
 - `node scripts/tool-motion-smoke.mjs release/ccg.exe` 在 WebView2 里逐帧检查工具提示的上滚、渐变、计数位置和完成后的折叠。
 - `node scripts/tool-layout-smoke.mjs release/ccg.exe` 检查长路径、命令展开和窄窗换行。
 - `node scripts/pin-smoke.mjs release/ccg.exe` 检查置顶、取消、搜索与跨视图显示，核对会话时间保持不变。
+- `node scripts/activity-smoke.mjs` 在 Edge 中逐帧检查后台活动增减、分类切换、动画中断与窄窗口布局。
+- `node scripts/settings-smoke.mjs` 使用隔离的内存配置，验证设置导航、MCP、技能可见性范围、自动记忆全局开关、文件编辑冲突、草稿恢复与窄窗口布局。
+- `node scripts/history-archive-smoke.mjs` 使用模拟会话和 Tauri 接口，验证归档、搜索、恢复、取消删除与回收失败后的状态。
 - `node scripts/sidebar-stability-smoke.mjs release/ccg.exe` 检查逐字输入、清空、切换、恢复和发送时的侧栏变化。
 - `node scripts/sidebar-edge-smoke.mjs release/ccg.exe` 检查侧栏末行在不同窗口宽度与高度下完整可见。
 - `node scripts/icon-smoke.mjs` 检查工具图标的连续循环、静止态及减少动态效果，生成离线动效预览和七组分帧对照。
@@ -77,4 +84,6 @@ npm run desktop
 
 CCG 由 SinCircle 独立开发，程序不包含 Claude Code。界面标识取自 [Claude 官方资源](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行指示动画取自 [Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。
 
-构建时，`scripts/notices.mjs` 将本地依赖的版本和许可信息汇总到 `dist/THIRD-PARTY-NOTICES.txt`。该文件随界面资源一同嵌入程序，可在设置底部的「第三方许可」中离线查看。
+本地便携版的通知音取自 Codex 桌面应用的 `codex-notification.wav`。
+
+构建时，`scripts/notices.mjs` 将本地依赖的版本和许可信息汇总到 `dist/THIRD-PARTY-NOTICES.txt`。该文件随界面资源一同嵌入程序，可在「设置 → 关于 → 第三方许可」中离线查看。

@@ -1,16 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { showMark } from './motion'
   import { MessageSquare, ChevronRight, FolderOpen } from 'lucide-svelte'
   import { ui, desktop, t } from './session.svelte'
   const app = $derived(ui.app)
   import { basename, normalize } from './claude'
+  import { archivedSessions } from './historyPreferences'
   import mark from './claude-logo.svg'
   const landing = $derived(app.view === 'history')
+  const all = $derived(app.allSessions.filter((s) => !archivedSessions.has(s.id)))
   const local = $derived(
-    landing ? app.sessions : app.allSessions.filter((s) => normalize(s.cwd) === normalize(app.cwd)),
+    landing
+      ? app.sessions.filter((s) => !archivedSessions.has(s.id))
+      : all.filter((s) => normalize(s.cwd) === normalize(app.cwd)),
   )
   const global = $derived(landing ? !app.scope : local.length === 0)
-  const rows = $derived((global ? app.allSessions : local).slice(0, 3))
+  const rows = $derived((global ? all : local).slice(0, 3))
   function stamp(u: number) {
     const diff = Math.max(0, Date.now() - u),
       min = Math.floor(diff / 60000),
@@ -31,7 +36,7 @@
 </script>
 
 <div class="center" class:populated={rows.length > 0}>
-  <img src={mark} alt="Claude" />
+  {#if !app.booting}<img src={mark} alt="Claude" use:showMark />{/if}
   {#if rows.length}
     <div class="recent">
       <div class="row head">

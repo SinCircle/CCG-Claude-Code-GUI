@@ -2,7 +2,8 @@
   import { onMount, tick } from 'svelte'
   import { open } from '@tauri-apps/plugin-dialog'
   import { invoke } from '@tauri-apps/api/core'
-  import { getCurrentWindow } from '@tauri-apps/api/window'
+  import { quoteMention } from './referenceTokens'
+  import { composerDrop, type ComposerItem } from './composerDrop'
   import {
     Plus,
     ArrowUp,
@@ -16,26 +17,29 @@
     CircleSlash,
     ShieldOff,
     Square,
-    File,
     Paperclip,
     X,
     FolderOpen,
     Check,
     ArrowUpToLine,
     History,
-    AtSign,
+    Files,
     Command,
   } from 'lucide-svelte'
-  import { ui, t, desktop } from './session.svelte'
+  import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   let { oncancel }: { oncancel: () => void } = $props()
+  import Segmented from './Segmented.svelte'
   import ContextMeter from './ContextMeter.svelte'
   import { disclose, surface } from './motion'
-  import { basename, modelName, type Attachment, type Model, type Prompt } from './claude'
+  import { basename, modelName, type Attachment, type Model, type Prompt, type Session } from './claude'
   import { imageRef, orderImages } from './inlineImages'
+  import { imageNames } from './imageNames'
+  import References from './References.svelte'
+  import ReferenceIcon from './ReferenceIcon.svelte'
   import ImageStrip from './ImageStrip.svelte'
   import { interruptKey, mainShortcut, plainEscape, PromptRecall } from './composer-keys'
-  import { mentions, fileMention, mentionQuery } from './mentions'
+  import { mentions, fileMention, mentionQuery, sessionMention } from './mentions'
   import { commandHints } from './commandHints'
   import { builtin, levels, permissions } from './actions'
   const permissionIcons: Record<string, typeof Shield> = {
@@ -49,8 +53,7 @@
   const CurrentModeIcon = $derived(permissionIcons[app.permissionLabel] ?? Shield)
   let area: HTMLTextAreaElement, root: HTMLElement
   let menu = $state(''),
-    cursor = $state(0),
-    dragging = $state(false)
+    cursor = $state(0)
   const nestedProject = $derived(app.started && menu === 'project')
   const menuAnchor = $derived(nestedProject ? 'more' : menu)
   let files = $state.raw<string[]>([])
@@ -121,7 +124,7 @@
       ? named(active)
       : resolvedName(app.actualModel || app.meta.model || app.model || 'Claude Code'),
   )
-  const readyEffort = $derived(active?.supportsEffort === false ? '' : app.actualEffort)
+  const readyEffort = $derived(app.effort || (active?.supportsEffort === false ? '' : app.actualEffort))
   const loading = $derived(app.settingUp || app.status !== 'ready')
   const modelLabel = $derived(
     loading
@@ -129,8 +132,18 @@
           (app.settingUp ? t('正在初始化…', 'Setting up...') : t('选择模型', 'Model'))
       : readyLabel,
   )
-  const effort = $derived(loading ? app.toolbar?.effort || '' : readyEffort)
+  const effort = $derived(loading ? app.effort || app.toolbar?.effort || '' : readyEffort)
   const effortLabel = $derived(levels()[effort] || effort || '')
+  const effortNote = $derived.by(() => {
+    if (loading || app.configuring || !app.effort) return ''
+    if (active?.supportsEffort === false)
+      return t('当前模型不支持推理强度', 'This model does not support effort')
+    if (!app.actualEffort)
+      return t('Claude Code 未返回实际档位', 'Claude Code did not report an applied effort')
+    if (app.actualEffort !== app.effort)
+      return t('实际生效 ', 'Applied effort ') + (levels()[app.actualEffort] || app.actualEffort)
+    return ''
+  })
   $effect(() => {
     app.rememberToolbar(readyLabel, readyEffort)
   })
@@ -253,7 +266,8 @@
     word = ''
     area.focus()
   }
-  const view = $derived(mentions(app.draft.text, false, app.draft.files.length, app.lang))
+  const names = $derived(imageNames(app.draft.files))
+  const view = $derived(mentions(app.draft.text, false, app.draft.files.length, names))
   const commands = $derived(commandHints(builtin(), app.caps.commands || [], app.lang === 'zh'))
   const command = $derived(commands.find((x) => x.hint && app.draft.text.startsWith(x.label + ' ')))
   let dismissed = $state('')
@@ -468,6 +482,29 @@
     const suffix = folder || /\s/.test(area.value[position] || '') ? '' : ' '
     await replaceSelection(space + value + suffix, prefix, position, folder)
     if (folder) suggest()
+  }
+  function insertReference(text: string, start = area.selectionStart, end = area.selectionEnd) {
+    const prefix = start && !/\s/.test(area.value[start - 1]) ? ' ' : ''
+    const suffix = /\s/.test(area.value[end] || '') ? '' : ' '
+    return replaceSelection(prefix + text + suffix, start, end)
+  }
+  function insertItem(item: ComposerItem) {
+    if (area.readOnly) return
+    if (Array.isArray(item)) return attach(item)
+    if ('source' in item)
+      return insertReference(quoteMention(item), area.value.length, area.value.length)
+    return referenceSession(item)
+  }
+  async function referenceSession(session: Session) {
+    const draft = app.draft
+    try {
+      const path = await invoke<string>('session_reference', { id: session.id })
+      if (!area?.isConnected || draft !== app.draft || area.readOnly || root.inert) return
+      const title = session.title.trim() || t('未命名会话', 'Untitled')
+      await insertReference(sessionMention(title, path))
+    } catch (e) {
+      if (draft === app.draft) app.fail(e)
+    }
   }
   function applyEdit(text: string) {
     const next = orderImages(text, app.draft.files)
@@ -687,17 +724,9 @@
         } else inline.push(fileMention(path))
       }
       app.draft.files.push(...added)
-      if (inline.length)
-        await replaceSelection(
-          added.length === inline.length
-            ? inline.join('')
-            : (start && !/\s/.test(area.value[start - 1]) ? ' ' : '') +
-                inline.join(' ') +
-                (/\s/.test(area.value[end] || '') ? '' : ' '),
-          start,
-          end,
-        )
-      else area.focus()
+      if (!inline.length) area.focus()
+      else if (added.length === inline.length) await replaceSelection(inline.join(''), start, end)
+      else await insertReference(inline.join(' '), start, end)
     } catch (e) {
       app.fail(e)
     }
@@ -719,7 +748,9 @@
           (img) =>
             new Promise<Attachment>((resolve, reject) => {
               const reader = new FileReader()
-              reader.onload = () => resolve({ name: img.name, data: String(reader.result) })
+              const originalName = /^image\.(png|jpe?g|webp|gif)$/i.test(img.name) ? undefined : img.name
+              reader.onload = () =>
+                resolve({ name: img.name, originalName, data: String(reader.result) })
               reader.onerror = () => reject(reader.error)
               reader.readAsDataURL(img)
             }),
@@ -735,20 +766,16 @@
   }
   onMount(() => {
     area.focus({ preventScroll: true })
-    const off = desktop
-      ? getCurrentWindow().onDragDropEvent((e) => {
-          dragging = e.payload.type === 'enter' || e.payload.type === 'over'
-          if (e.payload.type === 'drop') void attach(e.payload.paths)
-        })
-      : null
-    return () => {
-      void off?.then((f) => f())
-    }
   })
 </script>
 
 <svelte:window onpointerdown={outside} onkeydown={handleShortcut} />
-<div class="composer" bind:this={root} class:dragging inert={!!app.approvals.length}>
+<div
+  class="composer"
+  bind:this={root}
+  use:composerDrop={insertItem}
+  inert={!!app.approvals.length || app.removing}
+>
   {#if menu || (word && suggestions.length)}
     {#key word ? 'hint' : menuAnchor}
       <div
@@ -769,7 +796,7 @@
               onclick={() => insert(item.label)}
               title={[item.label, item.hint, item.desc].filter(Boolean).join(' ')}
             >
-              {#if word.startsWith('@')}<File size={14} />{/if}
+              {#if word.startsWith('@')}<ReferenceIcon path={item.label} />{/if}
               <span class="ellipsis">{item.label}</span>{#if item.hint}<small class="syntax ellipsis">
                   {item.hint}
                 </small>{/if}<small class="ellipsis">{item.desc}</small>
@@ -825,18 +852,13 @@
           {#if efforts.length}
             <div class="strength">
               <div class="section-label">{t('推理强度', 'Reasoning effort')}</div>
-              <div class="steps">
-                {#each efforts as level}
-                  {@const selected = (app.choice.effort ?? effort) === level}
-                  <button
-                    class:chosen={selected}
-                    aria-pressed={selected}
-                    onclick={() => app.configure('effort', level)}
-                  >
-                    {levels()[level] || level}
-                  </button>
-                {/each}
-              </div>
+              <Segmented
+                variant="steps"
+                label={t('推理强度', 'Reasoning effort')}
+                value={app.choice.effort ?? effort}
+                options={efforts.map((level) => ({ value: level, label: levels()[level] || level }))}
+                onchange={(level) => app.configure('effort', level)}
+              />
             </div>
           {/if}
         {:else if menu === 'project'}
@@ -879,7 +901,7 @@
               suggest()
             }}
           >
-            <AtSign size={16} />{t('引用项目文件', 'Mention project files')}
+            <Files size={16} />{t('引用项目文件', 'Mention project files')}
           </button>
           <button
             onclick={() => {
@@ -946,18 +968,12 @@
   {/if}
   <div class="box">
     {#if app.draft.files.length}
-      <ImageStrip files={app.draft.files} lang={app.lang} onremove={removeImage} />
+      <ImageStrip files={app.draft.files} {names} lang={app.lang} onremove={removeImage} />
     {/if}
     <div class="editor">
       {#if view.files.length}
         <div bind:this={mirror} class="mirror" aria-hidden="true">
-          {#each view.parts as p}{#if p.path || p.image}<mark
-                class="file-link"
-                data-image={p.image}
-                title={p.image ? app.draft.files[p.image - 1]?.name : p.path}
-              >
-                {p.label}
-              </mark>{:else}{p.label}{/if}{/each}
+          <References parts={view.parts} editor />
         </div>
       {/if}
       <textarea
@@ -1016,7 +1032,7 @@
         aria-busy={app.settingUp}
         aria-expanded={menu === 'model'}
         onclick={(event) => toggle('model', event)}
-        title={[modelLabel, effortLabel].filter(Boolean).join(' · ')}
+        title={[modelLabel, effortLabel, effortNote].filter(Boolean).join(' · ')}
       >
         <span class="ellipsis">{modelLabel}</span>
         {#if effortLabel}<span class="effort">
@@ -1130,7 +1146,8 @@
   .box:focus-within {
     border-color: color-mix(in srgb, var(--muted) 7%, var(--line));
   }
-  .dragging .box {
+  .composer:global([data-session-drop]) .box,
+  .composer:global([data-file-drop]) .box {
     outline: 2px dashed var(--accent);
   }
   .editor {
@@ -1144,12 +1161,6 @@
     overflow-wrap: break-word;
     color: transparent;
     overflow: hidden !important;
-  }
-  mark {
-    /* Keep currentColor for the shared underline. The textarea paints the glyphs. */
-    color: var(--ink);
-    -webkit-text-fill-color: transparent;
-    background: transparent;
   }
   textarea {
     position: relative;
@@ -1359,33 +1370,6 @@
     border-top: 1px solid var(--line);
     padding-top: 3px;
     margin-top: 4px;
-  }
-  .floating .steps {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px;
-    margin: 3px 4px 4px;
-    background: var(--hover);
-    border-radius: 10px;
-    padding: 3px;
-  }
-  .floating .steps button {
-    font-size: 12px;
-    justify-content: center;
-    flex: 1;
-    width: auto;
-    padding: 6px 5px;
-    color: var(--muted);
-    border-radius: 7px;
-  }
-  .steps button:not(.chosen):enabled:hover {
-    color: var(--ink);
-    background: color-mix(in srgb, var(--ink) 6%, var(--hover));
-  }
-  .steps button.chosen {
-    background: var(--panel);
-    color: var(--ink);
-    box-shadow: 0 1px 3px #0001;
   }
   @container (max-width: 540px) {
     .bar button {
