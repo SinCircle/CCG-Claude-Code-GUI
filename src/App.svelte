@@ -133,11 +133,11 @@
     return [...byPath.values()]
   })
   const summary = $derived(ui.status.label)
-  const unread = $derived(ui.status.unread)
+  const notice = $derived(ui.status.noticeLabel)
   const name = $derived(basename(project))
   const sessionTitle = $derived(app.title.trim())
   const caption = $derived(sessionTitle || name || (app.view === 'chat' ? t('新会话', 'New chat') : ''))
-  const winTitle = $derived((!ui.foreground && summary) || caption || 'CCG')
+  const winTitle = $derived(notice && !ui.foreground ? notice : caption || 'CCG')
   function switchFolder(step: number) {
     const i = folders.indexOf(app)
     const next = folders[(i + step + folders.length) % folders.length]
@@ -157,7 +157,7 @@
     if (desktop)
       void invoke('tray_status', {
         title: summary ? 'CCG · ' + summary : 'CCG',
-        unread,
+        unread: !!notice,
         menu: {
           zh: app.lang === 'zh',
           notifications: app.notifications,
@@ -312,8 +312,8 @@
           onclick={toggleHistory}
         >
           <PanelLeft size={17} />
-          {#if unread && !history}
-            <span class="unread-dot" role="img" aria-label={summary}></span>
+          {#if notice && !history}
+            <span class="unread-dot" role="img" aria-label={notice}></span>
           {/if}
         </button>
         <button

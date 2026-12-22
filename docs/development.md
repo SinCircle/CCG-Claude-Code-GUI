@@ -38,7 +38,7 @@ npm run desktop
 - `node scripts/project-model-smoke.mjs` 验证模型与推理强度的独立选择、Max 回退处理，以及跨项目切换、历史会话和空闲重连时的生效值。
 - `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。
 - `node scripts/instructions-smoke.mjs` 在无头 Edge 中模拟剪贴板和会话，检查提示词、目录信任、失败重试及草稿保留。
-- `node scripts/app-update-smoke.mjs` 在无头 Edge 中模拟更新接口和时钟，检查后台会话、草稿、空闲计时与重启选择。
+- `node scripts/app-update-smoke.mjs` 在无头 Edge 中模拟窗口焦点、更新接口和时钟，检查任务栏标题、后台会话、草稿、空闲计时与重启选择。
 - `.\scripts\msvc.cmd cargo test --manifest-path src-tauri/Cargo.toml app_update::tests::verify_github_release -- --ignored` 下载公开的稳定版到内存，验证发布信息和文件摘要，不安装或运行。
 
 ## 桌面与集成测试

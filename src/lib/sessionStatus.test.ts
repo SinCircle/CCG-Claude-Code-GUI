@@ -30,7 +30,7 @@ describe('window activity', () => {
     const running = tab('', true)
     expect(sessionStatus([running, tab('', true), tab()], 'en')).toEqual({
       label: '2 sessions running',
-      unread: false,
+      noticeLabel: '',
       next: running,
     })
     expect(sessionStatus([tab()], 'zh').label).toBe('')
@@ -43,14 +43,15 @@ describe('window activity', () => {
     const sessions = [tab('', true), done, readRequest, request, tab('done')]
     expect(sessionStatus(sessions, 'zh')).toEqual({
       label: '2 个会话需要操作 · 2 个会话已完成',
-      unread: true,
+      noticeLabel: '1 个会话需要操作 · 2 个会话已完成',
       next: request,
     })
     request.notice = ''
+    expect(sessionStatus(sessions, 'en').noticeLabel).toBe('2 sessions completed')
     expect(sessionStatus(sessions, 'en').next).toBe(done)
     expect(sessionStatus([request], 'en')).toEqual({
       label: '1 session needs attention',
-      unread: false,
+      noticeLabel: '',
       next: request,
     })
   })

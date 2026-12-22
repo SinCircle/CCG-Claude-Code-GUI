@@ -1,5 +1,5 @@
 // Windows · node scripts/app-update-smoke.mjs
-// Exercise the real settings, workspace and update dialog against an in-memory desktop.
+// Exercise settings, the native window title and the update dialog against an in-memory desktop.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright-core'
@@ -17,7 +17,15 @@ const restart = ['restart_ccg', latest]
 function desktop({ version, latest }) {
   const callbacks = []
   const events = {}
-  const test = (window.fixture = { calls: [] })
+  const test = (window.fixture = {
+    calls: [],
+    titles: [],
+    focused: true,
+    focus(focused) {
+      test.focused = focused
+      events['ccg-foreground']({ payload: focused })
+    },
+  })
   function emit(generation, message) {
     events['cli-event']({ payload: { generation, message } })
   }
@@ -36,6 +44,10 @@ function desktop({ version, latest }) {
           events[args.event] = callbacks[args.handler]
           return args.handler
         case 'window_in_foreground':
+          return test.focused
+        case 'plugin:window|set_title':
+          test.titles.push(args.value)
+          return
         case 'cli_trust':
           return true
         case 'launch_args':
@@ -155,6 +167,24 @@ try {
   assert.deepEqual(await calls(), [check, download, install, restart])
   assert.equal(await page.evaluate(() => window.fixture.restart.cwd), 'D:\\Mock\\Project')
 
+  // Focus changes alone must not rewrite the taskbar title while a turn is running.
+  await reset()
+  await editor.fill('Title test')
+  await editor.press('Enter')
+  await page.waitForFunction(() => !!window.fixture.finish)
+  const titles = () => page.evaluate(() => window.fixture.titles)
+  const focus = (value) => page.evaluate((focused) => window.fixture.focus(focused), value)
+  const normal = await titles()
+  assert.equal(normal.at(-1), await page.locator('header .caption').innerText())
+  await focus(false)
+  await focus(true)
+  await focus(false)
+  assert.deepEqual(await titles(), normal)
+  await page.evaluate(() => window.fixture.finish())
+  await page.waitForFunction(() => window.fixture.titles.at(-1) === '1 session completed')
+  await focus(true)
+  assert.deepEqual(await titles(), [...normal, '1 session completed', normal.at(-1)])
+
   // A real submitted turn remains active in the parked chat while the new chat is idle.
   await reset()
   await editor.fill('Long-running task')
@@ -206,7 +236,7 @@ try {
   assert.deepEqual(await calls(), [check, download, install, restart])
   assert.deepEqual(errors, [])
   console.log(
-    'CCG update opt-out, 12-hour cache, idle restart, parked task, drafts and immediate update passed',
+    'CCG taskbar title, update opt-out, 12-hour cache, idle restart, parked task, drafts and immediate update passed',
   )
 } finally {
   await browser?.close()

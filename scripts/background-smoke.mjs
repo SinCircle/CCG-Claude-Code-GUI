@@ -17,7 +17,6 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const close = page.locator('header .sys .close')
   const history = page.locator('.history')
   const dots = history.locator('.session .unread-dot')
-  const running = '1 个会话运行中'
   const complete = '1 个会话已完成'
   const approval = '1 个会话需要操作'
   const start = await page.evaluate(() => performance.timeOrigin)
@@ -46,10 +45,10 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     assert.equal(await page.locator('header .folder-tab, header .folder-tabs').count(), 0)
     assert.doesNotMatch(await page.locator('header').innerText(), /个会话(运行中|已完成|需要操作)/)
   }
-  async function checkStatus(label, title) {
+  async function checkStatus(label = '', title = '') {
     await until(
       async () => {
-        const expected = (await foreground()) ? title || basename(cwd) : label
+        const expected = !label || (await foreground()) ? title || basename(cwd) : label
         return (await native('title')) === expected
       },
       'Unexpected native title for ' + label,
@@ -192,7 +191,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
 
   const slowTitle = '整理一下本次改动的交互细节。'
   const slow = await background(slowTitle)
-  await checkStatus(running)
+  await checkStatus()
   const spin = slow.locator('.state .run-icon .spin')
   await spin.waitFor()
   assert.equal(await spin.evaluate((el) => getComputedStyle(el).animationDuration), '1.8s')
@@ -206,7 +205,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await screenshot('background-running')
   await close.click()
   await until(async () => !(await native('is_visible')), 'X did not hide the main window')
-  await until(async () => (await native('title')) === running, 'No background running title')
+  assert.equal(await native('title'), basename(cwd), 'Hiding a running task changed the title')
   await until(
     async () => (await native('title')).includes(complete),
     'Task did not finish while hidden',
@@ -235,7 +234,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await page.locator('.center').waitFor()
   const parkedTitle = 'CCG_PARKED_TEST 可以再检查一下滚动条的边缘吗？'
   const parked = await background(parkedTitle)
-  await checkStatus(running)
+  await checkStatus()
   await checkNotifications(1, false)
   // The folder replaces all hidden activity with a single, synchronized spinner.
   const folder = history.locator('.project .folder[title=' + JSON.stringify(cwd) + ']')
@@ -316,10 +315,11 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     .locator('.session .main[aria-current="page"]')
     .filter({ hasText: minimizedTitle })
   await minimized.locator('.state.running').waitFor()
-  await checkStatus(running, minimizedTitle)
+  await checkStatus('', minimizedTitle)
   await native('minimize')
   await until(() => native('is_minimized'), 'Window was not minimized')
   assert.equal(await foreground(), false)
+  assert.equal(await native('title'), minimizedTitle, 'Minimizing a running task changed the title')
   await until(
     async () => (await native('title')) === complete,
     'Missing completion while minimized',
