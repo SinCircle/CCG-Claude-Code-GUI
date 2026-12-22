@@ -132,8 +132,10 @@ fn main() {
             .iter_mut()
             .find(|w| w.label == "main")
         {
+            // Keep WebView2's initial focus. Without it Wry can register drag
+            // targets before the renderer exists (wry#1639). WindowState
+            // controls when and how to show the still-hidden native window.
             window.visible = false;
-            window.focus = false;
             window.center = false;
         }
     }
