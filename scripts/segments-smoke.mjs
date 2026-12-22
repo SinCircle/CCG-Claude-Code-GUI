@@ -34,11 +34,31 @@ try {
     app.setLang('en')
     app.models = [{ value: 'test', displayName: 'Test', supportsEffort: true }]
     app.model = 'test'
-    app.effort = 'low'
+    app.effort = 'max'
     app.configure = async (key, value) => {
       app[key] = value
     }
   })
+
+  // Read on mount while the popup itself is still animating.
+  async function checkInitial(group) {
+    await group.waitFor({ state: 'attached' })
+    const position = await group.evaluate((g) => {
+      const thumb = g.querySelector('.thumb')
+      const selected = g.querySelector('[aria-pressed=true]')
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(thumb).transform)
+      return {
+        label: g.ariaLabel,
+        aligned:
+          matrix.m41 === selected.offsetLeft &&
+          matrix.m42 === selected.offsetTop &&
+          thumb.offsetWidth === selected.offsetWidth &&
+          thumb.offsetHeight === selected.offsetHeight,
+        animations: thumb.getAnimations().length,
+      }
+    })
+    assert.ok(position.aligned && !position.animations, JSON.stringify(position))
+  }
 
   async function switchOption(group, reduced = false) {
     const result = await group.evaluate(async (g) => {
@@ -73,12 +93,14 @@ try {
   }
   await switchOption(page.locator('.history .modes'))
   await page.locator('.composer .model').click()
+  await checkInitial(page.locator('.steps'))
   await switchOption(page.locator('.steps'))
   await page.keyboard.press('Escape')
   await page.locator('.history .settings-link').click()
   const settings = page.locator('.settings .seg')
   await settings.first().waitFor()
   assert.equal(await settings.count(), 4)
+  for (let i = 0; i < 4; i++) await checkInitial(settings.nth(i))
   for (const reduced of [false, true]) {
     if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
     for (let i = 0; i < 4; i++) await switchOption(settings.nth(i), reduced)

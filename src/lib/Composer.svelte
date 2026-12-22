@@ -484,8 +484,10 @@
     if (folder) suggest()
   }
   function insertReference(text: string, start = area.selectionStart, end = area.selectionEnd) {
-    const prefix = start && !/\s/.test(area.value[start - 1]) ? ' ' : ''
-    const suffix = /\s/.test(area.value[end] || '') ? '' : ' '
+    const raw = app.draft.text
+    const from = view.offset(start)
+    const prefix = from && !/\s/.test(raw[from - 1]) ? ' ' : ''
+    const suffix = /\s/.test(raw[view.offset(end, true)] || '') ? '' : ' '
     return replaceSelection(prefix + text + suffix, start, end)
   }
   function insertItem(item: ComposerItem) {
@@ -1053,14 +1055,18 @@
       {/if}
       {#if !app.editing && (app.busy || app.connectingSend)}
         {#if canSend && app.busy}<button
-            class="icon"
+            class="send-secondary"
             onclick={() => send(true)}
             title={t('排队发送', 'Queue message') + '  Ctrl+Enter'}
           >
             <ArrowUpToLine size={17} />
           </button>
           {#if !app.stopping}
-            <button class="icon steer" onclick={() => send()} title={t('补充指令', 'Steer') + '  Enter'}>
+            <button
+              class="send-secondary"
+              onclick={() => send()}
+              title={t('补充指令', 'Steer') + '  Enter'}
+            >
               <ArrowUp size={18} />
             </button>
           {/if}
@@ -1129,11 +1135,6 @@
   }
   .project-entry[aria-expanded='true'] :global(svg:last-child) {
     rotate: 180deg;
-  }
-  .bar .steer {
-    background: var(--hover);
-    color: var(--ink);
-    border-radius: 50%;
   }
   .box {
     position: relative;
@@ -1204,16 +1205,25 @@
   .bar .cancel-edit:hover {
     background: var(--hover);
   }
-  .bar .send {
-    margin-left: 6px;
-    background: var(--ink);
-    color: var(--bg);
+  .bar .send,
+  .bar .send-secondary {
     border-radius: 50%;
     height: 29px;
     width: 29px;
     flex: none;
+    padding: 0;
   }
-  .bar .send:hover {
+  .bar .send-secondary {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .bar .send {
+    margin-left: 6px;
+    background: var(--ink);
+    color: var(--bg);
+  }
+  .bar .send:hover,
+  .bar .send-secondary:hover {
     opacity: 0.85;
   }
   .bar .send:disabled {

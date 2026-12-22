@@ -3,6 +3,7 @@
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import { traySessions } from './lib/sessionStatus'
+  import { trackReferenceSelection } from './lib/ReferenceIcon.svelte'
   import { fileDrops } from './lib/fileDrop'
   import { appUpdate } from './lib/appUpdate.svelte'
   import { surface } from './lib/motion'
@@ -176,6 +177,7 @@
     if (!history) app.history(app.view === 'history' ? app.scope : '')
     void tick().then(() => sidebar?.focusSearch(true))
   }
+  onMount(trackReferenceSelection)
   onMount(() => {
     const stopUpdates = desktop
       ? appUpdate.start({

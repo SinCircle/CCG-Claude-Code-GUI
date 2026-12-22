@@ -209,7 +209,8 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 5px;
 }
-::selection {
+::selection,
+.reference-icon[data-selected] {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 ::-webkit-scrollbar {

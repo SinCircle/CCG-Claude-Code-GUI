@@ -188,7 +188,13 @@ try {
       new MouseEvent('contextmenu', { clientX: x + 4, clientY: y + 5, bubbles: true, cancelable: true }),
     )
   })
-  await page.locator('.context-menu [data-action=quote]').click()
+  const actions = page.locator('.context-menu:has([data-action=quote]) [data-action]')
+  await actions.first().waitFor()
+  assert.deepEqual(
+    await actions.evaluateAll((buttons) => buttons.slice(0, 2).map((button) => button.dataset.action)),
+    ['quote', 'copy'],
+  )
+  await actions.first().click()
   const before = await page.evaluate(() => app.draft.text)
   const origin = 'Main chat · assistant reply · after user request “Review” · paragraph 1'
   assert.equal(
@@ -277,6 +283,28 @@ try {
     for (const key of ['left', 'center', 'gap'])
       assert.ok(Math.abs(style[key] - draftStyle[key]) <= 1, JSON.stringify({ style, draftStyle }))
   }
+  // Drag across the reference as a user would. Chromium reports only the
+  // label as text, but the icon must participate in the same highlight.
+  const image = last.locator('[data-image-ref]').last()
+  const bounds = await image.boundingBox()
+  const middle = bounds.y + bounds.height / 2
+  await page.mouse.move(bounds.x + bounds.width - 7, middle)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x - 12, middle, { steps: 8 })
+  await page.mouse.up()
+  const selectedIcon = image.locator('.reference-icon[data-selected]')
+  await selectedIcon.waitFor()
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'image-2')
+  assert.ok(
+    await selectedIcon.evaluate(
+      (el) =>
+        getComputedStyle(el).backgroundColor ===
+        getComputedStyle(el.parentElement, '::selection').backgroundColor,
+    ),
+  )
+  await page.evaluate(() => getSelection().removeAllRanges())
+  await selectedIcon.waitFor({ state: 'detached' })
+
   const sent = last.locator('[data-quote-ref]')
   assert.equal(await sent.getAttribute('title'), origin + '\n需要核对这段话。')
   await sent.click()
@@ -311,6 +339,33 @@ try {
     return d
   })
   assert.ok(motion.length && Math.max(...motion) < 2, JSON.stringify(motion))
+  // Synthetic paste, no access to the Windows clipboard.
+  await area.fill('')
+  await area.evaluate(async (el) => {
+    const data = new DataTransfer()
+    const blob = await new Promise((resolve) => document.createElement('canvas').toBlob(resolve))
+    data.items.add(new File([blob], 'image.png', { type: 'image/png' }))
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    )
+  })
+  await page.waitForFunction(() => app.draft.text === '[Image #1]')
+  const token = '\u2007\u2007image-1 '
+  assert.equal(await area.inputValue(), token)
+  assert.equal(await area.evaluate((el) => el.selectionStart), token.length)
+  assert.equal(await mirror.textContent(), token)
+  await page.keyboard.insertText('说明')
+  assert.equal(await area.inputValue(), token + '说明')
+  assert.equal(await page.evaluate(() => app.draft.text), '[Image #1]说明')
+  await page.evaluate(() => {
+    app.busy = true
+  })
+  const actionsInBar = page.locator('.bar .send-secondary, .bar .send')
+  await actionsInBar.nth(2).waitFor()
+  const shapes = await actionsInBar.evaluateAll((buttons) =>
+    buttons.map((b) => [b.offsetWidth, b.offsetHeight, getComputedStyle(b).borderRadius]),
+  )
+  assert.deepEqual(shapes, Array(3).fill([29, 29, '50%']))
   assert.deepEqual(errors, [])
   console.log(
     'Selection, mixed attachments, drag cancel, session reference, message and sidebar clicks OK',

@@ -128,6 +128,36 @@
       selection.getRangeAt(0).intersectsNode(target)
         ? selection
         : null
+    if (selected) {
+      const range = selected.getRangeAt(0).cloneRange()
+      const text = selected.toString()
+      if (text) {
+        const composer = currentComposer()
+        const editor = composer?.querySelector('textarea')
+        if (
+          text.trim() &&
+          target.closest(
+            '.timeline, .side-chat .log, .agents .detail > .answer, .agents .detail .prompt',
+          ) &&
+          composer &&
+          editor &&
+          !editor.closest('[inert]') &&
+          !editor.readOnly
+        ) {
+          const source = quoteSource(range)
+          if (source) add('quote', Quote, t('引用', 'Quote'), () => dropInto(composer, { source, text }))
+        }
+        add('copy', Copy, t('复制', 'Copy'), write(text), 'Ctrl+C')
+        const focus = restore
+        restore = () => {
+          focus()
+          if (range.commonAncestorContainer.isConnected) {
+            selected.removeAllRanges()
+            selected.addRange(range)
+          }
+        }
+      }
+    }
     // An inline image reference selects its label on right-click. Keep
     // the bitmap available alongside copying or quoting that selection.
     if (!field) {
@@ -213,37 +243,6 @@
           true,
         )
     } else {
-      if (selected) {
-        const range = selected.getRangeAt(0).cloneRange()
-        const text = selected.toString()
-        if (text) {
-          add('copy', Copy, t('复制', 'Copy'), write(text), 'Ctrl+C')
-          const composer = currentComposer()
-          const editor = composer?.querySelector('textarea')
-          if (
-            text.trim() &&
-            target.closest(
-              '.timeline, .side-chat .log, .agents .detail > .answer, .agents .detail .prompt',
-            ) &&
-            composer &&
-            editor &&
-            !editor.closest('[inert]') &&
-            !editor.readOnly
-          ) {
-            const source = quoteSource(range)
-            if (source)
-              add('quote', Quote, t('引用', 'Quote'), () => dropInto(composer, { source, text }))
-          }
-          const focus = restore
-          restore = () => {
-            focus()
-            if (range.commonAncestorContainer.isConnected) {
-              selected.removeAllRanges()
-              selected.addRange(range)
-            }
-          }
-        }
-      }
       const link = target.closest<HTMLAnchorElement>('a[href]')
       if (link) add('copy-link', Link2, t('复制链接', 'Copy link'), write(link.href))
       const snippet = target

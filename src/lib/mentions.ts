@@ -39,6 +39,10 @@ export function mentions(raw: string, history = false, imageCount = 0, names?: (
   const parts: MentionPart[] = []
   let value = '',
     cursor = 0
+  function gap() {
+    parts.push({ label: ' ', raw: '', start: value.length, end: value.length + 1 })
+    value += ' '
+  }
   function append(
     source: string,
     ref?: Pick<MentionPart, 'path' | 'image' | 'sessionId' | 'quote'> & { title?: string },
@@ -54,10 +58,8 @@ export function mentions(raw: string, history = false, imageCount = 0, names?: (
       value &&
       !/[\s（【《「『(]$/u.test(value) &&
       !/^[\s，。！？；：、）》】」』,.!?;:)]/u.test(label)
-    ) {
-      parts.push({ label: ' ', raw: '', start: value.length, end: value.length + 1 })
-      value += ' '
-    }
+    )
+      gap()
     const start = value.length
     if (!history && ref) value += iconSpace
     value += label
@@ -72,6 +74,9 @@ export function mentions(raw: string, history = false, imageCount = 0, names?: (
     cursor = ref.index + ref.raw.length
   }
   append(raw.slice(cursor))
+  // An image is a native block without a separator. Reserve the same space
+  // for the caret that would appear before the next word.
+  if (!history && parts.at(-1)?.image) gap()
   const files = parts.filter(isReference)
   function offset(position: number, right = false) {
     let extra = 0
@@ -85,11 +90,12 @@ export function mentions(raw: string, history = false, imageCount = 0, names?: (
   }
   function replace(start: number, end: number, insert: string) {
     const from = offset(start)
-    const next = raw.slice(0, from) + insert + raw.slice(offset(end, true))
-    return {
-      text: next,
-      caret: mentions(next.slice(0, from + insert.length), false, imageCount, names).value.length,
-    }
+    const before = raw.slice(0, from) + insert
+    const after = raw.slice(offset(end, true))
+    const prefix = mentions(before, false, imageCount, names)
+    // A prefix in the middle of a sentence has no trailing caret space.
+    const caret = after ? (prefix.parts.findLast((p) => p.raw)?.end ?? 0) : prefix.value.length
+    return { text: before + after, caret }
   }
   function edit(next: string, caret: number, forward = false) {
     if (next === value) return { text: raw, caret }

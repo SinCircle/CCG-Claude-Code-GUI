@@ -23,14 +23,19 @@
     const index = options.findIndex((option) => option.value === value)
     const buttons = group.querySelectorAll('button')
     const selected = buttons[index]
-    thumb.hidden = !selected
-    if (!selected) return
+    if (!selected) {
+      thumb.hidden = true
+      return
+    }
     function align() {
       thumb.style.transform = 'translate(' + selected.offsetLeft + 'px,' + selected.offsetTop + 'px)'
       thumb.style.width = selected.offsetWidth + 'px'
       thumb.style.height = selected.offsetHeight + 'px'
     }
+    // Measuring the button flushes layout. Keep the thumb hidden until its
+    // first position is complete, so there is no transition from the origin.
     align()
+    thumb.hidden = false
     const observer = new ResizeObserver(align)
     observer.observe(group)
     for (const button of buttons) observer.observe(button)

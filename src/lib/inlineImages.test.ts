@@ -91,6 +91,20 @@ describe('inline images', () => {
     })
   })
 
+  it('reserves a display-only typing position after a final image', () => {
+    const raw = imageRef(1)
+    const view = mentions(raw, false, 1)
+    const end = view.value.length
+    expect(view.value).toBe(iconSpace + 'image-1 ')
+    expect(view.offset(end)).toBe(raw.length)
+    expect(mentions('', false, 1).replace(0, 0, raw)).toEqual({ text: raw, caret: end })
+    expect(view.edit(view.value + '看', end + 1)).toEqual({ text: raw + '看', caret: end + 1 })
+    expect(view.edit(view.value + '。', end + 1)).toEqual({ text: raw + '。', caret: end })
+    expect(mentions('。', false, 1).replace(0, 0, raw).caret).toBe(end - 1)
+    expect(mentions(raw, true, 1).value).toBe('image-1')
+    expect(view.replace(0, end, '')).toEqual({ text: '', caret: 0 })
+  })
+
   it('uses a real basename for a dropped image and keeps pasted images numbered', () => {
     const files = [{ ...left, path: 'C:/folder/封面 1.png' }, right]
     expect(promptLabel(prompt.text, files)).toBe('先比较 封面 1.png 和 image-2 再看 main.ts')
