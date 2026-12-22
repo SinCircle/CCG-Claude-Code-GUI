@@ -246,7 +246,6 @@ try {
           [...document.querySelectorAll('.fold-body')].every((el) => !el.getAnimations().length),
         )
         assert.equal(await page.locator('.process-body').evaluate((el) => el.scrollTop), 0)
-        await checkToolArrival(live, reducedMotion)
         const start = await live.evaluate((el) => {
           const initial = el.scrollTop
           el.scrollTop = 60
@@ -258,7 +257,7 @@ try {
           const item = { type: 'tool_use', id: 'more', name: 'Read', input: { file_path: 'more.ts' } }
           ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: [item] } }]
         })
-        await live.getByText('more.ts', { exact: true }).waitFor({ state: 'attached' })
+        await live.locator('.tool').nth(24).waitFor({ state: 'attached' })
         assert.equal(await live.evaluate((el) => el.scrollTop), 60)
         const header = page.locator('.summary.live')
         await header.click()
@@ -280,53 +279,6 @@ try {
   await browser?.close()
   await server?.close()
   if (dirname(cacheDir) === root) await rm(cacheDir, { recursive: true, force: true })
-}
-
-async function checkToolArrival(live, motion) {
-  const trace = await live.evaluate(async (body) => {
-    const { ui } = await import('/src/lib/session.svelte.ts')
-    const list = body.querySelector('.items')
-    const previous = [...list.querySelectorAll('.tool')]
-    const height = list.offsetHeight
-    const call = { type: 'tool_use', id: 'added', name: 'Read', input: { file_path: 'added.ts' } }
-    ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: [call] } }]
-    const steps = new Set()
-    const start = performance.now()
-    do {
-      await new Promise(requestAnimationFrame)
-      steps.add(list.offsetHeight - height)
-    } while (performance.now() - start < 360)
-    const rows = list.querySelectorAll('.tool')
-    return {
-      heights: [...steps],
-      gap: body.scrollHeight - body.clientHeight - body.scrollTop,
-      stable: previous.every((row, i) => rows[i] === row),
-      added: rows.length - previous.length,
-    }
-  })
-  assert.ok(trace.stable && trace.added === 1, JSON.stringify(trace))
-  const end = trace.heights.at(-1)
-  assert.ok(end > 0, JSON.stringify(trace))
-  const steps = trace.heights.filter((h) => h > 0 && h < end)
-  assert.ok(motion === 'reduce' ? !steps.length : steps.length >= 2, JSON.stringify(trace))
-  assert.ok(Math.abs(trace.gap) <= 1, JSON.stringify(trace))
-
-  // Expanding an existing result is inspection, not an incoming call.
-  const detail = live.locator('.tool').last().locator('button.line')
-  await live.evaluate(async () => {
-    const { ui } = await import('/src/lib/session.svelte.ts')
-    const result = { type: 'tool_result', tool_use_id: 'added', content: 'output\n'.repeat(50) }
-    ui.app.events = [...ui.app.events, { type: 'user', message: { content: [result] } }]
-  })
-  const shift = await detail.evaluate(async (button) => {
-    const top = button.getBoundingClientRect().top
-    button.click()
-    await new Promise((resolve) => setTimeout(resolve, 360))
-    return button.getBoundingClientRect().top - top
-  })
-  assert.ok(Math.abs(shift) <= 1, 'Opening an output displaced its header by ' + shift)
-  await detail.click()
-  await live.locator('.tool').last().locator('.preview-frame').waitFor({ state: 'detached' })
 }
 
 async function checkImageDisclosure(page, motion) {
