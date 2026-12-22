@@ -126,6 +126,11 @@ try {
   }
   const closed = () => settings.locator('dialog').waitFor({ state: 'detached' })
   const fixture = () => page.evaluate(() => window.fixture)
+  const rules = (text) => {
+    const block = text.match(/<!-- CCG:START -->([\s\S]+?)<!-- CCG:END -->/)
+    assert.ok(block, 'Missing CCG rules block')
+    return block[1]
+  }
   const screenshot = async (name) => {
     if (!process.env.CCG_SCREENSHOTS) return
     await dialog.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
@@ -164,7 +169,7 @@ try {
   const [prompt] = copies
   assert.equal(prompt, preview)
   assert.ok(prompt.includes(config + '\\CLAUDE.md'))
-  assert.match(prompt, /<!-- CCG:START -->[\s\S]+<!-- CCG:END -->/)
+  assert.match(rules(prompt), /every user message.*before continuing.*lack context/)
   assert.ok(!prompt.includes(project))
   assert.equal(await editor.inputValue(), draft)
 
@@ -227,7 +232,7 @@ try {
   await screenshot('instructions-zh-narrow')
   const zh = await dialog.locator('pre').textContent()
   assert.ok(zh.includes(config + '\\CLAUDE.md'))
-  assert.match(zh, /<!-- CCG:START -->[\s\S]+<!-- CCG:END -->/)
+  assert.match(rules(zh), /每次收到用户消息.*再继续.*缺少背景/)
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await action('帮我处理').click()
   await page.waitForFunction(() => window.fixture.turns.length === 2)

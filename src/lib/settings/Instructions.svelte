@@ -74,8 +74,8 @@
       <div class="settings-label">{t('CCG 适配', 'CCG integration')}</div>
       <div class="settings-note">
         {t(
-          '让 Claude Code 汇报进度、说明关键决策并附上文件链接。',
-          'Ask Claude Code to share progress, explain decisions and link to files.',
+          '让 Claude Code 及时回应、汇报进度、说明关键决策并附上文件链接。',
+          'Ask Claude Code to reply promptly, share progress, explain decisions and link to files.',
         )}
       </div>
     </div>
