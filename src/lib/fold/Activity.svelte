@@ -42,6 +42,7 @@
     oninspect?: () => void
   } = $props()
   let body = $state<HTMLDivElement>()
+  let items = $state<HTMLDivElement>()
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
@@ -65,7 +66,7 @@
     void tick().then(() => {
       if (!body?.isConnected || open !== expanding) return
       if (from != null && body === mounted) resize = resizeDisclosure(body, from)
-      // Position once, before paint. Later tool calls must respect manual scrolling.
+      // Open at the newest row before the first paint.
       if (expanding && live) body.scrollTop = body.scrollHeight
     })
   })
@@ -95,18 +96,20 @@
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
     return liveCaption(group, previewItem, lang, cwd)
   })
-  const others = $derived(
-    open
-      ? group.actions.filter(
-          (a) =>
-            a.role !== 'thought' &&
-            (!preview ||
-              (a !== destination &&
-                a !== previewItem &&
-                (!previewItem.toolUseId || a.toolUseId !== previewItem.toolUseId))),
-        )
-      : [],
-  )
+  // Feed appends calls and patches them in place. Keep their original slots
+  // even when a call moves into or out of the preview.
+  const toolSlots = $derived.by(() => {
+    const slots: number[] = []
+    group.actions.forEach((item, i) => {
+      if (item.role === 'thought') return
+      if (preview) {
+        if (item === destination || item === previewItem) return
+        if (previewItem.toolUseId && item.toolUseId === previewItem.toolUseId) return
+      }
+      slots.push(i)
+    })
+    return slots
+  })
   // The group remains live between calls and while expanded. Its children
   // represent individual tools, which stop moving as soon as they finish.
   const glyph = $derived.by(() => {
@@ -185,7 +188,12 @@
       {/if}
     </button>
     {#if open || preview}
-      <div class="fold-body" bind:this={body} use:localScroll transition:disclose={preview}>
+      <div
+        class="fold-body"
+        bind:this={body}
+        use:localScroll={live ? items : undefined}
+        transition:disclose={preview}
+      >
         <PreviewFrame
           visible={preview && (open || !!image || !!changes?.lines.length)}
           identity={callId}
@@ -199,17 +207,20 @@
             <Tool {lang} {cwd} item={previewItem} preview={changes} />
           {/if}
         </PreviewFrame>
-        {#if others.length}
-          <div class="items">
-            {#each others as item}
-              <Tool
-                {lang}
-                {cwd}
-                {item}
-                {oninspect}
-                commandId={commandTargets?.get(item)}
-                active={live && item.role === 'tool' && !item.done && !item.error}
-              />
+        {#if open}
+          <div class="items" bind:this={items}>
+            {#each toolSlots as slot (slot)}
+              {@const item = group.actions[slot]}
+              <div in:disclose>
+                <Tool
+                  {lang}
+                  {cwd}
+                  {item}
+                  {oninspect}
+                  commandId={commandTargets?.get(item)}
+                  active={live && item.role === 'tool' && !item.done && !item.error}
+                />
+              </div>
             {/each}
           </div>
         {/if}
@@ -266,12 +277,11 @@
       }
     }
   }
-  .items {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+  .items:not(:empty) {
     border-inline-start: 1px solid var(--line);
-    margin: 6px 0 3px 3px;
-    padding-inline-start: 9px;
+    margin: 3px 0 0 3px;
+  }
+  .items > div {
+    padding: 3px 0 3px 9px;
   }
 </style>

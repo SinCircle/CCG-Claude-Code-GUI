@@ -106,7 +106,7 @@ export function panelSlide(_node: HTMLElement) {
   }
 }
 
-// Only animate an explicit disclosure, never the individual lines arriving inside it.
+// Use the same timing for a disclosure and rows added while it is open.
 const disclosureDuration = 185
 
 export function resizeDisclosure(node: HTMLElement, from: number) {
