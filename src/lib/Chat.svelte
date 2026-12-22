@@ -85,13 +85,6 @@
     }, 120)
     return () => clearTimeout(timer)
   })
-  function activity(status: string) {
-    if (status === 'requesting') return t('正在思考…', 'Thinking…')
-    if (status === 'reporting') return t('正在汇报…', 'Reporting…')
-    if (status === 'streaming' || status === 'responding') return t('正在回复…', 'Responding…')
-    if (status === 'tool_use' || status === 'tool_running') return ''
-    return t('正在等待回复…', 'Waiting for a reply…')
-  }
   // Only resize for swaps between composer and approval. Avoid
   // replaying an animation on each keystroke or question selection.
   const approvalId = $derived(Approval && app.approvals[0]?.request_id)
@@ -192,27 +185,29 @@
               }}
               editing={app.editing?.id}
               events={app.events}
+              runningCommands={app.runningCommands}
               lang={app.lang}
               busy={app.busy}
               status={priority}
               {retrying}
               {compacting}
             >
-              {#snippet children(inGroup, reporting, statusIcon)}
+              {#snippet children(inGroup, reporting, ReplyStatus)}
                 {@const showStatus =
                   !inGroup &&
                   ((app.busy && !app.approvals.length) ||
                     (app.connectingSend && app.status === 'starting'))}
                 {#if showStatus}
-                  {@const statusText =
-                    app.status === 'starting'
-                      ? t('正在连接 Claude Code…', 'Connecting to Claude Code…')
-                      : priority || activity(reporting ? 'reporting' : stage)}
                   <div class="status" class:reporting role="status" out:leaveStatus>
-                    <span class="status-icon">{@render statusIcon()}</span>
-                    {#if statusText}<span class="ellipsis" title={priority || undefined}>
-                        {statusText}
-                      </span>{/if}<Progress standalone={!statusText} />
+                    <ReplyStatus
+                      stage={reporting ? 'reporting' : stage}
+                      priority={app.status === 'starting'
+                        ? t('正在连接 Claude Code…', 'Connecting to Claude Code…')
+                        : priority}
+                      {retrying}
+                    >
+                      {#snippet children(standalone)}<Progress {standalone} />{/snippet}
+                    </ReplyStatus>
                   </div>
                 {/if}
               {/snippet}
@@ -379,13 +374,6 @@
     position: absolute;
     inset: auto 0 var(--dock-bottom);
     pointer-events: none;
-  }
-  .status-icon {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 18px;
-    height: 18px;
   }
   .status {
     font: var(--fold-font);

@@ -42,18 +42,18 @@ try {
     }
     const agents = rows('agents', 2)
     const extra = [...rows('workflows', 1), ...rows('monitor', 1)]
-    const commands = rows('commands', 24)
+    const items = rows('tasks', 24)
     app.tasks = tasks
     // These fixtures supply metrics only. Start without the derived jobs,
     // even when the first paint takes longer than the visibility delay.
     app.background = []
-    window.updateActivity = ([a, c, lang, includeExtra]) => {
+    window.updateActivity = ([a, n, lang, includeExtra]) => {
       if (lang) app.setLang(lang)
-      // New jobs are prepended, so every command change also moves the first-row icon.
+      // New jobs are prepended, so each change also moves the first-row icon.
       app.background = [
         ...agents.slice(0, a),
         ...(includeExtra ? extra : []),
-        ...commands.slice(commands.length - c),
+        ...items.slice(items.length - n),
       ]
     }
   })
@@ -120,22 +120,22 @@ try {
   await change([2, 4])
   await check()
   assert.match(await category('agents').innerText(), /Subagents/)
-  assert.match(await category('commands').innerText(), /Background commands/)
+  assert.match(await category('tasks').innerText(), /Tasks/)
   await change('agents')
   await check('agents', 2)
   await change([2, 7], 'steady')
   await check('agents', 2)
-  await change('commands')
-  await check('commands', 7)
+  await change('tasks')
+  await check('tasks', 7)
   await change([2, 6])
   await change([2, 7])
-  await check('commands', 7)
+  await check('tasks', 7)
   // Bring the same job back while its exit is still playing.
   await page.evaluate(() => window.updateActivity([2, 6]))
   await page.waitForTimeout(40)
   await change([2, 7], 'settle')
-  await check('commands', 7)
-  await change('commands')
+  await check('tasks', 7)
+  await change('tasks')
   await check()
 
   // Measure both sides of each dot, including the padding of the next button.
@@ -175,12 +175,12 @@ try {
     await page.mouse.move(0, 0)
   }
   await change([2, 24, 'zh'], 'steady')
-  assert.match(await category('commands').innerText(), /后台命令/)
-  await change('commands')
-  await check('commands', 24)
+  assert.match(await category('tasks').innerText(), /任务/)
+  await change('tasks')
+  await check('tasks', 24)
   assert.ok(await bar.locator('.activity-details').evaluate((el) => el.scrollHeight > el.clientHeight))
   // Interrupt active transitions instead of waiting for Playwright's stability checks.
-  for (const id of ['agents', 'commands', 'commands', 'agents']) {
+  for (const id of ['agents', 'tasks', 'tasks', 'agents']) {
     await category(id).evaluate((button) => button.click())
     await page.waitForTimeout(48)
   }
@@ -190,9 +190,9 @@ try {
   await check()
   await change([2, 3], 'steady')
   await check()
-  await category('commands').press('Enter')
+  await category('tasks').press('Enter')
   await change([0, 1], 'settle')
-  await check('commands', 1)
+  await check('tasks', 1)
   await change([0, 0])
   assert.equal(await bar.count(), 0)
 
@@ -232,7 +232,7 @@ try {
     await bar
       .locator('.categories button')
       .evaluateAll((buttons) => buttons.map((b) => b.dataset.category)),
-    ['agents', 'monitor', 'commands'],
+    ['agents', 'monitor'],
   )
   const agent = page.locator('.agents .agent')
   await agent.locator('.tool-icon.active[data-tool="Bash"]').waitFor()
@@ -386,8 +386,86 @@ try {
     assert.equal(await phase.locator('.exceptions [data-state="failed"]').count(), 1)
     await phase.click()
   }
+
+  // A shell launch returns before the command exits. Only its originating
+  // tool and finished turn should reflect changes to the live task snapshot.
+  await page.setViewportSize({ width: 1280, height: 740 })
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const { updateTasks } = await import('/src/lib/agents.ts')
+    app.side = ''
+    app.busy = true
+    app.tasks = {}
+    app.control = async ({ task_id }) => ({ output: 'Output for ' + task_id })
+    const calls = ['Bash', 'PowerShell'].map((name) => ({
+      type: 'tool_use',
+      name,
+      id: 'call-' + name,
+      input: { command: 'npm test', description: 'Run tests', run_in_background: true },
+    }))
+    app.events = [
+      { type: 'user', message: { content: 'Run both' } },
+      { type: 'assistant', message: { content: calls } },
+      {
+        type: 'user',
+        message: {
+          content: calls.map(({ id }) => ({ type: 'tool_result', tool_use_id: id, content: 'Started' })),
+        },
+      },
+    ]
+    window.shellCount = (n) => {
+      app.tasks = updateTasks(app.tasks, {
+        subtype: 'background_tasks_changed',
+        tasks: calls.slice(0, n).map(({ id, name }) => ({
+          task_id: 'job-' + name,
+          tool_use_id: id,
+          task_type: 'local_bash',
+        })),
+      })
+    }
+  })
+  const thread = page.locator('.thread')
+  const tools = thread.locator('button.summary.live')
+  await tools.waitFor()
+  await bar.waitFor({ state: 'detached' })
+  async function shellCount(n) {
+    const stable = await thread.evaluate(async (node, n) => {
+      const height = node.getBoundingClientRect().height
+      window.shellCount(n)
+      const start = performance.now()
+      while (performance.now() - start < 450) {
+        await new Promise(requestAnimationFrame)
+        if (document.querySelector('.activity-bar')) return false
+        if (Math.abs(node.getBoundingClientRect().height - height) > 1) return false
+      }
+      return true
+    }, n)
+    assert.ok(stable, 'A background command moved the chat or occupied the footer')
+  }
+  await shellCount(2)
+  await tools.click()
+  const inspect = thread.locator('.tool-row .inspect[aria-label="View background command"]')
+  await inspect.first().waitFor()
+  assert.equal(await inspect.count(), 2)
+  await inspect.first().click()
+  const output = page.locator('#view-tasks [data-job="job-Bash"] .job-output')
+  assert.equal(await output.innerText(), 'Output for job-Bash')
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.side = ''
+    app.events = [...app.events, { type: 'result', duration_ms: 5000, result: 'Both started' }]
+    app.busy = false
+  })
+  const worked = thread.locator('.process > .summary')
+  await worked.waitFor()
+  await thread.locator('.fold-body').waitFor({ state: 'detached' })
+  assert.equal(await worked.innerText(), 'Worked for 5s · 2 background commands running')
+  await shellCount(1)
+  assert.equal(await worked.innerText(), 'Worked for 5s · 1 background command running')
+  await shellCount(0)
+  assert.equal(await worked.innerText(), 'Worked for 5s')
   assert.deepEqual(errors, [])
-  console.log('Activity transitions, category selection, rapid switches and narrow layout passed')
+  console.log('Activity transitions, narrow layout and inline background commands passed')
 } finally {
   await browser?.close()
   await server.close()

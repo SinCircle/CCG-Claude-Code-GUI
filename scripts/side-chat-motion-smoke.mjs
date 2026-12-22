@@ -60,11 +60,15 @@ try {
           const incoming = answers.at(-1)
           const text = incoming.querySelector('.prose').textContent.trim()
           const opacity = (el) => Number(getComputedStyle(el).opacity)
+          const reporting = status?.classList.contains('reporting')
           frames.push({
             questions: questions.length,
             question: opacity(latest),
             old: opacity(questions[0]) === 1 && opacity(answers[0]) === 1,
             waiting: status && opacity(status),
+            reporting: !!reporting && /Reporting|正在汇报/.test(status.textContent),
+            below:
+              reporting && status.getBoundingClientRect().top >= incoming.getBoundingClientRect().bottom,
             answer: opacity(incoming),
             text,
             busy: log.ariaBusy === 'true',
@@ -123,6 +127,7 @@ try {
       assert.ok(frames.every((f) => f.old && f.questions === index + 2))
       assert.equal(fading(frames, 'question') >= 2, moving)
       assert.equal(fading(frames, 'waiting') >= 2, moving)
+      assert.ok(frames.every((f) => !f.reporting))
     }
     for (const reply of [short, long]) {
       const { frames } = reply
@@ -144,6 +149,11 @@ try {
         moving,
       )
       assert.equal(frames.at(-1).busy, false)
+      assert.ok(frames.every((f) => !f.busy || (f.reporting && f.below)))
+      assert.equal(
+        frames.some((f) => f.reporting),
+        moving,
+      )
       assert.ok(frames.at(-1).elapsed < 3600)
     }
     assert.equal(
@@ -160,7 +170,9 @@ try {
     assert.equal(samples.during, 50)
     assert.equal(samples.reading, 50)
     assert.ok(samples.complete && reopened.every((f) => f.text === samples.full && !f.busy))
-    assert.ok(reopened.every((f) => f.old && f.question === 1 && f.answer === 1 && f.ink === 0))
+    assert.ok(
+      reopened.every((f) => f.old && f.question === 1 && f.answer === 1 && f.ink === 0 && !f.reporting),
+    )
     assert.ok(reopened.at(-1).bottom <= 1)
     assert.deepEqual(errors, [])
     console.log(reducedMotion, {

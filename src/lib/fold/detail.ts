@@ -230,13 +230,9 @@ export function summarize(actions: Action[], lang: Lang) {
   const paths = new Map<Category, Set<string>>()
   const others = new Set<string>()
   let tools = 0,
-    thinkingMs = 0,
-    thoughts = 0
+    thinkingMs = 0
   for (const action of actions) {
-    if (action.role === 'thought') {
-      thinkingMs += action.duration || 0
-      thoughts++
-    }
+    if (action.role === 'thought') thinkingMs += action.duration || 0
     if (action.role !== 'tool') continue
     tools++
     const cat = category(action.name)
@@ -253,10 +249,8 @@ export function summarize(actions: Action[], lang: Lang) {
     counts.set(cat, (counts.get(cat) || 0) + 1)
   }
   const parts: string[] = []
-  if (thinkingMs > 0 || (!tools && thoughts)) {
-    const time = thinkingMs > 0 ? ' ' + Math.max(1, Math.round(thinkingMs / 1000)) + 's' : ''
-    parts.push((zh ? '思考' : 'Thought') + time)
-  }
+  if (thinkingMs > 0)
+    parts.push((zh ? '思考 ' : 'Thought ') + Math.max(1, Math.round(thinkingMs / 1000)) + 's')
   for (const [category, n] of counts) {
     if (category === 'workflow' && n === 1) {
       const title = target(actions.find((a) => a.name === 'Workflow' && a.role === 'tool')!)

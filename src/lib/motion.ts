@@ -107,8 +107,47 @@ export function panelSlide(_node: HTMLElement) {
 }
 
 // Only animate an explicit disclosure, never the individual lines arriving inside it.
+const disclosureDuration = 185
+
+export function resizeDisclosure(node: HTMLElement, from: number) {
+  if (instant()) return
+  const to = node.getBoundingClientRect().height
+  if (Math.abs(from - to) < 1) return
+  return node.animate(
+    { height: [from + 'px', to + 'px'] },
+    { duration: disclosureDuration, easing: 'cubic-bezier(.22,.72,.2,1)' },
+  )
+}
+
 export function disclose(node: HTMLElement, skip = false) {
   // Svelte supplies {} for an unparameterized transition directive.
   if (skip === true || instant()) return { duration: 0 }
-  return slide(node, { duration: 185, easing: cubicOut })
+  return slide(node, { duration: disclosureDuration, easing: cubicOut })
+}
+
+// At turn completion several visible rows become one summary. Pair them in
+// the same render pass, like Svelte's crossfade, but clip rather than scale text.
+const folds = new WeakMap<HTMLElement, { leaving: Set<number>; entering: Set<number> }>()
+export function foldTurn(node: HTMLElement, rows: number | readonly { key: number }[]) {
+  const lane = node.parentElement
+  if (!lane?.matches('.timeline:not(.embedded)') || instant()) return { duration: 0 }
+  const batch = folds.get(lane) ?? { leaving: new Set<number>(), entering: new Set<number>() }
+  folds.set(lane, batch)
+  const entering = typeof rows !== 'number'
+  const keys = entering ? rows.map((r) => r.key) : [Math.abs(rows)]
+  const own = entering ? batch.entering : batch.leaving
+  for (const key of keys) own.add(key)
+  return () => {
+    folds.delete(lane)
+    const other = entering ? batch.leaving : batch.entering
+    if (!keys.some((key) => other.has(key))) return { duration: 0 }
+    const height = node.getBoundingClientRect().height
+    return {
+      duration: disclosureDuration,
+      easing: cubicOut,
+      // Include the flex gap in the transition so detaching a row costs no space.
+      css: (t: number, u: number) =>
+        `overflow:clip;min-height:0;height:${height * t}px;opacity:${t};margin-bottom:calc(-${u} * var(--turn-gap))`,
+    }
+  }
 }

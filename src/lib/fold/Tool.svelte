@@ -2,7 +2,7 @@
   import { ChevronDown, PanelRightOpen } from 'lucide-svelte'
   import RunIcon, { runLabel } from '../RunIcon.svelte'
   import ToolIcon from './ToolIcon.svelte'
-  import { disclose } from '../motion'
+  import PreviewFrame from './PreviewFrame.svelte'
   import { outputImages, outputText, type Action, type Lang } from './feed'
   import {
     toolGlyph,
@@ -25,6 +25,7 @@
 
   let {
     item,
+    commandId,
     lang,
     active = false,
     preview,
@@ -34,6 +35,7 @@
     oninspect,
   }: {
     item: Action
+    commandId?: string
     lang: Lang
     active?: boolean
     preview?: ReturnType<typeof writePreview>
@@ -46,6 +48,7 @@
   let wrap = $state(false)
   let full = $state(false)
   const zh = $derived(lang === 'zh')
+  const backgroundLabel = $derived(zh ? '后台运行中' : 'Running in background')
   const input = $derived(toolInput(item))
   const name = $derived(toolName(item.name, lang))
   const featured = $derived(!!preview || !!imagePreview)
@@ -218,7 +221,19 @@
       {#if open && copyHeading}
         <span class="copy"><Copy {lang} text={heading.text} /></span>
       {/if}
-      {#if item.name === 'Workflow' && item.toolUseId}
+      {#if commandId}
+        {@const inspect = zh ? '查看后台命令' : 'View background command'}
+        <button
+          type="button"
+          class="inspect command"
+          title={inspect}
+          aria-label={inspect}
+          onclick={() => app.openTasks('commands', commandId)}
+        >
+          <span>{backgroundLabel}</span>
+          <PanelRightOpen size={15} />
+        </button>
+      {:else if item.name === 'Workflow' && item.toolUseId}
         <button
           type="button"
           class="inspect"
@@ -251,8 +266,8 @@
       {/if}
     </div>
   {/if}
-  {#if (open || featured) && item.role !== 'agentText'}
-    <div class="body" class:preview={featured} class:compact transition:disclose={featured}>
+  {#snippet toolBody()}
+    <div class="body" class:preview={featured} class:compact>
       {#if !compact}
         {#if item.role === 'tool'}<ToolInput {item} {lang} {preview} inline={heading.field} />{/if}
         {#if item.name === 'Workflow' && !item.error}
@@ -304,16 +319,25 @@
             ? zh
               ? '未返回结果'
               : 'No result returned'
-            : item.done
-              ? zh
-                ? '已完成，无输出'
-                : 'Completed without output'
-              : zh
-                ? '尚未收到结果'
-                : 'No result received'}
+            : commandId
+              ? backgroundLabel
+              : item.done
+                ? zh
+                  ? '已完成，无输出'
+                  : 'Completed without output'
+                : zh
+                  ? '尚未收到结果'
+                  : 'No result received'}
         </p>
       {/if}
     </div>
+  {/snippet}
+  {#if item.role !== 'agentText'}
+    {#if featured}
+      {@render toolBody()}
+    {:else}
+      <PreviewFrame local visible={open}>{@render toolBody()}</PreviewFrame>
+    {/if}
   {/if}
 </div>
 
@@ -339,6 +363,17 @@
   }
   .inspect {
     width: 28px;
+  }
+  .inspect.command {
+    display: flex;
+    width: auto;
+    font: 12.5px/20px var(--sans);
+    padding-inline: 6px;
+  }
+  @container (width < 440px) {
+    .inspect.command span {
+      display: none;
+    }
   }
   button.line {
     font: var(--fold-font);

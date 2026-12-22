@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte'
   import { ChevronDown, Ellipsis } from 'lucide-svelte'
   import { liveAction, liveCaption, summarize, toolGlyph, toolName, writeTool } from './detail'
   import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
@@ -10,24 +11,12 @@
   import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
-  import { disclose, showTool } from '../motion'
+  import { disclose, foldTurn, resizeDisclosure, showTool } from '../motion'
   import { localScroll } from './localScroll'
-
-  // A mounted preview stays in place. On overflow, keep the list at its
-  // full height so the bottom is reachable before the first paint.
-  function discloseItems(node: HTMLElement) {
-    const motion = disclose(node)
-    const frame = node.previousElementSibling
-    if (!frame) return motion
-    // Release the compact height before measuring the expanded sheet.
-    if (open) frame.querySelector<HTMLElement>('.viewport')?.style.removeProperty('height')
-    const body = node.parentElement!
-    if (!motion.css || body.scrollHeight <= body.clientHeight) return motion
-    return { ...motion, css: (t: number) => 'opacity:' + t }
-  }
 
   let {
     group,
+    commandTargets,
     lang,
     live,
     embedded = false,
@@ -40,6 +29,7 @@
     oninspect,
   }: {
     group: Group
+    commandTargets?: ReadonlyMap<Action, string>
     lang: Lang
     live: boolean
     embedded?: boolean
@@ -52,13 +42,6 @@
     oninspect?: () => void
   } = $props()
   let body = $state<HTMLDivElement>()
-  // The body can already be mounted for a file preview or a closing transition.
-  // Only position on opening, never in response to new tool calls.
-  const showLatest = $derived(open && live)
-  $effect(() => {
-    if (!showLatest || !body) return
-    body.scrollTop = body.scrollHeight
-  })
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
@@ -69,6 +52,24 @@
     eligible && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
   )
   const preview = $derived(!!image || !!incoming)
+
+  // A compact preview keeps the same scrollport mounted. Measure the
+  // visible box on both sides of a toggle, even when the list overflows.
+  let resize: Animation | undefined
+  $effect.pre(() => {
+    const expanding = open
+    const mounted = untrack(() => (preview ? body : undefined))
+    if (!mounted && !expanding) return
+    const from = mounted?.getBoundingClientRect().height
+    resize?.cancel()
+    void tick().then(() => {
+      if (!body?.isConnected || open !== expanding) return
+      if (from != null && body === mounted) resize = resizeDisclosure(body, from)
+      // Position once, before paint. Later tool calls must respect manual scrolling.
+      if (expanding && live) body.scrollTop = body.scrollHeight
+    })
+  })
+
   // A new tool_use starts with an empty JSON object. Keep the last complete
   // name and its matching lines together until the next diff can be painted.
   // Only bridge a short gap, never retain a preview beyond this live group.
@@ -145,7 +146,7 @@
   {/if}
 {/snippet}
 
-<section>
+<section out:foldTurn|global={group.key}>
   {#if onlyThought}
     <div class="summary" class:live>
       {@render icon()}
@@ -188,6 +189,7 @@
         <PreviewFrame
           visible={preview && (open || !!image || !!changes?.lines.length)}
           identity={callId}
+          expanded={open}
         >
           {#if image}
             <Tool {lang} {cwd} item={previewItem} imagePreview={image} compact={!open} />
@@ -198,13 +200,14 @@
           {/if}
         </PreviewFrame>
         {#if others.length}
-          <div class="items" transition:discloseItems>
+          <div class="items">
             {#each others as item}
               <Tool
                 {lang}
                 {cwd}
                 {item}
                 {oninspect}
+                commandId={commandTargets?.get(item)}
                 active={live && item.role === 'tool' && !item.done && !item.error}
               />
             {/each}
@@ -254,6 +257,14 @@
     width: 18px;
     height: 22px;
     flex: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .items {
+      transition: opacity 185ms;
+      @starting-style {
+        opacity: 0;
+      }
+    }
   }
   .items {
     display: flex;

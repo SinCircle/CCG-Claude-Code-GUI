@@ -1,25 +1,26 @@
 <script lang="ts">
   import { mainShortcut } from '../composer-keys'
   import { mentions } from '../mentions'
-  import { disclose, showTool } from '../motion'
+  import { disclose, foldTurn } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
   import { untrack, type Snippet } from 'svelte'
   import { ChevronDown, CircleAlert, Pencil } from 'lucide-svelte'
   import { failureLabel } from '../turnFailure'
+  import type { Job } from '../jobs'
   import Activity from './Activity.svelte'
   import Tool from './Tool.svelte'
-  import Mark from '../Mark.svelte'
-  import ToolIcon from './ToolIcon.svelte'
+  import ReplyStatus from '../ReplyStatus.svelte'
   import Copy from './Copy.svelte'
   import Markdown from './Markdown.svelte'
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
-  import { directTools, disclosureKeys, processLabel, type TimelineRow } from './turns'
+  import { directTools, disclosureKeys, processLabel } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
 
   let {
     events,
+    runningCommands = [],
     lang,
     busy,
     status,
@@ -35,6 +36,7 @@
     children,
   }: {
     events: any[]
+    runningCommands?: readonly Job[]
     lang: Lang
     busy: boolean
     status?: string
@@ -47,16 +49,16 @@
     onsession?: (id: string) => void
     onedit?: (uuid: string) => void
     editing?: string
-    children?: Snippet<[inGroup: boolean, reporting: boolean, statusIcon: Snippet]>
+    children?: Snippet<[inGroup: boolean, reporting: boolean, Status: typeof ReplyStatus]>
   } = $props()
   const feed = new Feed(untrack(() => embedded))
   const rows = $derived(feed.display(events, busy))
-  // Anchor the closing preview above the answer, including when the final
-  // receipt and the answer arrive together. Disclosure keys stay independent.
-  function positionKey(row: TimelineRow) {
-    const tail = row.kind === 'process' ? row.rows.at(-1) : row
-    return tail?.kind === 'group' ? Math.abs(tail.key) : row.key
-  }
+  const commands = $derived.by(() => {
+    if (!runningCommands.length) return
+    // Let display() index the latest calls before resolving task snapshots.
+    void rows
+    return feed.commandLinks(runningCommands)
+  })
   const zh = $derived(lang === 'zh')
   function notice(text: string) {
     if (text === 'compact_boundary') return zh ? '上下文已压缩' : 'Context compacted'
@@ -146,17 +148,11 @@
 </script>
 
 <svelte:window onkeydown={toggleAll} />
-{#snippet statusIcon()}
-  {#if retrying}
-    <span class="retry-icon" use:showTool><ToolIcon name="Retry" active /></span>
-  {:else}
-    <Mark size={18} active />
-  {/if}
-{/snippet}
 {#snippet entry(row: Row)}
   {#if row.kind === 'group'}
     <Activity
       group={row}
+      commandTargets={commands?.targets}
       {embedded}
       {cwd}
       {lang}
@@ -177,14 +173,14 @@
         <div class="actions"><Copy {lang} {text} /></div>
       </div>
     {:else}
-      <div class="notice">
+      <div class="notice" out:foldTurn|global={row.key}>
         {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
       </div>
     {/if}
   {:else}
     {@const userText =
       row.kind === 'user' ? mentions(row.text, true, row.images?.length, row.imageNames) : undefined}
-    <article class:user={row.kind === 'user'} class:error={row.error}>
+    <article class:user={row.kind === 'user'} class:error={row.error} out:foldTurn|global={row.key}>
       {#if row.kind === 'user'}
         {#if row.images?.length}
           <ImageStrip files={row.images} names={row.imageNames} {lang} />
@@ -224,7 +220,7 @@
       {zh ? '加载更早的消息' : 'Show earlier messages'}
     </button>
   {/if}
-  {#each displayed as row (positionKey(row))}
+  {#each displayed as row (row.key)}
     {@const stamp = dividers?.get(row.key)}
     {#if stamp != null}
       {@const when = timeLabel(stamp, lang, today)}
@@ -232,8 +228,8 @@
     {/if}
     {#if row.kind === 'process'}
       {@const open = opened.has(row.key)}
-      {@const label = processLabel(row.duration, lang)}
-      <section class="process">
+      {@const label = processLabel(row.duration, lang, commands?.count(row))}
+      <section class="process" in:foldTurn|global={row.rows}>
         <button
           type="button"
           class="summary fold-toggle"
@@ -250,7 +246,7 @@
           <div class="fold-body process-body" class:direct={!!tools} use:localScroll transition:disclose>
             {#if tools}
               {#each tools as item}
-                <Tool {lang} {cwd} {item} {oninspect} />
+                <Tool {lang} {cwd} {item} {oninspect} commandId={commands?.targets.get(item)} />
               {/each}
             {:else}
               <div class="process-rows">
@@ -266,13 +262,10 @@
       {@render entry(row)}
     {/if}
   {/each}
-  {@render children?.(!!liveGroup, !!liveReply, statusIcon)}
+  {@render children?.(!!liveGroup, !!liveReply, ReplyStatus)}
 </div>
 
 <style>
-  .retry-icon {
-    display: grid;
-  }
   .timeline {
     display: flex;
     flex-direction: column;
@@ -316,12 +309,7 @@
       transparent
     );
   }
-  /* Svelte marks the outgoing frame inert during its outro. Leave its
-     header in place until the final summary can occupy that same line. */
-  .timeline > :global(section:has(> .fold-body > .preview-frame[inert]) + .process) {
-    display: none;
-  }
-  .process:has(> .summary[aria-expanded='false']) + article:not(.user) {
+  .process + article:not(.user) {
     margin-top: -4px;
   }
   .process-body:not(.direct) {

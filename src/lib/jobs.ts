@@ -13,6 +13,7 @@ type Call = { name: string; title?: string; command?: string; agentName?: string
 type Saved = { call?: string; output?: string; state?: Job['state'] }
 export type Job = {
   id: string
+  toolUseId?: string
   run?: string
   monitor: boolean
   title?: string
@@ -22,6 +23,13 @@ export type Job = {
   state: TaskState
   live: boolean
   shell: boolean
+}
+
+// Monitor and Bash can both arrive as local_bash. Classify the resolved job
+// once the originating tool is known, and never count a historical receipt.
+export function activeJobSection(job: Job) {
+  if (!job.live || job.state !== 'running') return
+  return job.monitor ? 'monitor' : job.shell ? 'commands' : 'tasks'
 }
 
 function text(value: unknown) {
@@ -87,8 +95,8 @@ export class JobIndex {
           if (agent) this.agentCalls.set(agent, b.tool_use_id)
         }
         const result = toolReceipt(e, b)
-        const id = text(result?.taskId)
-        if (id && tool === 'Monitor') {
+        const id = text(result?.taskId || result?.backgroundTaskId)
+        if (id && (tool === 'Monitor' || tool === 'Bash' || tool === 'PowerShell')) {
           const saved = this.saved.get(id) ?? {}
           saved.call = b.tool_use_id
           saved.state ??= resultState(b, result)
@@ -123,7 +131,8 @@ export class JobIndex {
     for (const id of ids) {
       const task = Object.hasOwn(tasks, id) ? tasks[id] : undefined
       const saved = this.saved.get(id)
-      const call = this.calls.get(task?.tool_use_id || saved?.call || '')
+      const toolUseId = task?.tool_use_id || saved?.call
+      const call = this.calls.get(toolUseId)
       if (
         task?.workflow_run_id ||
         task?.workflowRunId ||
@@ -141,6 +150,7 @@ export class JobIndex {
       const state = task ? taskState(task, saved?.state) : (saved?.state ?? 'history')
       rows.push({
         id,
+        toolUseId,
         run: task?.run_id,
         monitor,
         title,

@@ -2,10 +2,10 @@ import { agentLabel, agentTask, isAgent, isWorkflow, taskRunning, type AgentView
 import { currentTitle, toolGlyph, toolName } from './fold/detail'
 import type { ChecklistItem } from './checklist'
 import type { Lang } from './claude'
-import type { Job, JobIndex } from './jobs'
+import { activeJobSection, type Job, type JobIndex } from './jobs'
 import type { WorkflowView } from './workflows'
 
-export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor', 'commands'] as const
+export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor'] as const
 export type Category = (typeof categories)[number]
 export type Activity = {
   key: string
@@ -114,14 +114,14 @@ export function sessionActivity(
         (item.status === 'in_progress' && description(item.activeForm)) || description(item.subject),
     })
   }
-  // Monitor and Bash can both be local_bash. JobIndex resolves the tool ID
-  // and excludes agents and workflow members before we split these rows.
+  // Commands live on their initiating tool, never in the delayed footer.
   for (const job of jobs) {
-    if (!job.live || job.state !== 'running' || !tasks[job.id] || !taskRunning(tasks[job.id])) continue
+    const category = activeJobSection(job)
+    if (!category || category === 'commands') continue
     rows.push({
       key: 'job:' + job.id,
-      category: job.monitor ? 'monitor' : job.shell ? 'commands' : 'tasks',
-      detail: description(job.title, job.command || tasks[job.id].command),
+      category,
+      detail: description(job.title, job.command || tasks[job.id]?.command),
       target: job.id,
     })
   }

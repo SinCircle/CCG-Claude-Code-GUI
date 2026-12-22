@@ -7,8 +7,7 @@
   const app = $derived(ui.app)
   import Markdown from './fold/Markdown.svelte'
   import Copy from './fold/Copy.svelte'
-  import Mark from './Mark.svelte'
-  import ToolIcon from './fold/ToolIcon.svelte'
+  import ReplyStatus from './ReplyStatus.svelte'
   let input: HTMLTextAreaElement, log: HTMLElement
   const initialTail = untrack(() => app.sideHistory.at(-1))
   // A pending exchange becomes the last history entry in place. Reuse its
@@ -115,25 +114,22 @@
     {/if}
     {#each exchanges as item, i}
       {@const incoming = i === exchanges.length - 1 && item !== initialTail && app.side === 'question'}
+      {@const reporting = item === revealing}
       <div class="question" in:arrive|global={incoming && 'question'}>{item.question}</div>
       <div class="reply">
         {#if item.response}
           <div class="answer" in:arrive={incoming && 'answer'}>
-            <Markdown
-              text={item === revealing ? prefix : item.response}
-              lang={app.lang}
-              streaming={item === revealing}
-            />
+            <Markdown text={reporting ? prefix : item.response} lang={app.lang} streaming={reporting} />
             <span class="copy"><Copy text={item.response} lang={app.lang} /></span>
           </div>
-        {:else}
-          <div class="running" transition:surface|global={'hint'}>
-            <span class="status-icon">
-              {#if app.sideRetry}<ToolIcon name="Retry" active />{:else}<Mark size={17} active />{/if}
-            </span>
-            <span class="ellipsis">
-              {app.sideRetry || t('正在思考…', 'Thinking…')}
-            </span>
+        {/if}
+        {#if !item.response || reporting}
+          <div class="running" class:reporting role="status" transition:surface|global={'hint'}>
+            <ReplyStatus
+              stage={reporting ? 'reporting' : 'requesting'}
+              priority={app.sideRetry}
+              retrying={!!app.sideRetry}
+            />
           </div>
         {/if}
       </div>
@@ -247,19 +243,19 @@
     margin-left: 12px;
     margin-bottom: 18px;
   }
-  .status-icon {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 17px;
-    height: 17px;
+  /* Use the last answer's trailing space so the text stays pinned on exit. */
+  .reply:last-child .answer {
+    margin-bottom: 30px;
+  }
+  .running.reporting {
+    align-self: end;
   }
   .running {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     color: var(--muted);
-    font-size: 13px;
+    font: var(--fold-font);
   }
   .entry {
     margin: 10px 14px clamp(9px, 2vh, 21px);

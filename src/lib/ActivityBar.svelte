@@ -1,7 +1,6 @@
 <script lang="ts">
   import { ChevronDown } from 'lucide-svelte'
   import { ActivityList, categories, type Activity, type Category } from './activity'
-  import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import RollingText from './fold/RollingText.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
   import { cubicOut, sineInOut } from 'svelte/easing'
@@ -9,20 +8,17 @@
   import { ui, t } from './session.svelte'
   import { icons, labels } from './sideTabs'
   const app = $derived(ui.app)
-  const names = $derived({ ...labels(), commands: t('后台命令', 'Background commands') })
+  const names = $derived(labels())
   const rowNames = $derived({
     agents: t('子代理', 'Subagent'),
     workflows: t('工作流', 'Workflow'),
     tasks: t('任务', 'Task'),
     monitor: t('监控', 'Monitor'),
-    commands: t('后台命令', 'Background command'),
   })
-  const symbols = { ...icons, commands: BackgroundCommandIcon }
   const compactNames = {
     agents: 'Agents',
     workflows: 'Flows',
     tasks: 'Tasks',
-    commands: 'Shell',
     monitor: 'Monitor',
     question: 'Chat',
   }
@@ -130,7 +126,7 @@
             <div class="activity-details" bind:this={details} id={barId}>
               <div class="group" role="group" aria-label={names[active.id]}>
                 {#key active.id}
-                  {@const Icon = symbols[active.id]}
+                  {@const Icon = icons[active.id]}
                   <span
                     class="symbol"
                     aria-hidden="true"

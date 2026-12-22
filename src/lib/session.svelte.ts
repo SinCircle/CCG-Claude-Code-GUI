@@ -14,7 +14,7 @@ import { WorkflowIndex } from './workflows'
 import { ChecklistIndex, currentChecklist } from './checklist'
 import { runningWorkflows, updateTasks } from './agents'
 import { sessionActivity } from './activity'
-import { JobIndex } from './jobs'
+import { activeJobSection, JobIndex } from './jobs'
 import { contextUsage } from './context'
 import { StreamProgress } from './streamProgress'
 import { retryCause, retryReason } from './retry'
@@ -392,10 +392,12 @@ class Workspace {
   )
   private jobIndex = new JobIndex()
   jobs = $derived(this.jobIndex.update(this.events, this.tasks))
+  private taskJobs = $derived(Object.keys(this.tasks).length ? this.jobs : [])
+  runningCommands = $derived(this.taskJobs.filter((job) => activeJobSection(job) === 'commands'))
   background = $derived.by(() =>
     sessionActivity(
       this.tasks,
-      Object.keys(this.tasks).length ? this.jobs : [],
+      this.taskJobs,
       this.checklist,
       this.sidePending,
       this.jobIndex,

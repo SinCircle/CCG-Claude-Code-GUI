@@ -24,7 +24,7 @@ try {
           import Timeline from './lib/fold/Timeline.svelte'
           mount(Timeline, {
             target: document.getElementById('app'),
-            props: { get events() { return ui.app.events }, busy: true, lang: 'en' },
+            props: { get events() { return ui.app.events }, busy: true, lang: 'en', cwd: 'D:/demo' },
           })
         `
         },
@@ -268,6 +268,9 @@ try {
           return button.nextElementSibling.scrollTop
         })
         assert.ok(reopened > start.initial, 'Reopening should start at the newest rows on frame one')
+        await header.click()
+        await live.waitFor({ state: 'detached' })
+        await checkImageDisclosure(page, reducedMotion)
         assert.deepEqual(errors, [])
       }
       await page.close()
@@ -276,4 +279,88 @@ try {
   await browser?.close()
   await server?.close()
   if (dirname(cacheDir) === root) await rm(cacheDir, { recursive: true, force: true })
+}
+
+async function checkImageDisclosure(page, motion) {
+  await page.setViewportSize({ width: 740, height: 768 })
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    const canvas = document.createElement('canvas')
+    canvas.width = 800
+    canvas.height = 500
+    const src = canvas.toDataURL()
+    const image = {
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/png', data: src.split(',')[1] },
+    }
+    // The last read has a snapshot. The previous one has to load from disk.
+    window.__TAURI_INTERNALS__ = {
+      invoke: async () => new Promise((resolve) => (window.deliver = () => resolve(src))),
+    }
+    const calls = Array.from({ length: 26 }, (_, i) => ({
+      type: 'tool_use',
+      id: 'r' + i,
+      name: 'Read',
+      input: { file_path: 'sample' + i + (i < 24 ? '.ts' : '.png') },
+    }))
+    const results = calls.map(({ id }, i) => ({
+      type: 'tool_result',
+      tool_use_id: id,
+      content: i === 25 ? [image] : '',
+    }))
+    ui.app.events = [
+      { type: 'user', message: { content: 'Check images' } },
+      { type: 'assistant', message: { content: calls } },
+      { type: 'user', message: { content: results } },
+    ]
+  })
+  const header = page.locator('.summary.live')
+  const body = page.locator('.summary.live + .fold-body')
+  await body.locator('.compact img').waitFor()
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('.preview-frame')
+    return frame?.offsetHeight > 100 && !frame.getAnimations({ subtree: true }).length
+  })
+  const trace = async (locator, action) => {
+    const heights = await locator.evaluate(async (node, action) => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      const frames = [node.offsetHeight]
+      if (action === 'toggle') node.previousElementSibling.click()
+      else if (action === 'summary') node.querySelector('.summary').click()
+      else if (action === 'image') window.deliver()
+      else {
+        ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
+      }
+      const start = performance.now()
+      do {
+        await new Promise(requestAnimationFrame)
+        frames.push(node.offsetHeight)
+      } while (performance.now() - start < 360)
+      return frames
+    }, action)
+    const [lo, hi] = [heights[0], heights.at(-1)].sort((a, b) => a - b)
+    assert.ok(hi - lo > 100, JSON.stringify(heights))
+    const steps = new Set(heights.filter((h) => h > lo + 1 && h < hi - 1))
+    assert.ok(motion === 'reduce' ? !steps.size : steps.size >= 2, JSON.stringify(heights))
+  }
+  await trace(body, 'toggle')
+  assert.ok(await body.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1))
+  const detail = body.locator('.items .tool').last()
+  await detail.locator('button.line').click()
+  await page.waitForFunction(() => !!window.deliver)
+  await detail.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+  await trace(detail, 'image')
+  // An open detail must not hold the enclosing list in place as it closes.
+  await trace(body, 'toggle')
+  assert.equal(await header.getAttribute('aria-expanded'), 'false')
+
+  // Finishing replaces the live rows with a new summary, even without a click.
+  await trace(body, 'toggle')
+  await trace(page.locator('.timeline'), 'finish')
+  const summary = page.locator('.process > .summary')
+  assert.equal((await summary.innerText()).trim(), 'Worked for 5s')
+  assert.equal(await page.locator('.timeline > section').count(), 1)
+  assert.equal(await page.locator('.fold-body').count(), 0)
+  await trace(page.locator('.process'), 'summary')
+  await trace(page.locator('.process'), 'summary')
 }

@@ -7,10 +7,14 @@
     children,
     visible,
     identity,
+    expanded,
+    local = false,
   }: {
     children: Snippet
     visible: boolean
     identity?: string | number
+    expanded?: boolean
+    local?: boolean
   } = $props()
 
   const owner = untrack(() => ui.app.key)
@@ -63,9 +67,18 @@
     const observer = new ResizeObserver(([entry]) => {
       viewport.style.height = entry.contentRect.height + 'px'
     })
+    const frame = viewport.closest('.preview-frame')!
+    // Let the surrounding disclosure own the resize on a manual toggle.
+    // The next ResizeObserver delivery takes over for streamed changes.
+    let prior = untrack(() => expanded)
+    $effect(() => {
+      if (expanded === prior) return
+      prior = expanded
+      viewport.style.removeProperty('height')
+      for (const animation of frame.getAnimations()) animation.finish()
+    })
     // A late response may still be growing the viewport when the user
     // collapses it. Start the reverse motion at the actual visible size.
-    const frame = viewport.closest('.preview-frame')!
     function freeze() {
       observer.disconnect()
       const height = viewport.getBoundingClientRect().height
@@ -90,14 +103,21 @@
   }
 </script>
 
-{#if visible}
-  <div class="preview-frame" transition:reveal|global>
-    <div class="clip">
-      <div class="viewport">
-        <div class="sheet" use:measure>{@render children()}</div>
-      </div>
+{#snippet content()}
+  <div class="clip">
+    <div class="viewport">
+      <div class="sheet" use:measure>{@render children()}</div>
     </div>
   </div>
+{/snippet}
+
+{#if local}
+  <!-- Closing the entire list must not wait for each detail to collapse. -->
+  {#if visible}
+    <div class="preview-frame" transition:reveal>{@render content()}</div>
+  {/if}
+{:else if visible}
+  <div class="preview-frame" transition:reveal|global>{@render content()}</div>
 {/if}
 
 <style>

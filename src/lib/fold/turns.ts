@@ -10,7 +10,17 @@ export type ProcessRow = {
 }
 export type TimelineRow = Row | ProcessRow
 
-export function processLabel(ms: number | undefined, lang: Lang) {
+export function processLabel(ms: number | undefined, lang: Lang, running = 0) {
+  const label = elapsedLabel(ms, lang)
+  if (!running) return label
+  const commands =
+    lang === 'zh'
+      ? `${running} 条后台命令运行中`
+      : `${running} background command${running === 1 ? '' : 's'} running`
+  return label + ' · ' + commands
+}
+
+function elapsedLabel(ms: number | undefined, lang: Lang) {
   const zh = lang === 'zh'
   if (!ms || ms < 0 || !Number.isFinite(ms)) return zh ? '工作过程' : 'Work details'
   if (ms < 1000) return zh ? '用时不到 1秒' : 'Worked for <1s'
@@ -29,8 +39,12 @@ export function processLabel(ms: number | undefined, lang: Lang) {
   )
 }
 
-function visible(row: Row) {
-  return row.kind !== 'group' || row.actions.some((a) => a.role !== 'thought' || !a.done || a.duration)
+// An untimed thought is a live status, never a transcript entry. The stream
+// can move on without a block_stop, so only the active tail can show it.
+function visible(row: Row, liveTail?: Row) {
+  if (row.kind !== 'group') return true
+  const live = row === liveTail && !row.ended
+  return row.actions.some((a) => a.role !== 'thought' || (a.duration ?? 0) > 0 || (live && !a.done))
 }
 
 // Group snapshots are copy-on-write. Reuse their temporary live identities so
@@ -51,9 +65,10 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
   const first = rows[start]
   const last = rows[end - 1]
   if (!complete || first.kind !== 'user') {
+    const liveTail = complete ? undefined : rows.at(-1)
     for (let i = start; i < end; i++) {
       const row = rows[i]
-      if (!visible(row)) continue
+      if (!visible(row, liveTail)) continue
       // Inspecting a running tool is temporary. Retire only its disclosure
       // at completion, whether it ends up standalone or inside a process.
       output.push(!complete && row.kind === 'group' ? liveGroup(row) : row)
@@ -84,6 +99,7 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
       afterSteer = !!row.steer
       continue
     }
+    if (!visible(row)) continue
     if (afterSteer) {
       // A final receipt can cross a last-moment steer. Keep the existing
       // reply available until another assistant block actually follows it.
@@ -91,7 +107,7 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
       boundary = work.length
       afterSteer = false
     }
-    if (visible(row)) work.push(row)
+    work.push(row)
     if (row.kind === 'group' || row.kind === 'notice' || interim) {
       hasActivity = true
       boundary = work.length
@@ -128,7 +144,7 @@ export class TurnTimeline {
   private live = false
 
   update(rows: Row[], changed: number, busy: boolean, embedded = false) {
-    if (embedded) return rows.filter(visible)
+    if (embedded) return rows.filter((row) => visible(row, busy ? rows.at(-1) : undefined))
     const tail = this.ranges.at(-1)
     if (tail?.end === rows.length && changed === rows.length && (!this.live || busy)) {
       return this.output.slice()

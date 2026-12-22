@@ -4,7 +4,7 @@ import { imageUrl, promptBlocks } from '../inlineImages'
 import { restoredImageNames } from '../imageNames'
 import { commandText, internalPrompt } from '../claude'
 import { failureDetail, turnFailed } from '../turnFailure'
-import { TurnTimeline, type TimelineRow } from './turns'
+import { TurnTimeline, type ProcessRow, type TimelineRow } from './turns'
 
 // The CLI emits partial blocks, a canonical message for each completed block,
 // and a final result. History files usually contain only the canonical blocks.
@@ -78,6 +78,10 @@ type Block = {
   path?: StreamPath
 }
 type Stream = { id?: string; blocks: Map<number, Block> }
+
+function isThought(type: string) {
+  return type === 'thinking' || type === 'redacted_thinking'
+}
 
 // Generic parameters (e.g. MCP tools) need to remain readable at approval time.
 // Keep the original keys and literal strings, including source code and commands.
@@ -162,6 +166,29 @@ export class Feed {
     const rows = this.timeline.update(this.rows, this.changed, busy, this.standaloneAgent)
     this.changed = this.rows.length
     return rows
+  }
+
+  // Both the temporary live group and the finished process share the source
+  // actions. Resolve only running jobs, without walking archived tool lists.
+  commandLinks(commands: readonly { id: string; toolUseId?: string }[]) {
+    const targets = new Map<Action, string>()
+    const counts = new Map<number, number>()
+    for (const command of commands) {
+      const ref = this.calls.get(command.toolUseId || '') ?? this.calls.get(command.id)
+      if (!ref) continue
+      const action = this.action(ref)
+      if (!action) continue
+      targets.set(action, command.id)
+      const key = this.rows[ref.row].key
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return {
+      targets,
+      count(process: ProcessRow) {
+        if (!counts.size) return 0
+        return process.rows.reduce((n, row) => n + (counts.get(row.key) ?? 0), 0)
+      },
+    }
   }
 
   private read(events: readonly any[]) {
@@ -364,7 +391,7 @@ export class Feed {
       if (b.type === 'text') {
         block.text = b.text || ''
         block.ref = this.prose(parent, b.text || '')
-      } else if (b.type === 'thinking' || b.type === 'redacted_thinking') {
+      } else if (isThought(b.type)) {
         block.ref = this.add(parent, { role: 'thought', name: 'Thinking' })
       } else if (b.type?.endsWith('tool_use')) {
         block.ref = this.tool(parent, b)
@@ -396,7 +423,7 @@ export class Feed {
           patch.writeTail = block.path.tail.snapshot()
         if (path || patch.partial != null || patch.writeTail) this.patch(block.ref, patch)
       }
-    } else if (e.type === 'content_block_stop' && block.ref && block.type === 'thinking') {
+    } else if (e.type === 'content_block_stop' && block.ref && isThought(block.type)) {
       this.patch(block.ref, { done: true })
     }
   }
@@ -436,9 +463,10 @@ export class Feed {
           if (row.kind === 'assistant') row.endTurnId = id
         }
       } else if (b.type.endsWith('tool_use')) this.tool(parent, b)
-      else if (b.type === 'thinking' || b.type === 'redacted_thinking') {
+      else if (isThought(b.type)) {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
-        this.patch(ref, { done: true, duration: event.thinkingDurationMs })
+        const ms = event.thinkingDurationMs
+        this.patch(ref, { done: true, duration: Number.isFinite(ms) && ms > 0 ? ms : undefined })
       } else if (b.type.endsWith('tool_result')) this.result(parent, b)
       else if (b.type !== 'text') {
         this.add(parent, { role: 'activity', name: b.type, output: b, done: true })

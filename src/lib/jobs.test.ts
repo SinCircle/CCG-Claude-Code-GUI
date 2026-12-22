@@ -57,6 +57,23 @@ it('reconstructs saved monitor events without making a live task or revealing pa
   expect(index.update([tool('one', 'Bash')], {})).toEqual([])
 })
 
+it('links a shell snapshot without a tool ID by its launch receipt, without reviving history', () => {
+  const index = new JobIndex()
+  const events = [
+    tool('one', 'Bash'),
+    {
+      type: 'user',
+      tool_use_result: { backgroundTaskId: 'shell' },
+      message: { content: [{ type: 'tool_result', tool_use_id: 'one' }] },
+    },
+  ]
+  expect(index.update(events, {})).toEqual([])
+  const tasks = { shell: { task_type: 'local_bash', task_id: 'shell' } }
+  expect(index.update(events, tasks)).toMatchObject([
+    { id: 'shell', toolUseId: 'one', state: 'running', title: 'Check project' },
+  ])
+})
+
 it.each([
   ['error', 'failed'],
   ['failed', 'failed'],

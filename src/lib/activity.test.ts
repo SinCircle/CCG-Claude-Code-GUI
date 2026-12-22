@@ -2,7 +2,7 @@ import { elapsedLabel } from './taskTime'
 import { expect, it } from 'vitest'
 import { ActivityList, agentActivity, categories, sessionActivity } from './activity'
 import { agentRows, updateTasks } from './agents'
-import { JobIndex } from './jobs'
+import { activeJobSection, JobIndex } from './jobs'
 import { WorkflowIndex } from './workflows'
 
 function tool(id: string, name: string, description: string, command: string) {
@@ -18,9 +18,8 @@ const start = (id: string, task_type = 'local_bash') => ({
   task_type,
 })
 
-it('places Monitor ahead of the frequently changing background command count', () => {
-  expect(categories.indexOf('monitor')).toBeLessThan(categories.indexOf('commands'))
-  expect(categories.at(-1)).toBe('commands')
+it('leaves shell activity out of the footer, including its compact layout', () => {
+  expect(categories).toEqual(['agents', 'workflows', 'tasks', 'question', 'monitor'])
 })
 
 it('keeps both background titles and targets when Bash and PowerShell share a title', () => {
@@ -34,22 +33,23 @@ it('keeps both background titles and targets when Bash and PowerShell share a ti
     { ...start('job2'), tool_use_id: 'second' },
   ].reduce(updateTasks, {})
   const jobs = new JobIndex().update(events, tasks)
-  expect(sessionActivity(tasks, jobs, [], '')).toMatchObject([
-    { target: 'job2', detail: title },
-    { target: 'job1', detail: title },
+  expect(sessionActivity(tasks, jobs, [], '')).toEqual([])
+  expect(jobs).toMatchObject([
+    { id: 'job2', toolUseId: 'second', title },
+    { id: 'job1', toolUseId: 'first', title },
   ])
 })
 
-it('shows a late shell title from the side panel immediately and keeps it across tool changes', () => {
+it('shows a late monitor title from the side panel immediately and keeps it across tool changes', () => {
   const list = new ActivityList()
   const index = new JobIndex()
-  const tasks = updateTasks({}, { ...start('job'), tool_use_id: 'call' })
+  const tasks = updateTasks({}, { ...start('job', 'monitor'), tool_use_id: 'call' })
   const initial = sessionActivity(tasks, index.update([], tasks), [], '')
   list.update(initial, 0)
   list.update(initial, 120)
   expect(list.rows[0].detail).toBe('')
   const title = 'Search for example project folders'
-  const events = [tool('call', 'Bash', title, 'find . -name instances')]
+  const events = [tool('call', 'Monitor', title, 'find . -name instances')]
   const jobs = index.update(events, tasks)
   expect(jobs[0].title).toBe(title)
   expect(list.update(sessionActivity(tasks, jobs, [], ''), 130)).toBe(0)
@@ -68,9 +68,10 @@ it('separates checklist, non-shell tasks, background commands and monitors after
   ]
   const index = new JobIndex()
   let tasks = [start('a'), start('b'), start('c'), start('d', 'remote_job')].reduce(updateTasks, {})
+  const jobs = index.update(events, tasks)
   const rows = sessionActivity(
     tasks,
-    index.update(events, tasks),
+    jobs,
     [
       { id: '1', subject: 'Check types', status: 'completed' },
       { id: '2', subject: 'Launch app', status: 'pending' },
@@ -83,9 +84,10 @@ it('separates checklist, non-shell tasks, background commands and monitors after
     { key: 'checklist:3', checklistId: '3', detail: 'Testing changes' },
     { key: 'job:d', target: 'd' },
   ])
-  expect(rows.filter((r) => r.category === 'commands')).toMatchObject([
-    { target: 'c', detail: 'Run integration tests' },
-    { target: 'b', detail: 'Start preview server' },
+  expect(rows).toHaveLength(4)
+  expect(jobs.filter((job) => activeJobSection(job) === 'commands')).toMatchObject([
+    { id: 'c', title: 'Run integration tests' },
+    { id: 'b', title: 'Start preview server' },
   ])
   expect(rows.find((r) => r.category === 'monitor')).toMatchObject({
     target: 'a',
@@ -93,14 +95,14 @@ it('separates checklist, non-shell tasks, background commands and monitors after
   })
   tasks = updateTasks(tasks, { subtype: 'task_updated', task_id: 'c', status: 'paused' })
   tasks = updateTasks(tasks, { subtype: 'task_notification', task_id: 'a', status: 'completed' })
-  const next = sessionActivity(tasks, index.update(events, tasks), [], '')
-  expect(next.filter((r) => r.category === 'commands')).toMatchObject([
-    { target: 'b', detail: 'Start preview server' },
+  const next = index.update(events, tasks)
+  expect(next.filter((job) => activeJobSection(job) === 'commands')).toMatchObject([
+    { id: 'b', title: 'Start preview server' },
   ])
-  expect(next.some((r) => r.category === 'monitor')).toBe(false)
+  expect(sessionActivity(tasks, next, [], '')).toMatchObject([{ target: 'd' }])
 })
 
-it('retains counts without exposing raw shell sources, paths, output or side questions', () => {
+it('keeps shell sources, paths, output and side questions out of the footer', () => {
   const events = [
     tool('a', 'Bash', 'sleep 30', 'sleep 30'),
     tool('b', 'PowerShell', 'Check C:\\work\\private.txt', 'Get-Content private.txt'),
@@ -111,7 +113,7 @@ it('retains counts without exposing raw shell sources, paths, output or side que
     { ...start('c'), description: 'npm run dev', summary: 'log' },
   ].reduce(updateTasks, {})
   const rows = sessionActivity(tasks, new JobIndex().update(events, tasks), [], 'Private question')
-  expect(rows.map((r) => r.category)).toEqual(['commands', 'commands', 'commands', 'question'])
+  expect(rows.map((r) => r.category)).toEqual(['question'])
   expect(rows.every((r) => r.detail === '')).toBe(true)
 })
 
@@ -119,7 +121,7 @@ it('keeps each description short and single-line even before messages arrive', (
   const tasks = updateTasks(
     {},
     {
-      ...start('cmd'),
+      ...start('cmd', 'remote_job'),
       description: '启动预览服务\nnpm run dev',
     },
   )
@@ -129,7 +131,7 @@ it('keeps each description short and single-line even before messages arrive', (
   ] as const
   const rows = sessionActivity(tasks, new JobIndex().update([], tasks), items, '')
   expect(rows).toHaveLength(2)
-  expect(rows.find((r) => r.category === 'commands')?.detail).toBe('启动预览服务')
+  expect(rows.find((r) => r.target === 'cmd')?.detail).toBe('启动预览服务')
   const task = rows.find((r) => r.category === 'tasks')!
   expect(task.detail.length).toBeLessThanOrEqual(72)
   expect(task.detail.endsWith('…')).toBe(true)
@@ -281,8 +283,7 @@ it('holds each new item for 120ms, removes it immediately and ignores token-only
 
 it('keeps surviving rows stable while inserting a new job and updating a description', () => {
   const list = new ActivityList()
-  const rows = (...ids: string[]) =>
-    ids.map((key) => ({ key, category: 'commands' as const, detail: key }))
+  const rows = (...ids: string[]) => ids.map((key) => ({ key, category: 'tasks' as const, detail: key }))
   list.update(rows('a', 'b', 'c', 'd'), 0)
   list.update(rows('a', 'b', 'c', 'd'), 120)
   const original = list.rows

@@ -161,6 +161,43 @@ it('uses one disclosure and the full turn duration for a single completed tool g
   expect(directTools(process)?.map((tool) => tool.toolUseId)).toEqual(['a', 'b'])
 })
 
+it('keeps running commands on the original tool and turn across progress, folding and new replies', () => {
+  const feed = new Feed()
+  const launch = (id: string) => ({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { description: 'Build' } }] },
+  })
+  const started = { type: 'system', subtype: 'task_started', task_id: 'job-a', tool_use_id: 'a' }
+  const events = [user('one'), launch('a'), started, done('a'), say('Checking'), launch('b'), done('b')]
+  const jobs = [{ id: 'job-a' }, { id: 'job-b', toolUseId: 'b' }, { id: 'unrelated' }]
+  const live = feed.display(events, true)
+  const links = feed.commandLinks(jobs)
+  expect(links.targets.get((live[1] as Group).actions[0])).toBe('job-a')
+  expect(links.targets.get((live[3] as Group).actions[0])).toBe('job-b')
+  const rows = feed.display(
+    [
+      ...events,
+      result('Started', 5000),
+      user('two'),
+      launch('c'),
+      done('c'),
+      result('Done', 2000),
+      { type: 'system', subtype: 'task_progress', task_id: 'job-a', description: 'Building' },
+    ],
+    false,
+  )
+  const [first, second] = rows.filter((row) => row.kind === 'process')
+  const running = feed.commandLinks(jobs)
+  expect(running.targets.get((first.rows[0] as Group).actions[0])).toBe('job-a')
+  expect(processLabel(first.duration, 'en', running.count(first))).toBe(
+    'Worked for 5s · 2 background commands running',
+  )
+  expect(processLabel(second.duration, 'en', running.count(second))).toBe('Worked for 2s')
+  const left = feed.commandLinks(jobs.slice(1))
+  expect(processLabel(first.duration, 'zh', left.count(first))).toBe('用时 5秒 · 1 条后台命令运行中')
+  expect(feed.commandLinks([]).count(first)).toBe(0)
+})
+
 it('leaves plain replies and all final paragraphs directly readable', () => {
   const history = [
     user('one'),
@@ -379,6 +416,28 @@ it('leaves the previous answer visible across manual compaction in live and arch
     expect(summary(feed.display([...events, result('')], false))).toEqual(before)
     expect(summary(new Feed().display(replay, false))).toEqual([...before, 'follow-up', 'new answer'])
   }
+})
+
+it.each(['thinking', 'redacted_thinking'])('uses untimed %s only as live status', (type) => {
+  const start = {
+    type: 'stream_event',
+    event: { type: 'content_block_start', index: 0, content_block: { type } },
+  }
+  for (const embedded of [false, true]) {
+    const feed = new Feed(embedded)
+    const events = [user('q'), start]
+    const live = feed.display(events, true)
+    expect(liveGroupFor(live, true)?.actions[0].role).toBe('thought')
+    const stop = { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } }
+    expect(summary(new Feed(embedded).display([...events, stop], true))).toEqual(['q'])
+    // A missing block_stop must not leave an empty record once text arrives.
+    const reply = [...events, say('answer')]
+    expect(summary(feed.display(reply, true))).toEqual(['q', 'answer'])
+    expect(summary(feed.display([...reply, result('answer')], false))).toEqual(['q', 'answer'])
+    expect(summary(new Feed(embedded).display(events, false))).toEqual(['q'])
+  }
+  const tail = [user('q'), say('answer'), start, result('answer')]
+  expect(summary(new Feed().display(tail, false))).toEqual(['q', 'answer'])
 })
 
 it('keeps thinking and automatic compaction inside the same turn, even with a steer', () => {
