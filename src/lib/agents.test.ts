@@ -1,5 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { agentAnswer, agentReceipt, agentRows, runningAgents, updateTasks } from './agents'
+import {
+  agentAnswer,
+  agentReceipt,
+  agentRows,
+  agentSections,
+  runningAgents,
+  updateTasks,
+} from './agents'
 import { Feed } from './fold/feed'
 
 const agent = (id: string) => ({
@@ -116,6 +123,30 @@ it('separates internal background receipts from actual results', () => {
   expect(agentAnswer('A useful answer\nagentId: abc123 (internal)\n<usage>test</usage>')).toBe(
     'A useful answer',
   )
+})
+
+it('keeps live rows in launch order across log polls and sorts only history by recency', () => {
+  const events = [agent('a'), agent('b'), agent('c')]
+  const tasks = Object.fromEntries(
+    ['a', 'b', 'c'].map((id, i) => [
+      id,
+      { ...started, tool_use_id: id, task_id: id, started: 10 + i, status: 'running' },
+    ]),
+  )
+  const poll = (ids: string[]) => {
+    const files = ids.map((id, i) => ({ id, toolUseId: id, modified: 100 - i, bytes: 20 }))
+    const { live, history } = agentSections(agentRows(events, tasks, files, true))
+    return [live.map((row) => row.key), history.map((row) => row.key)]
+  }
+  const order = ['a', 'b', 'c']
+  expect(poll([])).toEqual([order, []])
+  expect(poll(['c', 'y', 'a', 'b', 'x'])).toEqual([order, ['y', 'x']])
+  expect(poll(['b', 'x', 'c', 'y', 'a'])).toEqual([order, ['x', 'y']])
+  tasks.b.status = 'completed'
+  expect(poll(['x', 'c', 'b', 'a', 'y'])).toEqual([
+    ['a', 'c'],
+    ['x', 'b', 'y'],
+  ])
 })
 
 it('combines live progress and a saved subagent by ID, keeping unrelated agents separate', () => {

@@ -6,6 +6,7 @@
     agentLabel,
     agentReceipt,
     agentRows,
+    agentSections,
     workflowAgent,
     runningAgents,
     type AgentFile,
@@ -97,12 +98,7 @@
     return ordered
   }
   const groups = $derived.by(() => {
-    const live: AgentView[] = []
-    const history: AgentView[] = []
-    for (const row of rows) {
-      if (row.status === 'running' || row.status === 'paused') live.push(row)
-      else history.push(row)
-    }
+    const { live, history } = agentSections(rows)
     return [
       { history: false, title: t('当前子代理', 'Active subagents'), entries: hierarchy(live) },
       { history: true, title: t('历史记录', 'History'), entries: hierarchy(history) },

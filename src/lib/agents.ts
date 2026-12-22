@@ -439,9 +439,19 @@ export function agentRows(
       else if (state && (row.status === 'history' || row.status === 'running')) row.status = state
     }
   }
-  const rank = (row: AgentView) => (row.status === 'running' ? 0 : row.status === 'paused' ? 1 : 2)
-  return [...entries.values()].sort(
-    (a, b) =>
-      rank(a) - rank(b) || (b.file?.modified || b.started || 0) - (a.file?.modified || a.started || 0),
-  )
+  return [...entries.values()]
+}
+
+export function agentSections(rows: readonly AgentView[]) {
+  const live: AgentView[] = []
+  const history: AgentView[] = []
+  for (const row of rows) {
+    if (row.status === 'running' || row.status === 'paused') live.push(row)
+    else history.push(row)
+  }
+  // Keep launch order while agents work. Each log write changes the mtime,
+  // and moving even a keyed row restarts its SVG animations in WebView2.
+  const updated = (row: AgentView) => row.file?.modified || row.started || 0
+  history.sort((a, b) => updated(b) - updated(a))
+  return { live, history }
 }
