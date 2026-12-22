@@ -32,7 +32,7 @@
   )
 </script>
 
-<button type="button" title={label} aria-label={label} onclick={copy}>
+<button type="button" data-copy title={label} aria-label={label} onclick={copy}>
   {#if status === 'ok'}<Check size={15} />{:else if status === 'failed'}<X size={15} />{:else}<Copy
       size={14}
     />{/if}

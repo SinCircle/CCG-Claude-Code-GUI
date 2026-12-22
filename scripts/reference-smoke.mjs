@@ -26,8 +26,9 @@ try {
   page.setDefaultTimeout(12000)
   const id = '17bd9fb9-d7bd-4229-8e19-91b597e77614'
   const folder = 'C:\\Users\\dev\\Desktop\\tmp\\sample-media\\'
+  const decks = ['./输出/汇报 终稿.pptx', 'D:\\资料\\汇报 终稿.pptx']
   await page.evaluate(
-    async ({ id, folder }) => {
+    async ({ id, folder, decks }) => {
       const { ui } = await import('/src/lib/session.svelte.ts')
       const app = ui.app
       app.view = 'chat'
@@ -36,11 +37,13 @@ try {
       app.cwd = 'D:/Notes'
       const source = { id, title: '上周 [图表] / 结论', cwd: app.cwd, updated: Date.now() }
       window.openedFolders = []
+      window.openedFiles = []
       window.__TAURI_INTERNALS__ = {
         invoke: async (key, params) => {
           if (key === 'list_sessions') return [source]
           if (key === 'session_reference' && params.id === id) return 'D:/Project data/' + id + '.jsonl'
           if (key === 'open_directory') return window.openedFolders.push(params)
+          if (key === 'open_document') return window.openedFiles.push(params)
           throw new Error('Unexpected call ' + key)
         },
       }
@@ -57,7 +60,9 @@ try {
                 text:
                   '需要核对这段话。\n\n找到了：**Example Studio（现名 Example Media）**的动画。见 `notes.md`。\n\n存到 `' +
                   folder +
-                  '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。',
+                  '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。\n\n' +
+                  '| 文件 | 版本 |\n| --- | --- |\n' +
+                  decks.map((path, i) => '| `' + path + '` | ' + i + ' |').join('\n'),
               },
             ],
           },
@@ -75,7 +80,7 @@ try {
       window.opened = []
       app.choose = async (row) => window.opened.push(row.id)
     },
-    { id, folder },
+    { id, folder, decks },
   )
   const area = page.locator('.composer textarea')
   const mirror = page.locator('.composer .mirror')
@@ -99,6 +104,18 @@ try {
     assert.equal(await link.innerText(), name)
     assert.equal(await link.textContent(), name)
   }
+  // Identical labels in a summary table must open their own files, even across projects.
+  const slides = prose.locator('td .file-link')
+  for (const [i, path] of decks.entries()) {
+    const link = slides.nth(i)
+    assert.equal(await link.innerText(), '汇报 终稿.pptx')
+    assert.equal(await link.getAttribute('title'), path)
+    await link.click()
+  }
+  assert.deepEqual(
+    await page.evaluate(() => window.openedFiles),
+    decks.map((path) => ({ cwd: 'D:/Notes', path })),
+  )
   const directory = page.locator('.thread .prose .file-link:has(.lucide-folder)')
   assert.equal(await directory.innerText(), folder.split('\\').at(-2))
   assert.equal(await directory.getAttribute('title'), folder)

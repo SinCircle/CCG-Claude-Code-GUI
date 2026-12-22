@@ -17,6 +17,22 @@ export function menuIndex(items: readonly { disabled?: boolean }[], current: num
   return -1
 }
 
+export function copyImage(source: HTMLImageElement | HTMLCanvasElement) {
+  // Start the clipboard write during the user gesture, even if PNG encoding is slow.
+  const png = new Promise<Blob>((resolve, reject) => {
+    const canvas = source instanceof HTMLCanvasElement ? source : document.createElement('canvas')
+    if (source instanceof HTMLImageElement) {
+      canvas.width = source.naturalWidth
+      canvas.height = source.naturalHeight
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Image canvas unavailable')
+      context.drawImage(source, 0, 0)
+    }
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Cannot encode PNG'))), 'image/png')
+  })
+  return navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+}
+
 type Field = HTMLTextAreaElement | HTMLInputElement
 
 export function textField(target: Element) {

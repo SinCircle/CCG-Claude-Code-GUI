@@ -8,7 +8,7 @@
   let wrap = $state(false)
 </script>
 
-<div class="command" class:review>
+<div class="command" class:review data-copy-block>
   {#if review}<Terminal size={15} />{/if}
   <pre dir="ltr" class:wrap>{command}</pre>
   <div class="controls">

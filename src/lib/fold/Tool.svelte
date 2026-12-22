@@ -157,7 +157,7 @@
 
 {#snippet details(label: string, text: string)}
   {#if text}
-    <div class="data">
+    <div class="data" data-copy-block>
       <header><span>{label}</span><Copy {lang} {text} /></header>
       <pre class:terminal={terminal && !item.error}>{full ? text : text.slice(0, 16000)}</pre>
       {#if text.length > 16000 && !full}
@@ -171,7 +171,7 @@
 
 <div class="tool" data-tool-name={item.name} style:margin-left={Math.min(item.depth, 5) * 15 + 'px'}>
   {#if !featured}
-    <div class="tool-row">
+    <div class="tool-row" data-copy-block>
       <button
         type="button"
         class="line fold-toggle"

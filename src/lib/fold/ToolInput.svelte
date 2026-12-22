@@ -147,12 +147,12 @@
       </ol>
     {/if}
     {#if scriptPath}
-      <div class="path">
+      <div class="path" data-copy-block>
         <FileIcon path={scriptPath} /><code>{scriptPath}</code><Copy {lang} text={scriptPath} />
       </div>
     {/if}
     {#if script}
-      <div class="source">
+      <div class="source" data-copy-block>
         <details open={review && !workflow.name && !scriptPath}>
           <summary>
             <ChevronRight size={13} />
@@ -172,7 +172,9 @@
   </div>
 {/if}
 {#if file && shown !== fileKey}
-  <div class="path"><FileIcon path={file} /><code>{file}</code><Copy {lang} text={file} /></div>
+  <div class="path" data-copy-block>
+    <FileIcon path={file} /><code>{file}</code><Copy {lang} text={file} />
+  </div>
 {/if}
 {#if command && shown !== 'command'}
   <CommandBlock {command} {lang} {review} />

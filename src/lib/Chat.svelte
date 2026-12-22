@@ -129,6 +129,7 @@
     })
     obs.observe(content)
     obs.observe(feed)
+    obs.observe(dock)
     bottom()
     return () => obs.disconnect()
   })
@@ -221,45 +222,47 @@
       {:else}<div class="welcome" out:leaveStatus><Recent /></div>{/if}
       <ActivityBar />
     </div>
-  </div>
-  <div class="dock" bind:this={dock}>
-    {#if !pinned}<button
-        class="jump secondary"
-        transition:surface={'hint'}
-        aria-label={t('回到底部', 'Scroll to bottom')}
-        onclick={bottom}
-      >
-        <ArrowDown size={16} />
-      </button>{/if}
-    {#if app.queue.length}
-      <div class="queue-slot" transition:disclose>
-        <div class="queue">
-          {#each app.queue as p, i (p)}<div class="row" transition:disclose>
-              <button class="edit" onclick={() => editQueued(i)}>
-                <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
-              </button><button
-                class="icon"
-                aria-label={t('移除', 'Remove')}
-                onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
-              >
-                <X size={14} />
-              </button>
-            </div>{/each}
-        </div>
+    <div class="dock-rail">
+      <div class="dock" bind:this={dock}>
+        {#if !pinned}<button
+            class="jump secondary"
+            transition:surface={'hint'}
+            aria-label={t('回到底部', 'Scroll to bottom')}
+            onclick={bottom}
+          >
+            <ArrowDown size={16} />
+          </button>{/if}
+        {#if app.queue.length}
+          <div class="queue-slot" transition:disclose>
+            <div class="queue">
+              {#each app.queue as p, i (p)}<div class="row" transition:disclose>
+                  <button class="edit" onclick={() => editQueued(i)}>
+                    <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
+                  </button><button
+                    class="icon"
+                    aria-label={t('移除', 'Remove')}
+                    onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>{/each}
+            </div>
+          </div>
+        {/if}
+        {#if awaitingApproval && Approval}
+          {#key approvalId}
+            <Approval req={app.approvals[0]} />
+          {/key}
+        {:else if awaitingApproval && approvalError}
+          <div class="input-slot" transition:dockSwap>
+            <p>{approvalError}</p>
+            <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
+          </div>
+        {:else}
+          <div class="input-slot" transition:dockSwap><Composer oncancel={cancelEdit} /></div>
+        {/if}
       </div>
-    {/if}
-    {#if awaitingApproval && Approval}
-      {#key approvalId}
-        <Approval req={app.approvals[0]} />
-      {/key}
-    {:else if awaitingApproval && approvalError}
-      <div class="input-slot" transition:dockSwap>
-        <p>{approvalError}</p>
-        <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
-      </div>
-    {:else}
-      <div class="input-slot" transition:dockSwap><Composer oncancel={cancelEdit} /></div>
-    {/if}
+    </div>
   </div>
 </div>
 
@@ -274,34 +277,44 @@
   .scroll {
     position: relative;
     container-type: inline-size;
+    display: flex;
+    flex-direction: column;
     overflow-x: hidden;
     overflow-y: auto;
     flex: 1;
     min-height: 0;
     overscroll-behavior: contain;
     scrollbar-gutter: stable both-edges;
-    --fade-start: 0px;
-    --fade-end: 0px;
-    mask-image: linear-gradient(
-      to bottom,
-      transparent 0,
-      #0004 calc(var(--fade-start) * 0.25),
-      #000c calc(var(--fade-start) * 0.67),
-      #000 var(--fade-start),
-      #000 calc(100% - var(--fade-end)),
-      #000d calc(100% - var(--fade-end) * 0.7),
-      #0005 calc(100% - var(--fade-end) * 0.3),
-      transparent 100%
-    );
   }
   .scroll.pinned {
     overflow-anchor: none;
   }
   .scroll.fadedTop {
-    --fade-start: min(44px, 8vh);
+    --fade: min(44px, 8vh);
+    mask-image: linear-gradient(
+      transparent,
+      #0004 calc(var(--fade) * 0.25),
+      #000c calc(var(--fade) * 0.67),
+      #000 var(--fade)
+    );
   }
-  .scroll.fadedBottom {
-    --fade-end: min(88px, 13vh);
+  /* Keep the input in the scrollport so it shares both gutters with the
+     transcript and reserves its actual height at the end of the thread. */
+  .dock-rail {
+    position: sticky;
+    bottom: 0;
+    flex: none;
+    z-index: 2;
+    background: var(--bg);
+    overflow-anchor: none;
+  }
+  .fadedBottom .dock-rail::before {
+    content: '';
+    position: absolute;
+    inset: auto 0 100%;
+    height: min(88px, 13vh);
+    background: linear-gradient(transparent, var(--bg));
+    pointer-events: none;
   }
   .content,
   .dock {
@@ -309,7 +322,8 @@
     margin: 0 auto;
   }
   .content {
-    min-height: 100%;
+    position: relative;
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
   }
@@ -323,7 +337,6 @@
     position: absolute;
     inset: 0;
     margin: auto;
-    width: min(calc(100% - 2 * var(--gutter)), var(--width));
     height: fit-content;
     pointer-events: none;
   }
@@ -360,7 +373,6 @@
     position: relative;
     --dock-bottom: clamp(9px, 2vh, 21px);
     padding: 5px 0 var(--dock-bottom);
-    flex-shrink: 0;
   }
   .dock > :global(.input-slot[inert]),
   .dock > :global(section[inert]) {

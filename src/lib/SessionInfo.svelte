@@ -78,7 +78,7 @@
 {/snippet}
 
 {#snippet identifier(label: string, text: string)}
-  <div class="identifier">
+  <div class="identifier" data-copy-block>
     <code title={label}>{text}</code>
     <span class="copy"><Copy {text} lang={app.lang} /></span>
   </div>

@@ -382,7 +382,6 @@
     align-items: flex-end;
     align-self: flex-end;
     max-width: min(78%, calc(100% - 30px));
-    margin-right: max(0px, 60px - max(var(--gutter), (100cqw - var(--width)) / 2));
     gap: 8px;
   }
   /* Use the timeline gap for both tools and answers. Only prompts in a
@@ -421,6 +420,14 @@
     padding: 0 0 0 4px;
     display: flex;
     gap: 1px;
+  }
+  .user .actions:has(.edit-message) {
+    /* Wrap the controls in the available gutter without moving the bubble. */
+    width: max-content;
+    max-width: max(var(--gutter), (100cqw - var(--width)) / 2);
+    flex-wrap: wrap;
+    top: min(30px, 50%);
+    transform: translateY(-50%);
   }
   .edit-message {
     width: 26px;

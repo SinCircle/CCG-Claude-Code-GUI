@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { Minus, Plus, X, Maximize } from 'lucide-svelte'
   import { t } from './session.svelte'
+  import { zoomImage } from './inlineImages'
 
   let viewer: HTMLDialogElement
   type Photo = { src: string; alt: string; w: number; h: number }
@@ -46,13 +47,7 @@
   }
   async function open(event: MouseEvent) {
     if (event.defaultPrevented || !(event.target instanceof Element)) return
-    const ref = event.target.closest<HTMLElement>('[data-image-ref]')
-    const trigger = ref
-      ? ref
-          .closest('article')
-          ?.querySelector('.images [data-image="' + Number(ref.dataset.image) + '"] .thumb')
-      : event.target.closest('[data-zoomable]')
-    const img = trigger?.querySelector('img')
+    const img = zoomImage(event.target)
     if (!img || !img.naturalWidth || !img.naturalHeight) return
     event.preventDefault()
     event.stopPropagation()
@@ -76,7 +71,7 @@
     )
     if (pending !== next) return
     pending = undefined
-    if (ready && viewer?.isConnected && trigger?.isConnected) viewer.showModal()
+    if (ready && viewer?.isConnected && img.isConnected) viewer.showModal()
     else image = undefined
   }
   function key(event: KeyboardEvent) {

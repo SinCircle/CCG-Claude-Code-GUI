@@ -11,6 +11,7 @@
     CodeXml,
     Copy,
     FolderOpen,
+    Image as ImageIcon,
     Link2,
     MessageSquare,
     Pencil,
@@ -37,7 +38,8 @@
   } from './historyPreferences'
   import { canOpenDocument, isDirectoryPath, opensExternally } from './documentTypes'
   import { basename } from './claude'
-  import { editingActions, menuAxis, menuIndex, textField } from './context-menu'
+  import { copyImage, editingActions, menuAxis, menuIndex, textField } from './context-menu'
+  import { zoomImage } from './inlineImages'
 
   import { currentComposer, dropInto } from './composerDrop'
   import { quoteSource } from './quoteSource'
@@ -117,8 +119,7 @@
     // Listen in the bubble phase, after xterm has populated its copy buffer.
     const terminal = target.closest('.xterm')
     const field = terminal?.querySelector('textarea') || textField(target)
-    const path = target.closest<HTMLElement>('.file-link[data-file-path], .inline-image[data-file-path]')
-      ?.dataset.filePath
+    const path = target.closest<HTMLElement>('[data-file-path]')?.dataset.filePath
     const selection = window.getSelection()
     const selected =
       !field &&
@@ -127,6 +128,21 @@
       selection.getRangeAt(0).intersectsNode(target)
         ? selection
         : null
+    // An inline image reference selects its label on right-click. Keep
+    // the bitmap available alongside copying or quoting that selection.
+    if (!field) {
+      const image =
+        target.closest<HTMLCanvasElement>('.sheet > canvas') ??
+        target.closest<HTMLImageElement>('.image-viewer img') ??
+        zoomImage(target)
+      if (image) {
+        const label =
+          image instanceof HTMLCanvasElement
+            ? t('复制此页为图片', 'Copy page as image')
+            : t('复制图片', 'Copy image')
+        add('copy-image', ImageIcon, label, () => copyImage(image))
+      }
+    }
     if (path && !selected) {
       const directory = isDirectoryPath(path)
       if (directory) {
@@ -228,22 +244,39 @@
           }
         }
       }
-      const link = target.closest<HTMLAnchorElement>('.prose a[href]')
+      const link = target.closest<HTMLAnchorElement>('a[href]')
       if (link) add('copy-link', Link2, t('复制链接', 'Copy link'), write(link.href))
       const snippet = target
         .closest('.snippet')
         ?.querySelector<HTMLButtonElement>('.snippet-title button')
+      // Delegate to the existing copy control. Tool output may only render
+      // the first part of the text, and code blocks can include line numbers.
+      const block = target
+        .closest('[data-copy-block]')
+        ?.querySelector<HTMLButtonElement>('button[data-copy]')
       if (snippet) add('copy-code', CodeXml, t('复制代码', 'Copy code'), () => snippet.click())
-      const message = target.closest('.timeline article, .side-chat .answer, .side-chat .question')
-      const copy = message?.querySelector<HTMLButtonElement>(
-        ':scope > .actions button:not(.edit-message), :scope > .copy button',
+      else if (block) add('copy-content', Copy, t('复制内容', 'Copy content'), () => block.click())
+      else {
+        const text = target.closest('pre, code, .tool-row .detail')?.textContent
+        if (text) add('copy-content', Copy, t('复制内容', 'Copy content'), write(text))
+      }
+      const message = target.closest(
+        '.timeline article, .side-chat .answer, .side-chat .question, .agents .detail > .answer, .agents .detail .prompt',
       )
+      const copy = message?.querySelector<HTMLButtonElement>('button[data-copy]')
       const edit = message?.querySelector<HTMLButtonElement>(':scope > .actions .edit-message')
       if (copy) add('copy-message', TextQuote, t('复制消息', 'Copy message'), () => copy.click())
-      else if (message?.matches('.question'))
+      else if (message?.matches('.question, .prompt'))
         add('copy-message', TextQuote, t('复制消息', 'Copy message'), write(message.textContent || ''))
       if (edit && !edit.disabled)
         add('edit-message', Pencil, t('编辑消息', 'Edit message'), () => edit.click())
+
+      if (!items.length) {
+        const text = target.closest<HTMLElement>(
+          '.toast > div, .timeline .notice, .prose > *',
+        )?.innerText
+        if (text) add('copy', Copy, t('复制', 'Copy'), write(text))
+      }
 
       const row =
         target.closest('.history .session')?.querySelector<HTMLButtonElement>('.main') ||

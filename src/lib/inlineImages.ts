@@ -6,6 +6,18 @@ import type { Attachment } from './claude'
 export const imageRef = (n: number) => '[Image #' + n + ']'
 export const imageLabel = (n: number, name?: string) => name || 'image-' + n
 
+// A reference in the prompt points to the same bitmap as its thumbnail.
+export function zoomImage(target: Element) {
+  const ref = target.closest<HTMLElement>('[data-image-ref]')
+  if (ref)
+    return ref
+      .closest('article')
+      ?.querySelector<HTMLImageElement>(
+        '.images [data-image="' + Number(ref.dataset.image) + '"] .thumb img',
+      )
+  return target.closest('[data-zoomable]')?.querySelector('img')
+}
+
 export function imageUrl(block: any): string | undefined {
   const s = block?.source
   if (

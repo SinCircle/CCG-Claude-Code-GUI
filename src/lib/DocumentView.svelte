@@ -86,7 +86,9 @@
 
 <div class="preview">
   <div class="tools">
-    <span class="ellipsis" title={location}><bdi dir="ltr">{location}</bdi></span>
+    <span class="ellipsis" title={location} data-file-path={location}>
+      <bdi dir="ltr">{location}</bdi>
+    </span>
     {#if markdown}<button onclick={() => (source = !source)}>
         {source ? t('预览', 'Preview') : t('源文', 'Source')}
       </button>{/if}

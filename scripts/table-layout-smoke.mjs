@@ -12,7 +12,12 @@ let browser
 try {
   await server.listen()
   const url = server.resolvedUrls.local[0]
-  browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-gpu'] })
+  browser = await chromium.launch({
+    channel: 'msedge',
+    headless: true,
+    ignoreDefaultArgs: ['--hide-scrollbars'],
+    args: ['--disable-gpu'],
+  })
   const page = await browser.newPage({ reducedMotion: 'reduce' })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -51,7 +56,10 @@ try {
     app.view = 'chat'
     app.historyOpen = false
     app.status = 'ready'
-    app.events = [{ type: 'assistant', message: { role: 'assistant', content: source } }]
+    app.events = [
+      { type: 'assistant', message: { role: 'assistant', content: source } },
+      { type: 'user', uuid: 'prompt', message: { role: 'user', content: '请确认最后一行。' } },
+    ]
   }, source)
   const tables = page.locator('.thread .prose table')
   await tables.nth(3).waitFor({ state: 'attached' })
@@ -70,6 +78,10 @@ try {
       const tables = [...thread.querySelectorAll('table')]
       const [status, labels, mixed, small] = tables
       const input = document.querySelector('.composer')
+      const feed = thread.closest('.scroll')
+      const prompt = thread.querySelector('article.user .prompt')
+      const controls = thread.querySelector('article.user .actions')
+      const rect = (el) => el.getBoundingClientRect()
       const center = (el) => el.getBoundingClientRect().x + el.offsetWidth / 2
       const overflow = (el) => el.scrollWidth - el.clientWidth
       const lines = (cell) => {
@@ -82,7 +94,10 @@ try {
         input: input.offsetWidth,
         offset: Math.abs(center(thread) - center(input)),
         panel: getComputedStyle(document.getElementById('app')).getPropertyValue('--width').trim(),
-        outside: overflow(thread.closest('.scroll')),
+        outside: overflow(feed),
+        rightGap: rect(input).right - rect(prompt).right,
+        bottomGap: rect(feed.closest('.surface')).bottom - rect(feed).bottom,
+        buttonsFit: rect(controls).right <= rect(feed).left + feed.clientLeft + feed.clientWidth + 1,
         overflow: tables.map(overflow),
         moved: status.scrollLeft,
         status: [...status.tBodies[0].rows].map((row) => [...row.cells].map(lines)),
@@ -98,6 +113,8 @@ try {
     if (width === 1320) assert.equal(layout.width, 840)
     assert.ok(layout.offset <= 1 && layout.input <= 840)
     assert.equal(layout.outside, 0)
+    assert.ok(Math.abs(layout.rightGap) <= 1 && Math.abs(layout.bottomGap) <= 1)
+    assert.ok(layout.buttonsFit)
     assert.deepEqual(layout.overflow.slice(1), [0, 0, 0])
     if (width === 360) assert.ok(layout.moved > 0)
     else assert.equal(layout.overflow[0], 0)
@@ -109,6 +126,18 @@ try {
     assert.match(layout.center, /center$/)
     assert.ok(layout.small < 100)
   }
+  // A taller draft must leave the latest prompt visible and the scrollbar at the bottom.
+  await page.locator('.composer textarea').fill('one\ntwo\nthree\nfour\nfive')
+  await page.waitForFunction(() => {
+    const feed = document.querySelector('.surface .scroll')
+    const prompt = feed.querySelector('article.user .prompt')
+    const dock = feed.querySelector('.dock')
+    return (
+      feed.scrollHeight > feed.clientHeight &&
+      Math.abs(feed.scrollHeight - feed.clientHeight - feed.scrollTop) <= 1 &&
+      prompt.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top
+    )
+  })
   assert.deepEqual(errors, [])
 } finally {
   await browser?.close()

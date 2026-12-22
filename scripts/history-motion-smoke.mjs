@@ -99,7 +99,7 @@ await desktopSmoke(async ({ page }) => {
   const motion = await page.evaluate(async () => {
     const feed = document.querySelector('.surface > .scroll')
     const column = feed.querySelector('.content')
-    const dock = document.querySelector('.surface > .dock')
+    const dock = feed.querySelector('.dock')
     const toggle = document.querySelector('header .side-button')
     const sample = document.createElement('p')
     sample.textContent = 'Read the latest message without losing the end of the conversation. '.repeat(
