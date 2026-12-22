@@ -122,7 +122,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       return [style.textDecorationLine, style.textDecorationThickness, style.textDecorationColor]
     })
   const inputDecoration = await decoration(mark)
-  assert.deepEqual(inputDecoration.slice(0, 2), ['underline', '1px'])
+  assert.deepEqual(inputDecoration.slice(0, 2), ['underline', 'auto'])
   await screenshot('mentions')
   await input.press('Enter')
   const links = page.locator('.thread .prose .file-link')

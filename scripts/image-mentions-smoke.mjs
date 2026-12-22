@@ -102,7 +102,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
           return (
             el.classList.contains('file-link') &&
             style.textDecorationLine === 'underline' &&
-            style.textDecorationThickness === '1px'
+            style.textDecorationThickness === 'auto'
           )
         }),
       ),

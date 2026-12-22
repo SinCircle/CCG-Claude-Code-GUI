@@ -69,6 +69,11 @@
     text-decoration: inherit;
     text-underline-offset: inherit;
   }
+  /* WebView2 paints selected text decorations in the foreground color.
+     The generated spacing under the SVG is outside that native selection. */
+  .reference-icon:global([data-selected]) {
+    text-decoration-color: currentColor;
+  }
   .reference-icon::after {
     content: attr(data-slot);
   }

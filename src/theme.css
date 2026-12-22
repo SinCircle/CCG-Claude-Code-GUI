@@ -409,7 +409,6 @@ button.file-link {
   text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
   text-decoration-skip-ink: none;
   text-underline-offset: 0.23em;
-  text-decoration-thickness: 1px;
 }
 a.file-link:hover,
 button.file-link:hover {

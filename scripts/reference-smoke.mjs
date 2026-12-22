@@ -104,6 +104,28 @@ try {
     assert.equal(await link.innerText(), name)
     assert.equal(await link.textContent(), name)
   }
+  // A selected link has native text and a generated icon slot. WebView2
+  // paints the native underline in the foreground color, even when not hovered.
+  await page.mouse.move(1, 1)
+  for (const link of [
+    prose.locator('td .file-link').first(),
+    prose.locator('[data-file-path="代数.PDF"]'),
+  ]) {
+    const icon = link.locator('.reference-icon')
+    const normal = await icon.evaluate((el) => getComputedStyle(el).textDecorationColor)
+    await link.evaluate((el) => getSelection().selectAllChildren(el))
+    await link.locator('[data-selected]').waitFor()
+    const selected = await icon.evaluate((el) => {
+      const css = getComputedStyle(el)
+      return { underline: css.textDecorationColor, text: css.color }
+    })
+    assert.equal(selected.underline, selected.text)
+    assert.notEqual(selected.underline, normal)
+    assert.equal(await page.evaluate(() => getSelection().toString()), await link.textContent())
+    await page.evaluate(() => getSelection().removeAllRanges())
+    await link.locator('[data-selected]').waitFor({ state: 'detached' })
+    assert.equal(await icon.evaluate((el) => getComputedStyle(el).textDecorationColor), normal)
+  }
   // Identical labels in a summary table must open their own files, even across projects.
   const slides = prose.locator('td .file-link')
   for (const [i, path] of decks.entries()) {
@@ -266,7 +288,7 @@ try {
   assert.equal(await pdf.locator('.reference-icon svg.ccg-file-pdf').count(), 1)
   assert.equal(await pdf.textContent(), '代数.PDF')
   assert.equal(await last.innerText(), await last.textContent())
-  assert.deepEqual(draftStyle.line.slice(0, 3), ['underline', 'none', '1px'])
+  assert.deepEqual(draftStyle.line.slice(0, 3), ['underline', 'none', 'auto'])
   assert.ok(
     Math.abs(draftStyle.left) < 1 && Math.abs(draftStyle.center) <= 1,
     JSON.stringify(draftStyle),
