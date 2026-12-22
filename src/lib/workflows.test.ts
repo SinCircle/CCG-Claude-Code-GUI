@@ -213,9 +213,14 @@ it('uses only live task identities for stopping, including a workflow restored b
   expect(index.update([use, receipt], snapshot)).toMatchObject([
     { state: 'running', key: 'call', taskId: 'task' },
   ])
-  const stopped = updateTasks(snapshot, { subtype: 'background_tasks_changed', tasks: [] })
-  expect(index.update([use, receipt], stopped)[0].state).toBe('stopped')
-  expect(runningWorkflows(stopped)).toBe(0)
+  const missing = updateTasks(snapshot, { subtype: 'background_tasks_changed', tasks: [] })
+  expect(index.update([use, receipt], missing)[0].state).toBe('history')
+  expect(runningWorkflows(missing)).toBe(0)
+  const restored = updateTasks(missing, { subtype: 'background_tasks_changed', tasks: [start] })
+  expect(runningWorkflows(restored)).toBe(1)
+  expect(index.update([use, receipt, finish], missing)[0].state).toBe('completed')
+  const failed = updateTasks(missing, { ...finish, status: 'error' })
+  expect(index.update([use, receipt], failed)[0].state).toBe('failed')
 })
 
 it('joins archived phases to the right agent file even if a resumed run reuses an ID', () => {
@@ -248,4 +253,82 @@ it('joins archived phases to the right agent file even if a resumed run reuses a
     title: 'Check A',
     file: files[0],
   })
+})
+
+it('keeps individual outcomes and details through a pause and a stop of the parent', () => {
+  const workers = ['progress', 'error', 'killed', 'done', 'queued', 'skipped', 'cached'].map(
+    (state, index) => ({ ...agent, index, state, agentId: 'a' + index }),
+  )
+  const event = { ...progress, workflow_progress: [phase, ...workers] }
+  const initial = updateTasks(updateTasks({}, start), event)
+  const view = (status: string) => {
+    const tasks = updateTasks(initial, { subtype: 'task_updated', task_id: 'task', patch: { status } })
+    const run = new WorkflowIndex().update([use, receipt, event], tasks)[0]
+    const step = run.phases[0]
+    const states = step.workers.map((worker) => worker.state)
+    expect(workers.map((w) => workflowAgent(run, w.agentId, [])?.status)).toEqual(states)
+    return { states, info: phaseInfo(run, step) }
+  }
+  const active = view('running')
+  expect(active.states).toEqual([
+    'running',
+    'failed',
+    'stopped',
+    'completed',
+    'queued',
+    'skipped',
+    'cached',
+  ])
+  expect(active.info).toMatchObject({ state: 'running', failedCount: 1, stoppedCount: 1, done: 2 })
+  expect(view('paused').info).toMatchObject({ state: 'paused', pausedCount: 1, working: false })
+  const stopped = view('stopped')
+  expect(stopped.states).toEqual([
+    'stopped',
+    'failed',
+    'stopped',
+    'completed',
+    'stopped',
+    'skipped',
+    'cached',
+  ])
+  expect(stopped.info).toMatchObject({
+    state: 'failed',
+    failedCount: 1,
+    stoppedCount: 3,
+    defaultOpen: true,
+  })
+})
+
+it('does not infer worker or phase success from a completed or failed archive', () => {
+  const restore = (status: string, state: string) => {
+    const archive = {
+      ...receipt,
+      tool_use_result: {
+        ...receipt.tool_use_result,
+        status,
+        phases: ['Inspect', 'Report'],
+        workflowProgress: [phase, { ...done, state }],
+      },
+    }
+    const run = new WorkflowIndex().update([use, archive], {})[0]
+    return [run.state, ...run.phases.map((p) => phaseInfo(run, p).state)]
+  }
+  expect(restore('completed', 'progress')).toEqual(['completed', 'history', 'queued'])
+  expect(restore('error', 'failed')).toEqual(['failed', 'failed', 'queued'])
+  expect(restore('failed', 'done')).toEqual(['failed', 'completed', 'queued'])
+  expect(restore('cancelled', 'stopped')).toEqual(['stopped', 'stopped', 'queued'])
+  expect(restore('unknown', 'unknown')).toEqual(['history', 'history', 'queued'])
+})
+
+it('recognizes failed workflow notices, failed launches and explicit interruptions', () => {
+  const view = (...events: object[]) => new WorkflowIndex().update([use, ...events], {})[0].state
+  const failure = (content: string) => ({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'call', content, is_error: true }] },
+  })
+  expect(view(failure('Invalid workflow'))).toBe('failed')
+  expect(view(failure('[Request interrupted by user]'))).toBe('stopped')
+  expect(view(start, receipt, { ...finish, status: 'error' })).toBe('failed')
+  const content = historyNotice.message.content.replace('completed', 'failed')
+  expect(view(receipt, { type: 'user', message: { content } })).toBe('failed')
 })

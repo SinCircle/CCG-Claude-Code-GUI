@@ -472,6 +472,24 @@ fn monitor_replay_links_only_the_active_branch_and_whitelists_the_task_id() {
 }
 
 #[test]
+fn replay_keeps_status_without_the_agent_payload() {
+    let failed = json!({"agentId":"a","status":"failed","error":"private details","output":"private output"});
+    assert_eq!(
+        workflow::receipt(&failed),
+        Some(json!({"status":"failed","is_error":true}))
+    );
+    let stopped = json!({"taskId":"t","stoppedByUser":true,"status":"private message"});
+    assert_eq!(
+        workflow::receipt(&stopped),
+        Some(json!({"taskId":"t","stoppedByUser":true,"status":"unknown"}))
+    );
+    assert_eq!(
+        workflow::receipt(&json!({"agentId":"a","output":"private"})),
+        None
+    );
+}
+
+#[test]
 fn workflow_replay_joins_only_matching_archives_and_keeps_the_notification() {
     let temp = Temp::new();
     let project = temp.0.join("project");

@@ -2,6 +2,15 @@ import type { WorkflowView } from './workflows'
 import type { Action } from './fold/feed'
 import { internalPrompt } from './claude'
 import { eventTime } from './fold/time'
+import {
+  reportedState,
+  resultState,
+  savedTaskState,
+  taskNotice,
+  taskState,
+  toolReceipt,
+  type RunState,
+} from './taskState'
 
 // Agent tool calls, CLI tasks and saved transcripts use three different IDs.
 // Link those IDs explicitly. Descriptions are never unique (especially in a team).
@@ -17,8 +26,7 @@ export type AgentFile = {
   agentType?: string
   description?: string
   model?: string
-  finished?: boolean
-  stopped?: boolean
+  status?: string
 }
 export type AgentView = {
   key: string
@@ -32,7 +40,7 @@ export type AgentView = {
   model?: string
   progress?: string
   background?: boolean
-  status: 'running' | 'paused' | 'completed' | 'stopped' | 'history'
+  status: RunState
   started?: number
   usage?: { total_tokens?: number; duration_ms?: number; tool_uses?: number }
   lastTool?: string
@@ -45,9 +53,11 @@ export type AgentView = {
 }
 
 type Tasks = Record<string, any>
-const terminal = (status: string) => ['completed', 'failed', 'killed', 'stopped'].includes(status)
-const done = (task: any) => task.subtype === 'task_notification' || terminal(task.status)
-export const taskRunning = (task: any) => !done(task) && task.status !== 'paused'
+const done = (task: any) => {
+  const state = taskState(task)
+  return state === 'completed' || state === 'failed' || state === 'stopped'
+}
+export const taskRunning = (task: any) => taskState(task) === 'running'
 export const isWorkflow = (task: any) =>
   task?.task_type === 'local_workflow' || Array.isArray(task?.workflow_progress)
 export const isAgent = (task: any) =>
@@ -117,7 +127,12 @@ function mergeTask(prior: any, event: any, now: number) {
     task.ccgAgentTitle = agentLabel(prior?.ccgAgentTitle, task.task_description, task.description)
     task.agent_name = agentLabel(task.agent_name, prior?.agent_name, task.name)
   }
-  if (terminal(task.status)) task.subtype = 'task_notification'
+  const state = taskState(task)
+  if (state === 'paused' && task.subtype === 'task_notification') task.subtype = 'task_updated'
+  if (done(task)) {
+    task.status = state
+    task.subtype = 'task_notification'
+  }
   const usage = { ...prior?.usage, ...event.usage, ...patch?.usage }
   const reported =
     metric(patch?.usage?.duration_ms) ??
@@ -157,11 +172,13 @@ export function updateTasks(tasks: Tasks, message: any): Tasks {
       present.add(id)
       const old = tasks[id]
       const prior = old?.run_id && entry.run_id && old.run_id !== entry.run_id ? undefined : old
+      // A delayed snapshot of the same run must not undo its final outcome.
+      if (prior && done(prior) && !done(entry)) continue
       next[id] = mergeTask(
         prior,
         {
           ...entry,
-          subtype: terminal(entry.status) ? 'task_notification' : prior?.subtype || 'task_started',
+          subtype: 'task_started',
           is_backgrounded: true,
           inSnapshot: true,
         },
@@ -169,10 +186,11 @@ export function updateTasks(tasks: Tasks, message: any): Tasks {
       )
     }
     for (const [id, old] of Object.entries(tasks)) {
-      if (old.inSnapshot && !present.has(id) && !done(old) && old.status !== 'paused') {
+      if (old.inSnapshot && !present.has(id) && taskRunning(old)) {
+        // Disappearance only ends live tracking. The final result can arrive later.
         next[id] = mergeTask(
           old,
-          { subtype: 'task_notification', status: 'stopped', inSnapshot: false },
+          { subtype: 'task_notification', status: undefined, inSnapshot: false },
           now,
         )
       }
@@ -196,16 +214,8 @@ export function updateTasks(tasks: Tasks, message: any): Tasks {
   return { ...tasks, [id]: task }
 }
 
-function agentResult(event: any, block: any) {
-  return (
-    block.tool_use_result ??
-    block.toolUseResult ??
-    (event.message?.content?.length === 1 ? (event.tool_use_result ?? event.toolUseResult) : undefined)
-  )
-}
-
 export function agentResultId(event: any, block: any) {
-  const id = agentResult(event, block)?.agentId || event.agentId
+  const id = toolReceipt(event, block)?.agentId || event.agentId
   if (typeof id === 'string' && id) return id
   const content = block.content
   const blocks = Array.isArray(content) ? content : [{ text: content }]
@@ -269,14 +279,7 @@ export function workflowAgent(run: WorkflowView, id: string, files: AgentFile[])
       toolCount: 0,
       events: [],
       usage: { total_tokens: worker.tokens, duration_ms: worker.duration },
-      status:
-        worker.state === 'cached'
-          ? 'completed'
-          : worker.state === 'skipped'
-            ? 'stopped'
-            : worker.state === 'queued'
-              ? 'running'
-              : worker.state,
+      status: worker.state,
     }
   }
 }
@@ -300,9 +303,18 @@ export function agentRows(
   const invocations = new Map<string, number>()
   const childCalls = new Set<string>()
   const workflowCalls = new Set<string>()
+  const byId = new Map<string, AgentView>()
   for (const event of events) {
     const parent = event.parent_tool_use_id
     if (workflowCalls.has(parent) || event.workflow_run_id || event.workflowRunId) continue
+    if (event.type === 'system' && event.task_id) {
+      const row = entries.get(event.tool_use_id) ?? byId.get(event.task_id)
+      if (row) {
+        byId.set(event.task_id, row)
+        row.status = savedTaskState(event) ?? row.status
+      }
+      continue
+    }
     if (agentEventParent(event)) {
       const row = entry(parent)
       row.id ||= event.agent_id
@@ -323,6 +335,7 @@ export function agentRows(
     if (event.type === 'stream_event' && event.event?.type === 'content_block_start')
       blocks = [event.event.content_block]
     else if ((event.type === 'assistant' || event.type === 'user') && Array.isArray(data)) blocks = data
+    else if (event.type === 'user' && typeof data === 'string') blocks = [{ type: 'text', text: data }]
     else continue
     for (const block of blocks) {
       if (block?.type === 'tool_use' && block.id) {
@@ -351,20 +364,35 @@ export function agentRows(
       } else if (block?.type === 'tool_result') {
         const row = entries.get(block.tool_use_id)
         if (!row) continue
-        const result = agentResult(event, block)
+        invocations.delete(row.key)
+        const result = toolReceipt(event, block)
         row.id = agentResultId(event, block) || row.id
+        if (row.id) byId.set(row.id, row)
+        if (result?.taskId) byId.set(result.taskId, row)
         row.usage = receiptUsage(result, block) ?? row.usage
         row.output = block.content
-        row.error = !!block.is_error
-        row.background ||= result?.isAsync || agentReceipt(block.content)
-        row.status = row.error ? 'stopped' : row.background ? 'history' : 'completed'
+        row.background ||=
+          result?.isAsync || result?.status === 'async_launched' || agentReceipt(block.content)
+        if (row.status === 'history') {
+          const answered =
+            typeof block.content === 'string'
+              ? !!block.content.trim()
+              : Array.isArray(block.content) && block.content.length > 0
+          row.status =
+            resultState(block, result) ?? (row.background || !answered ? 'history' : 'completed')
+        }
+        row.error = row.status === 'failed'
+      } else if (event.type === 'user' && block?.type === 'text') {
+        const notice = taskNotice(block.text)
+        if (!notice?.state) continue
+        const row = entries.get(notice.call ?? '') ?? byId.get(notice.id ?? '')
+        if (row) row.status = notice.state
       }
     }
   }
-  const byId = new Map<string, AgentView>()
   for (const row of entries.values()) {
     if (row.id) byId.set(row.id, row)
-    if (busy && row.output == null && invocations.get(row.key) === turn) row.status = 'running'
+    if (busy && row.status === 'history' && invocations.get(row.key) === turn) row.status = 'running'
   }
   for (const task of Object.values(tasks)) {
     if (
@@ -390,13 +418,7 @@ export function agentRows(
       ...task.usage,
       duration_ms: task.usage?.duration_ms ?? task.duration_ms ?? row.usage?.duration_ms,
     }
-    row.status = done(task)
-      ? task.status === 'completed'
-        ? 'completed'
-        : 'stopped'
-      : task.status === 'paused'
-        ? 'paused'
-        : 'running'
+    row.status = taskState(task, row.status)
     byId.set(task.task_id, row)
   }
   for (const file of files) {
@@ -410,8 +432,12 @@ export function agentRows(
     row.name ||= agentLabel(file.name)
     row.model ||= file.model
     row.parent ||= file.parentAgentId
-    if (!row.taskId && (file.stopped || file.finished))
-      row.status = file.stopped ? 'stopped' : 'completed'
+    // "finished" alone must not mask an explicit failure or cancellation.
+    if (!row.taskId || row.status === 'history') {
+      const state = reportedState(file.status)
+      if (state === 'stopped' || (state === 'failed' && row.status !== 'stopped')) row.status = state
+      else if (state && (row.status === 'history' || row.status === 'running')) row.status = state
+    }
   }
   const rank = (row: AgentView) => (row.status === 'running' ? 0 : row.status === 'paused' ? 1 : 2)
   return [...entries.values()].sort(

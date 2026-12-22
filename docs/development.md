@@ -19,7 +19,7 @@ npm ci
 npm run desktop
 ```
 
-构建完成后，PowerShell 输出 `release/ccg.exe` 的 SHA-256 校验值。发布时仅上传 `ccg.exe`，将校验值写入对应版本的发布说明。
+构建完成后，PowerShell 输出 `release/ccg.exe` 的 SHA-256 校验值。发布时仅上传 `ccg.exe`，将校验值写入对应版本的发布说明。应用更新使用 GitHub 最新稳定版，标签采用 `v主版本.次版本.修订号`，须与程序文件版本一致。更新器会核对 GitHub 返回的文件名、大小和 SHA-256。
 
 界面资源、资源管理器菜单脚本和第三方许可声明均嵌入 `ccg.exe`。下载后可直接运行。未检测到本机 Claude Code 时，可从设置中安装。
 
@@ -37,6 +37,9 @@ npm run desktop
 - `node scripts/side-chat-motion-smoke.mjs` 验证侧聊新回答的分段呈现及历史回答的直接显示。
 - `node scripts/project-model-smoke.mjs` 验证模型与推理强度的独立选择、Max 回退处理，以及跨项目切换、历史会话和空闲重连时的生效值。
 - `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。
+- `node scripts/instructions-smoke.mjs` 在无头 Edge 中模拟剪贴板和会话，检查提示词、目录信任、失败重试及草稿保留。
+- `node scripts/app-update-smoke.mjs` 在无头 Edge 中模拟更新接口和时钟，检查后台会话、草稿、空闲计时与重启选择。
+- `.\scripts\msvc.cmd cargo test --manifest-path src-tauri/Cargo.toml app_update::tests::verify_github_release -- --ignored` 下载公开的稳定版到内存，验证发布信息和文件摘要，不安装或运行。
 
 ## 桌面与集成测试
 

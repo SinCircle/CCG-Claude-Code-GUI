@@ -1,0 +1,214 @@
+// Windows · node scripts/app-update-smoke.mjs
+// Exercise the real settings, workspace and update dialog against an in-memory desktop.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+const latest = '999.0.0'
+const minute = 60_000
+const hour = 60 * minute
+const check = ['check_ccg_update']
+const download = ['download_ccg_update', latest]
+const install = ['install_ccg_update', latest]
+const restart = ['restart_ccg', latest]
+
+function desktop({ version, latest }) {
+  const callbacks = []
+  const events = {}
+  const test = (window.fixture = { calls: [] })
+  function emit(generation, message) {
+    events['cli-event']({ payload: { generation, message } })
+  }
+  function reply(generation, request_id) {
+    const response = { request_id, subtype: 'success', response: {} }
+    queueMicrotask(() => emit(generation, { type: 'control_response', response }))
+  }
+  window.isTauri = true
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' } },
+    transformCallback: (fn) => callbacks.push(fn) - 1,
+    async invoke(command, args = {}) {
+      switch (command) {
+        case 'plugin:event|listen':
+          events[args.event] = callbacks[args.handler]
+          return args.handler
+        case 'window_in_foreground':
+        case 'cli_trust':
+          return true
+        case 'launch_args':
+          return { mode: 'new', cwd: 'D:\\Mock\\Project' }
+        case 'take_launches':
+        case 'list_sessions':
+          return []
+        case 'cli_info':
+          return { path: 'D:\\Mock\\claude.exe', version: '1.2.3', channel: 'latest' }
+        case 'check_cli_update':
+          return '1.2.3'
+        case 'start_cli':
+          reply(args.generation, 'ccg-init')
+          return 'D:\\Mock\\claude.exe'
+        case 'send_cli':
+          if (args.message.type === 'user') {
+            test.finish = () =>
+              emit(args.generation, { type: 'result', subtype: 'success', result: 'Done' })
+          } else reply(args.generation, args.message.request_id)
+          return
+        case 'check_ccg_update':
+          test.calls.push([command])
+          if (test.hold) await new Promise((resolve) => (test.release = resolve))
+          return test.current ? { latest: version, available: false } : { latest, available: true }
+        case 'download_ccg_update':
+        case 'install_ccg_update':
+          test.calls.push([command, args.expectedVersion])
+          return { latest, available: command === 'download_ccg_update' }
+        case 'restart_ccg':
+          test.calls.push([command, args.expectedVersion])
+          test.restart = args
+      }
+    },
+  }
+}
+
+const server = await createServer({
+  cacheDir: '.qa/app-update-vite',
+  server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
+  logLevel: 'error',
+})
+let browser
+try {
+  await server.listen()
+  const base = server.resolvedUrls.local[0]
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1020, height: 760 } })
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.setDefaultTimeout(12000)
+  await page.route('**/*', (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort(),
+  )
+  await page.clock.install()
+  await page.addInitScript(desktop, { version, latest })
+  const editor = page.locator('.composer textarea')
+  const action = page.locator('.ccg-update')
+  const auto = page.locator('.ccg-auto [role="switch"]')
+  const offer = action.filter({ hasText: 'Update to ' + latest })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const calls = () => page.evaluate(() => window.fixture.calls)
+  const open = async () => {
+    await editor.waitFor()
+    await page.keyboard.press('Control+,')
+    await action.waitFor()
+  }
+  const reset = async () => {
+    await page.evaluate(() => localStorage.clear())
+    await page.reload()
+    await editor.waitFor()
+  }
+  const restarted = () => page.waitForFunction(() => window.fixture.calls.at(-1)?.[0] === 'restart_ccg')
+  const snapshot = async (name) => {
+    const dialog = page.getByRole('dialog')
+    assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    if (!process.env.CCG_SCREENSHOTS) return
+    await dialog.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
+    await page.screenshot({ path: process.env.CCG_SCREENSHOTS + '/' + name + '.png' })
+  }
+
+  // No network by default. Opting out mid-check must prevent the automatic download.
+  await page.goto(base)
+  await open()
+  assert.equal((await page.locator('.ccg-version').innerText()).trim(), 'v' + version)
+  assert.equal(await auto.getAttribute('aria-checked'), 'false')
+  await page.clock.fastForward(13 * hour)
+  assert.deepEqual(await calls(), [])
+  await page.evaluate(() => (window.fixture.hold = true))
+  await auto.click()
+  await page.waitForFunction(() => !!window.fixture.release)
+  await auto.click()
+  await page.evaluate(() => window.fixture.release())
+  await offer.waitFor()
+  assert.deepEqual(await calls(), [check])
+  await page.reload()
+  await open()
+  assert.equal(await auto.getAttribute('aria-checked'), 'false')
+  await offer.waitFor()
+  assert.deepEqual(await calls(), [])
+  await page.locator('.ccg-check').click()
+  await offer.waitFor()
+  assert.deepEqual(await calls(), [check])
+
+  // Preserve a fresh result across restarts, then perform one automatic update while idle.
+  await reset()
+  await open()
+  await page.evaluate(() => (window.fixture.current = true))
+  await auto.click()
+  await action.filter({ hasText: 'Up to date' }).waitFor()
+  await page.reload()
+  await open()
+  assert.equal(await auto.getAttribute('aria-checked'), 'true')
+  await page.clock.fastForward(12 * hour - minute)
+  assert.deepEqual(await calls(), [])
+  await page.clock.fastForward(2 * minute)
+  await restarted()
+  assert.deepEqual(await calls(), [check, download, install, restart])
+  assert.equal(await page.evaluate(() => window.fixture.restart.cwd), 'D:\\Mock\\Project')
+
+  // A real submitted turn remains active in the parked chat while the new chat is idle.
+  await reset()
+  await editor.fill('Long-running task')
+  await editor.press('Enter')
+  await page.waitForFunction(() => !!window.fixture.finish)
+  await page.keyboard.press('Control+n')
+  await page.waitForFunction(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    return !ui.app.busy && ui.tabs[1]?.busy
+  })
+  await open()
+  await auto.click()
+  await button('Update now').waitFor()
+  await snapshot('app-update-dialog')
+  await button('Update when idle').click()
+  await button('Back to app').click()
+  await page.clock.fastForward(6 * minute)
+  assert.deepEqual(await calls(), [check, download])
+  await page.evaluate(() => window.fixture.finish())
+  await page.clock.fastForward(4 * minute)
+  await editor.fill('Unsent draft')
+  await page.clock.fastForward(6 * minute)
+  assert.deepEqual(await calls(), [check, download])
+  await editor.fill('')
+  await page.clock.fastForward(4 * minute)
+  await page.keyboard.press('Shift')
+  await page.clock.fastForward(4 * minute)
+  assert.deepEqual(await calls(), [check, download])
+  await page.clock.fastForward(minute + 1000)
+  await restarted()
+  assert.deepEqual(await calls(), [check, download, install, restart])
+
+  // A draft alone also protects the session. The explicit immediate choice can proceed.
+  await reset()
+  await editor.fill('Draft')
+  await open()
+  await button('Check for CCG updates').click()
+  await offer.waitFor()
+  assert.deepEqual(await calls(), [check])
+  await page.setViewportSize({ width: 440, height: 650 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.evaluate(async () => (await import('/src/lib/session.svelte.ts')).ui.app.setLang('zh'))
+  await action.click()
+  await button('闲时更新').waitFor()
+  await snapshot('app-update-dialog-zh')
+  assert.deepEqual(await calls(), [check, download])
+  await button('现在更新').click()
+  await restarted()
+  assert.deepEqual(await calls(), [check, download, install, restart])
+  assert.deepEqual(errors, [])
+  console.log(
+    'CCG update opt-out, 12-hour cache, idle restart, parked task, drafts and immediate update passed',
+  )
+} finally {
+  await browser?.close()
+  await server.close()
+}

@@ -42,7 +42,7 @@
       (!task?.status || task.status === 'running' || task.status === 'in_progress'),
   )
   const elapsed = $derived(elapsedLabel(task, live && task?.started ? $clock : undefined))
-  const total = $derived(task?.usage?.total_tokens)
+  const total = $derived(task?.usage?.total_tokens || undefined)
   const counter = new Tween(untrack(() => total ?? 0))
   $effect(() => {
     if (total == null) return

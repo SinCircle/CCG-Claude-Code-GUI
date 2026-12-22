@@ -37,8 +37,7 @@ pub struct Agent {
     workflow_run_id: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     workflow_phase: String,
-    finished: bool,
-    stopped: bool,
+    status: String,
 }
 
 #[derive(Serialize, Default)]
@@ -214,8 +213,19 @@ fn list(root: &Path, session: &str, run_id: Option<&str>) -> io::Result<Vec<Agen
             model: field("model"),
             workflow_run_id: run_id.map(str::to_owned),
             workflow_phase: field("workflowPhase"),
-            finished: meta["finished"] == true,
-            stopped: meta["stoppedByUser"] == true,
+            status: if meta["stoppedByUser"] == true || meta["interrupted"] == true {
+                "stopped"
+            } else if meta["failed"] == true || meta["isError"] == true || meta["is_error"] == true
+            {
+                "failed"
+            } else {
+                history::task_status(&meta).unwrap_or(if meta["finished"] == true {
+                    "completed"
+                } else {
+                    "unknown"
+                })
+            }
+            .to_owned(),
         });
     }
     records.sort_unstable_by_key(|a| std::cmp::Reverse(a.modified));
@@ -531,6 +541,16 @@ mod tests {
         let agents = list(&root, SESSION, None).unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].tool_use_id, "call");
+        assert_eq!(agents[0].status, "completed");
+        for status in ["error", "killed", "paused", "aborted", "done"] {
+            fs::write(
+                dir.join("agent-abc.meta.json"),
+                serde_json::json!({"status": status, "finished": true}).to_string(),
+            )
+            .unwrap();
+            let agents = list(&root, SESSION, None).unwrap();
+            assert_eq!(agents[0].status, status);
+        }
         let transcript = read(&root, SESSION, "abc", None).unwrap();
         assert_eq!(transcript.events.len(), 2);
         assert!(!serde_json::to_string(&transcript.events)

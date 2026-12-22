@@ -18,7 +18,7 @@
       icon: Settings2,
       title: t('通用', 'General'),
       terms:
-        '语言 外观 主题 通知 系统 更新 安装 右键 宽度 字号 字体 正文 消息 对话 language theme appearance notifications explorer update cli install windows dark light width size font text',
+        '语言 外观 主题 通知 系统 自动更新 版本 安装 右键 宽度 字号 字体 正文 消息 对话 language theme appearance notifications explorer update cli install windows dark light width size font text CCG GitHub release version',
     },
     {
       id: 'keys',
@@ -48,7 +48,8 @@
       id: 'instructions',
       icon: FileText,
       title: 'CLAUDE.md',
-      terms: '指令 规则 全局 项目 instructions rules claude.local.md',
+      terms:
+        '指令 规则 全局 项目 适配 提示词 进度 汇报 文件链接 CCG instructions prompt rules claude.local.md',
     },
     {
       id: 'memory',
@@ -95,6 +96,9 @@
     current = page
     query = ''
     area.scrollTop = 0
+  }
+  export function blocksRestart() {
+    return !!files?.blocksRestart()
   }
   export async function close() {
     if (files && !(await files.canLeave())) return

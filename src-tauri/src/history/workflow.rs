@@ -34,9 +34,20 @@ fn numbers(from: &Value, to: &mut Value, keys: &[&str]) {
     }
 }
 
-pub(super) fn receipt(result: &Value, task_id: &str) -> Value {
-    let mut out = json!({ "taskId": task_id });
-    if result["taskType"] == "local_workflow" {
+// Keep the task link and outcome for replay. Some agent receipts only
+// have an agentId. Never forward the raw tool payload or error message.
+pub(super) fn receipt(result: &Value) -> Option<Value> {
+    let task = result["taskId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let mut out = json!({});
+    if let Some(id) = task {
+        out["taskId"] = id.into();
+    } else if !result["agentId"].is_string() {
+        return None;
+    }
+    if task.is_some() && result["taskType"] == "local_workflow" {
         out["taskType"] = "local_workflow".into();
         if let Some(id) = result["runId"].as_str().filter(|id| valid_run_id(id)) {
             out["runId"] = id.into();
@@ -44,8 +55,25 @@ pub(super) fn receipt(result: &Value, task_id: &str) -> Value {
         text(result, &mut out, "workflowName", 160);
         text(result, &mut out, "summary", 1024);
         text(result, &mut out, "status", 32);
+    } else if let Some(status) = super::task_status(result) {
+        out["status"] = status.into();
     }
-    out
+    for key in [
+        "stoppedByUser",
+        "interrupted",
+        "isAsync",
+        "isError",
+        "is_error",
+        "success",
+    ] {
+        if let Some(flag) = result[key].as_bool() {
+            out[key] = flag.into();
+        }
+    }
+    if result["error"].as_str().is_some_and(|s| !s.is_empty()) {
+        out["is_error"] = true.into();
+    }
+    (!out.as_object()?.is_empty()).then_some(out)
 }
 
 fn phase(source: &Value) -> Option<Value> {

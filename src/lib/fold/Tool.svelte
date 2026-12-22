@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ChevronDown, PanelRightOpen } from 'lucide-svelte'
+  import RunIcon, { runLabel } from '../RunIcon.svelte'
   import ToolIcon from './ToolIcon.svelte'
   import { disclose } from '../motion'
   import { outputImages, outputText, type Action, type Lang } from './feed'
@@ -105,17 +106,9 @@
   )
   const workflowInfo = $derived.by(() => {
     if (!workflow) return progress || (workflowLaunch(item, rawOutput) ? output : '')
-    const state = workflow.state
-    const labels = {
-      running: ['运行中', 'Running'],
-      completed: ['已完成', 'Completed'],
-      paused: ['已暂停', 'Paused'],
-      stopped: ['已停止', 'Stopped'],
-      history: ['历史记录', 'History'],
-    }
     const phases = workflow.phases.map((p) => p.title).filter(Boolean)
     return [
-      labels[state][zh ? 0 : 1],
+      runLabel(workflow.state, lang),
       workflow.agents
         ? workflow.agents + (zh ? ' 个子代理' : workflow.agents === 1 ? ' subagent' : ' subagents')
         : '',
@@ -263,7 +256,15 @@
       {#if !compact}
         {#if item.role === 'tool'}<ToolInput {item} {lang} {preview} inline={heading.field} />{/if}
         {#if item.name === 'Workflow' && !item.error}
-          {#if workflowInfo}<p class="workflow-progress">{workflowInfo}</p>{/if}
+          {#if workflowInfo}
+            <p class="workflow-progress">
+              {#if workflow}<RunIcon
+                  state={workflow.state}
+                  label={runLabel(workflow.state, lang)}
+                />{/if}
+              <span>{workflowInfo}</span>
+            </p>
+          {/if}
           {#if output && !workflowLaunch(item, rawOutput) && output !== heading.text && output !== progress}{@render details(
               zh ? '结果' : 'Result',
               output,
@@ -482,6 +483,9 @@
     font-size: 12px;
   }
   .workflow-progress {
+    display: flex;
+    align-items: start;
+    gap: 6px;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }

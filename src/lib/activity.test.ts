@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import { ActivityList, agentActivity, categories, sessionActivity } from './activity'
 import { agentRows, updateTasks } from './agents'
 import { JobIndex } from './jobs'
+import { WorkflowIndex } from './workflows'
 
 function tool(id: string, name: string, description: string, command: string) {
   return {
@@ -156,6 +157,78 @@ it('tracks active snapshots without leaking workflow members or reviving complet
   const ended = updateTasks(tasks, { subtype: 'background_tasks_changed', tasks: [] })
   const after = sessionActivity(ended, index.update([], ended), [], '')
   expect(after).toEqual([])
+})
+
+it('keeps workflow code lists from snapshots and shows a distinct progress label only once', () => {
+  const title = 'R08/09/11/13 片尾字幕4K'
+  const tasks = updateTasks(
+    {},
+    {
+      subtype: 'background_tasks_changed',
+      tasks: [
+        { task_id: 'a', task_type: 'local_workflow', description: title, summary: title },
+        { task_id: 'b', task_type: 'local_workflow', description: title, summary: '检查字幕' },
+        { task_id: 'c', task_type: 'local_workflow', workflow_name: 'A/B review' },
+        { task_id: 'd', task_type: 'local_workflow', description: '核对视频/音频时间轴' },
+      ],
+    },
+  )
+  expect(sessionActivity(tasks, [], [], '')).toMatchObject([
+    { target: 'a', name: undefined, detail: title },
+    { target: 'b', name: title, detail: '检查字幕' },
+    { target: 'c', name: undefined, detail: 'A/B review' },
+    { target: 'd', name: undefined, detail: '核对视频/音频时间轴' },
+  ])
+})
+
+it('joins a late workflow receipt to its live task without a tool ID or a new visibility delay', () => {
+  const title = 'R08/09/11/13 片尾字幕4K'
+  const tasks = updateTasks(
+    {},
+    {
+      subtype: 'background_tasks_changed',
+      tasks: [{ task_id: 'live', task_type: 'local_workflow' }],
+    },
+  )
+  const receipt = (taskId: string, summary: string) => ({
+    type: 'user',
+    tool_use_result: { taskType: 'local_workflow', taskId, summary },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'call-' + taskId }] },
+  })
+  const index = new WorkflowIndex()
+  const list = new ActivityList()
+  const rows = (events: unknown[]) =>
+    sessionActivity(tasks, [], [], '', undefined, 'en', index.update(events, tasks))
+  const initial = rows([])
+  list.update(initial, 0)
+  list.update(initial, 120)
+  expect(list.rows[0].detail).toBe('')
+  const events = [receipt('live', title), receipt('old', 'Historical run')]
+  expect(list.update(rows(events), 130)).toBe(0)
+  expect(list.rows).toMatchObject([{ key: 'workflows:live', target: 'live', detail: title }])
+})
+
+it('keeps paths and shell commands out of workflow titles and progress', () => {
+  const unsafe = [
+    'C:\\private\\file',
+    '/tmp/notes',
+    'src/main.ts',
+    'SRC/PRIVATE',
+    'npm run dev',
+    'sleep 30',
+  ]
+  const tasks = unsafe
+    .map((description, i) => ({
+      ...start(String(i), 'local_workflow'),
+      description,
+      summary: 'git status',
+      command: 'sleep 30',
+    }))
+    .reduce(updateTasks, {})
+  const runs = new WorkflowIndex().update([], tasks)
+  const rows = sessionActivity(tasks, [], [], '', undefined, 'en', runs)
+  expect(rows).toHaveLength(unsafe.length)
+  expect(rows.every((row) => !row.name && !row.detail)).toBe(true)
 })
 
 it('keeps distinct targets when titles and checklist IDs collide', () => {

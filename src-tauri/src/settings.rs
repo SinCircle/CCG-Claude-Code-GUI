@@ -244,6 +244,11 @@ pub fn list_claude_files(cwd: String, kind: Kind) -> Result<Vec<ClaudeFile>, Str
 }
 
 #[tauri::command(async)]
+pub fn prepare_instruction_directory(path: PathBuf) -> Result<PathBuf, String> {
+    files::instruction_dir(files::config_dir()?, &path)
+}
+
+#[tauri::command(async)]
 pub fn read_claude_file(cwd: String, kind: Kind, key: String) -> Result<String, String> {
     Roots::current(&cwd, kind)?.load(kind, &key)
 }

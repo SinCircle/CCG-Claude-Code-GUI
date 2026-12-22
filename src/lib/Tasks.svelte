@@ -7,7 +7,7 @@
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import StopAction from './StopAction.svelte'
   import Segmented from './Segmented.svelte'
-  import RunIcon from './RunIcon.svelte'
+  import RunIcon, { runLabel } from './RunIcon.svelte'
   import CommandBlock from './fold/CommandBlock.svelte'
   import { ui, t } from './session.svelte'
   import type { Job } from './jobs'
@@ -76,13 +76,6 @@
   })
   let showCommand = $state(false)
   let stopping = $state('')
-  const labels = $derived({
-    running: t('运行中', 'Running'),
-    paused: t('已暂停', 'Paused'),
-    stopped: t('已停止', 'Stopped'),
-    completed: t('已完成', 'Completed'),
-    history: t('历史记录', 'History'),
-  })
   $effect(() => {
     const request = app.taskRequest
     if (!active || !request || monitor !== (request.section === 'monitor')) return
@@ -145,7 +138,7 @@
     <button
       class="job side-row"
       disabled={!expandable}
-      aria-label={title + ' · ' + labels[job.state]}
+      aria-label={title + ' · ' + runLabel(job.state, app.lang)}
       aria-expanded={expandable ? expanded : undefined}
       onclick={() => {
         selected = expanded ? '' : job.id
@@ -159,9 +152,7 @@
       </span>
       <span class="title" {title}>{title}</span>
       <TaskMetrics task={app.tasks[job.id]} />
-      {#if running || job.state === 'paused' || job.state === 'stopped'}
-        <RunIcon state={job.state} label={labels[job.state]} />
-      {/if}
+      <RunIcon state={job.state} />
     </button>
     <PreviewFrame visible={expanded}>
       <div class="content">
@@ -229,7 +220,7 @@
         class:done
         class:working
         role="group"
-        aria-label={done ? labels.completed : undefined}
+        aria-label={done ? runLabel('completed', app.lang) : undefined}
       >
         <div>
           {#if item.description && item.description !== item.subject}
@@ -251,10 +242,7 @@
           {/if}
         </div>
         {#if working || done}<TaskMetrics task={item} />{/if}
-        {#if !done}<RunIcon
-            state={working ? 'running' : 'queued'}
-            label={working ? labels.running : t('待处理', 'Pending')}
-          />{/if}
+        <RunIcon state={done ? 'completed' : working ? 'running' : 'queued'} />
       </div>
     {/each}
   {/if}
@@ -281,7 +269,7 @@
         />
       {:else if row === 'history'}
         <SideHeading
-          title={labels.history}
+          title={runLabel('history', app.lang)}
           count={ended.length}
           {separated}
           expanded={expandedHistory}

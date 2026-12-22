@@ -1,12 +1,21 @@
 import { isWorkflow } from './agents'
+import {
+  reportedState,
+  resultState,
+  savedTaskState,
+  taskNotice,
+  taskState,
+  toolReceipt,
+  type RunState,
+  type TaskState,
+} from './taskState'
 import { workflowMeta } from './workflowMeta'
 
-type State = 'running' | 'paused' | 'history' | 'completed' | 'stopped'
 export type Worker = {
   index: number
   id: string
   name: string
-  state: State | 'queued' | 'cached' | 'skipped'
+  state: RunState
   tool: string
   lookupSummary?: string
   toolCalls?: number
@@ -19,7 +28,7 @@ type RecordData = {
   key: string
   meta?: ReturnType<typeof workflowMeta>
   receipt?: any
-  status?: string
+  state?: TaskState
   progress?: any[]
   usage?: any
 }
@@ -29,7 +38,7 @@ export type WorkflowView = {
   taskId?: string
   name: string
   title: string
-  state: State
+  state: TaskState
   phases: Phase[]
   agents: number
   tokens?: number
@@ -39,20 +48,15 @@ export type WorkflowView = {
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 const number = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
 
-function state(status: unknown, live: boolean): State {
-  if (status === 'completed') return 'completed'
-  if (['killed', 'failed', 'stopped', 'error'].includes(String(status))) return 'stopped'
-  if (!live) return 'history'
-  return status === 'paused' ? 'paused' : 'running'
-}
-
-function workerState(status: string, parent: State): Worker['state'] {
+function workerState(status: unknown, parent: TaskState): RunState {
   if (status === 'cached' || status === 'skipped') return status
-  if (status === 'done') return 'completed'
-  if (status === 'queued' && (parent === 'running' || parent === 'paused')) return 'queued'
-  if (parent === 'stopped' && !['completed', 'done'].includes(status)) return 'stopped'
-  if (parent === 'paused' && (status === 'start' || status === 'progress')) return 'paused'
-  return state(status, parent === 'running')
+  const state = reportedState(status)
+  if (state) return state
+  // Only unfinished workers follow a pause or stop of the parent. A final
+  // workflow result cannot establish success or failure for each worker.
+  if (parent === 'stopped') return 'stopped'
+  if (parent !== 'running' && parent !== 'paused') return 'history'
+  return status === 'queued' ? 'queued' : parent
 }
 
 // Only trim a matching phase prefix. Labels can contain other colons, including paths.
@@ -90,31 +94,46 @@ export function phaseInfo(run: WorkflowView, phase: Phase) {
   const workers = phase.workers
   const total = workers.length
   const done = workers.filter((w) => w.state === 'completed' || w.state === 'cached').length
-  const working = workers.some((w) => w.state === 'running' || w.state === 'queued')
+  const running = workers.some((w) => w.state === 'running')
+  const queued = workers.some((w) => w.state === 'queued')
+  const working = run.state === 'running' && (running || queued)
   const stoppedCount = workers.filter((w) => w.state === 'stopped').length
+  const failedCount = workers.filter((w) => w.state === 'failed').length
+  const pausedCount = workers.filter((w) => w.state === 'paused').length
   // A snapshot may arrive between two workers in one phase. Wait for
   // the next phase or the final receipt before automatically folding it.
-  const current =
-    run.state === 'running' &&
-    (working ||
-      ((phase.started || total > 0) &&
-        !run.phases.some((p) => p.index > phase.index && (p.started || p.workers.length))))
+  const latest =
+    (phase.started || total > 0) &&
+    !run.phases.some((p) => p.index > phase.index && (p.started || p.workers.length))
+  const current = run.state === 'running' && (working || latest)
+  function phaseState(): RunState {
+    if (running) return 'running'
+    if (pausedCount || (queued && run.state === 'paused')) return 'paused'
+    if (queued) return 'queued'
+    if (failedCount) return 'failed'
+    if (stoppedCount) return 'stopped'
+    if (total && done === total) return 'completed'
+    if (total && workers.every((w) => w.state === 'skipped')) return 'skipped'
+    if (!total && !phase.started) return 'queued'
+    if (!total && latest && run.state !== 'completed') return run.state
+    return 'history'
+  }
   return {
+    state: phaseState(),
     total,
     done,
     working,
     current,
     stoppedCount,
-    defaultOpen: !!total && (current || stoppedCount > 0 || workers.some((w) => w.state === 'paused')),
+    failedCount,
+    pausedCount,
+    defaultOpen: !!total && (current || failedCount > 0 || stoppedCount > 0 || pausedCount > 0),
   }
 }
 
 function project(row: RecordData, live?: any): WorkflowView {
   const r = row.receipt
-  const status = state(
-    live?.status ?? row.status ?? r?.status,
-    !!live && live.subtype !== 'task_notification',
-  )
+  const status = live ? taskState(live, row.state) : (row.state ?? 'history')
   const phases = new Map<number, Phase>()
   function phase(index: number, title: string) {
     let entry = phases.get(index)
@@ -191,7 +210,7 @@ export class WorkflowIndex {
       }
       if (Array.isArray(e.workflow_progress)) row.progress = e.workflow_progress
       if (e.usage) row.usage = e.usage
-      if (e.subtype === 'task_notification') row.status = e.status
+      row.state = savedTaskState(e) ?? row.state
       return
     }
     if (e?.type !== 'assistant' && e?.type !== 'user') return
@@ -204,30 +223,26 @@ export class WorkflowIndex {
         meta.description ||= text(b.input?.description) || text(b.input?.title)
         this.calls.set(b.id, { key: b.id, meta })
       } else if (b?.type === 'tool_result') {
-        const r = b.tool_use_result ?? e.tool_use_result ?? e.toolUseResult
+        const r = toolReceipt(e, b)
         const key = text(b.tool_use_id)
         if (!key || (!this.calls.has(key) && r?.taskType !== 'local_workflow')) continue
         this.changed = true
         const row: RecordData = this.calls.get(key) ?? { key }
         this.calls.set(key, row)
-        if (b.is_error) row.status = 'stopped'
-        if (r && (blocks.length === 1 || b.tool_use_result || r.taskType === 'local_workflow')) {
+        if (!row.state || row.state === 'history') row.state = resultState(b, r)
+        if (r) {
           row.receipt = r
           if (r.taskId) {
             this.byTask.set(r.taskId, row)
           }
         }
-      } else if (
-        e.type === 'user' &&
-        typeof b?.text === 'string' &&
-        b.text.startsWith('<task-notification>')
-      ) {
-        const taskId = b.text.match(/<task-id>([^<]+)<\/task-id>/)?.[1]?.trim()
-        const call = b.text.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1]?.trim()
-        const row = this.byTask.get(taskId) ?? this.calls.get(call)
+      } else if (e.type === 'user') {
+        const notice = taskNotice(b?.text)
+        if (!notice?.state) continue
+        const row = this.byTask.get(notice.id ?? '') ?? this.calls.get(notice.call ?? '')
         if (row) {
           this.changed = true
-          row.status = b.text.match(/<status>([^<]+)<\/status>/)?.[1]?.trim() || row.status
+          row.state = notice.state
         }
       }
     }

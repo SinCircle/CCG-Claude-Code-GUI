@@ -76,6 +76,21 @@ fn paths_require_local_plain_files_and_directories() {
 }
 
 #[test]
+fn instruction_chat_only_prepares_the_personal_directory() {
+    let root = Temp::new();
+    let dir = root.0.join("个人 config");
+    let target = dir.join("CLAUDE.md");
+    assert!(files::instruction_dir(dir.clone(), &root.0.join("CLAUDE.md")).is_err());
+    assert!(!dir.exists());
+    assert_eq!(files::instruction_dir(dir.clone(), &target).unwrap(), dir);
+    assert!(dir.is_dir() && !target.exists());
+    let original = b"\xef\xbb\xbf# Notes\r\n\r\nKeep this.\r\n";
+    fs::write(&target, original).unwrap();
+    assert_eq!(files::instruction_dir(dir.clone(), &target).unwrap(), dir);
+    assert_eq!(fs::read(&target).unwrap(), original);
+}
+
+#[test]
 fn instructions_distinguish_missing_empty_and_modified_documents() {
     let temp = Temp::new();
     let mut roots = temp.roots();

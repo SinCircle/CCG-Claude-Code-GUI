@@ -10,7 +10,7 @@
   import Agents from './Agents.svelte'
   import AgentSummary from './AgentSummary.svelte'
   import StopAction from './StopAction.svelte'
-  import RunIcon from './RunIcon.svelte'
+  import RunIcon, { runLabel } from './RunIcon.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
   import { elapsedLabel } from './taskTime'
 
@@ -25,22 +25,12 @@
   let body: HTMLElement
   let entry: HTMLButtonElement | undefined
   let scroll = 0
-  const states = $derived({
-    running: t('运行中', 'Running'),
-    history: t('历史记录', 'History'),
-    paused: t('已暂停', 'Paused'),
-    completed: t('已完成', 'Completed'),
-    stopped: t('已停止', 'Stopped'),
-    queued: t('等待中', 'Queued'),
-    cached: t('已复用', 'Cached'),
-    skipped: t('已跳过', 'Skipped'),
-  })
+  const exceptionStates = ['failed', 'stopped', 'paused'] as const
   function title(row: WorkflowView) {
     return row.title || row.name || t('工作流', 'Workflow')
   }
   function stats(row: WorkflowView) {
     return [
-      row.state === 'running' || row.state === 'completed' ? '' : states[row.state],
       row.agents ? row.agents + t(' 个子代理', row.agents === 1 ? ' subagent' : ' subagents') : '',
       row.tools ? row.tools + t(' 次调用', row.tools === 1 ? ' tool call' : ' tool calls') : '',
     ].filter(Boolean)
@@ -169,7 +159,7 @@
             class="run side-row"
             aria-expanded={expanded}
             title={title(run)}
-            aria-label={title(run) + ' · ' + states[run.state]}
+            aria-label={title(run) + ' · ' + runLabel(run.state, app.lang)}
             onclick={() => toggleRun(run)}
           >
             <span class="side-chevron"><ChevronRight size={13} /></span>
@@ -179,9 +169,7 @@
                 <TaskMetrics task={metrics} />
               {/if}
             </span>
-            {#if run.state === 'running'}
-              <RunIcon state="running" label={states.running} />
-            {:else if !expanded && run.state !== 'completed'}<small>{states[run.state]}</small>{/if}
+            <RunIcon state={run.state} />
           </button>
           {#if expanded && run.state === 'running' && run.taskId && app.status === 'ready'}
             <StopAction
@@ -221,21 +209,18 @@
                   <span class="ellipsis" title={phase.title || undefined}>
                     {phase.title || t('子代理', 'Subagents')}
                   </span>
-                  {#if info.stoppedCount}
-                    <small class="stopped">
-                      {!info.current && info.stoppedCount === info.total
-                        ? states.stopped
-                        : info.stoppedCount + t(' 个已停止', ' stopped')}
-                    </small>
-                  {/if}
-                  {#if info.working && !open}
-                    <RunIcon state="running" label={states.running} />
-                  {/if}
+                  {#each exceptionStates as state}
+                    {@const n = info[`${state}Count`]}
+                    {#if n && state !== info.state}
+                      <small class="exceptions"><RunIcon {state} />{n}</small>
+                    {/if}
+                  {/each}
                   {#if info.total}
                     <small class="fraction" title={t('已完成 / 子代理数', 'Completed / subagents')}>
                       {info.done} / {info.total}
                     </small>
                   {/if}
+                  <RunIcon state={info.state} />
                 </button>
                 {#if open}
                   <div class="workers" transition:disclose>
@@ -251,11 +236,12 @@
                         status: worker.state,
                         started: worker.started,
                         duration_ms: worker.duration,
-                        usage: { total_tokens: worker.tokens || undefined },
+                        usage: { total_tokens: worker.tokens },
                       }}
+                      {@const status = runLabel(worker.state, app.lang)}
                       {@const details = [
-                        states[worker.state],
-                        summary !== states[worker.state] ? summary : '',
+                        status,
+                        summary !== status ? summary : '',
                         elapsedLabel({ duration_ms: worker.duration }),
                         worker.tokens != null ? count(worker.tokens) + ' tokens' : '',
                       ]
@@ -270,9 +256,7 @@
                         onclick={(e) => inspect(e.currentTarget, worker.id, phaseKey)}
                       >
                         <AgentSummary {label} task={sample} detail={summary}>
-                          {#if worker.state !== 'completed'}
-                            <RunIcon state={worker.state} label={states[worker.state]} />
-                          {/if}
+                          <RunIcon state={worker.state} />
                         </AgentSummary>
                       </button>
                     {/each}
@@ -440,6 +424,11 @@
   }
   .fraction {
     font-variant-numeric: tabular-nums;
+  }
+  .exceptions {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
   }
   .workers {
     margin: 0 0 6px 44px;

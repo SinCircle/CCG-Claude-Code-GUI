@@ -315,6 +315,77 @@ try {
     await panel.locator('.past .job, .past .agent').last().waitFor({ state: 'detached' })
     assert.equal(await heading.getAttribute('aria-expanded'), 'false')
   }
+  // A single live workflow can contain successful, failed and interrupted
+  // workers. Its title may exist only on the tool receipt.
+  const workflowName = '复核 R08/09/11/13 片尾字幕4K'
+  await page.evaluate(async (name) => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.side = ''
+    app.events = [
+      { type: 'user', message: { role: 'user', content: 'Review' } },
+      {
+        type: 'user',
+        tool_use_result: { taskType: 'local_workflow', taskId: 'run', summary: name },
+        message: { content: [{ type: 'tool_result', tool_use_id: 'flow' }] },
+      },
+    ]
+    app.tasks = {
+      run: {
+        task_id: 'run',
+        task_type: 'local_workflow',
+        started: Date.now() - 218000,
+        usage: { total_tokens: 0 },
+        workflow_progress: ['progress', 'paused', 'killed', 'done', 'error'].map((state, i) => ({
+          type: 'workflow_agent',
+          state,
+          index: i + 1,
+          phaseIndex: 1,
+          phaseTitle: 'Review',
+          agentId: 'worker' + i,
+          label: 'Review section ' + (i + 1),
+        })),
+      },
+    }
+  }, workflowName)
+  await category('workflows').click()
+  const flow = bar.locator('.entry[data-side="workflows"]')
+  await flow.getByText(workflowName, { exact: true }).waitFor()
+  assert.doesNotMatch(await flow.innerText(), /Waiting|·\s*0\b/)
+  await flow.click()
+  const pane = page.locator('#view-workflows')
+  await pane.locator('.worker').last().waitFor()
+  assert.equal(await pane.locator('.run .name').innerText(), workflowName)
+  const phase = pane.locator('.phase-title')
+  const states = [
+    ['running', 'loader-circle', 'Running'],
+    ['paused', 'pause', 'Paused'],
+    ['stopped', 'ban', 'Stopped'],
+    ['completed', 'check', 'Completed'],
+    ['failed', 'triangle-alert', 'Failed'],
+  ]
+  for (const [i, [state, icon, label]] of states.entries()) {
+    const mark = pane.locator('.worker').nth(i).locator('.run-icon')
+    assert.equal(await mark.getAttribute('data-state'), state)
+    assert.equal(await mark.getAttribute('aria-label'), label)
+    assert.equal(await mark.locator('.lucide-' + icon).count(), 1)
+  }
+  // State is conveyed by the glyph. Match the adjacent count in either theme.
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme })
+    await page.waitForFunction((dark) => {
+      if (document.documentElement.classList.contains('dark') !== dark) return false
+      const panel = document.querySelector('#view-workflows')
+      const count = getComputedStyle(panel.querySelector('.phase-title .fraction')).color
+      const icons = [...panel.querySelectorAll('.run-icon svg')]
+      return icons.length && icons.every((svg) => getComputedStyle(svg).stroke === count)
+    }, colorScheme === 'dark')
+  }
+  for (const expanded of ['true', 'false']) {
+    assert.equal(await phase.getAttribute('aria-expanded'), expanded)
+    assert.equal(await phase.locator(':scope > .run-icon[data-state="running"]').count(), 1)
+    assert.equal(await phase.locator('.exceptions [data-state="failed"]').count(), 1)
+    await phase.click()
+  }
   assert.deepEqual(errors, [])
   console.log('Activity transitions, category selection, rapid switches and narrow layout passed')
 } finally {

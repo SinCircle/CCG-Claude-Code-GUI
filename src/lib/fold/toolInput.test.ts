@@ -6,7 +6,7 @@ import ToolInput from './ToolInput.svelte'
 import { toolHeading } from './detail'
 import { Feed, type Action, type Group } from './feed'
 
-vi.mock('../session.svelte', () => ({ ui: { app: { workflows: [] } } }))
+vi.mock('../session.svelte', () => ({ ui: { app: { workflows: [], lang: 'en' } } }))
 // Import only the icons used here instead of compiling the entire Lucide catalog in SSR.
 vi.mock('lucide-svelte', async () => ({
   ChevronDown: (await import('lucide-svelte/icons/chevron-down')).default,
@@ -15,6 +15,14 @@ vi.mock('lucide-svelte', async () => ({
   FileText: (await import('lucide-svelte/icons/file-text')).default,
   Terminal: (await import('lucide-svelte/icons/terminal')).default,
   WrapText: (await import('lucide-svelte/icons/wrap-text')).default,
+  Ban: (await import('lucide-svelte/icons/ban')).default,
+  Circle: (await import('lucide-svelte/icons/circle')).default,
+  History: (await import('lucide-svelte/icons/history')).default,
+  LoaderCircle: (await import('lucide-svelte/icons/loader-circle')).default,
+  Pause: (await import('lucide-svelte/icons/pause')).default,
+  RotateCcw: (await import('lucide-svelte/icons/rotate-ccw')).default,
+  SkipForward: (await import('lucide-svelte/icons/skip-forward')).default,
+  TriangleAlert: (await import('lucide-svelte/icons/triangle-alert')).default,
   Check: (await import('lucide-svelte/icons/check')).default,
   Copy: (await import('lucide-svelte/icons/copy')).default,
   X: (await import('lucide-svelte/icons/x')).default,

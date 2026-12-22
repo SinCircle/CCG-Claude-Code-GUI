@@ -5,6 +5,7 @@
   import { t } from '../session.svelte'
   import { surface } from '../motion'
   import { fileError, type FileKind, type ClaudeFile } from './files'
+  import Modal from '../Modal.svelte'
   import Choice from './Choice.svelte'
   import RunIcon from '../RunIcon.svelte'
 
@@ -50,7 +51,6 @@
   let loading = $state(untrack(() => !!file?.exists))
   let failed = $state(false)
   let saving = $state(false)
-  let discardDialog = $state<HTMLDialogElement>()
   let asking = $state<(discard: boolean) => void>()
   let error = $state('')
   let editor = $state<HTMLTextAreaElement>()
@@ -84,6 +84,9 @@
       (field ?? editor ?? returnButton)?.focus({ preventScroll: true })
   })
 
+  export function blocksRestart() {
+    return saving || !!asking || dirty
+  }
   export async function canLeave() {
     if (saving || asking) return false
     if (!dirty) return true
@@ -92,7 +95,6 @@
     return discard
   }
   function answer(discard: boolean) {
-    discardDialog?.close()
     asking?.(discard)
     asking = undefined
   }
@@ -235,59 +237,18 @@
 </div>
 
 {#if asking}
-  <dialog
-    class="modal"
-    aria-labelledby="discard-title"
-    aria-describedby="discard-file"
-    bind:this={discardDialog}
-    transition:surface|global={'dialog'}
-    onintrostart={() => discardDialog?.showModal()}
-    onkeydown={(e) => {
-      if (e.key === 'Escape') e.stopPropagation()
-    }}
-    oncancel={(e) => {
-      e.preventDefault()
-      answer(false)
-    }}
-    onpointerdown={(e) => {
-      if (e.target === discardDialog) answer(false)
-    }}
-  >
-    <div class="pad">
-      <h3 id="discard-title">{t('放弃未保存的修改？', 'Discard unsaved changes?')}</h3>
-      <p id="discard-file" class="settings-note">{file?.name || filename || createLabel}</p>
-      <div class="actions">
-        <button class="secondary" onclick={() => answer(false)}>{t('继续编辑', 'Keep editing')}</button>
-        <button class="primary danger" onclick={() => answer(true)}>
-          {t('放弃修改', 'Discard changes')}
-        </button>
-      </div>
-    </div>
-  </dialog>
+  <Modal title={t('放弃未保存的修改？', 'Discard unsaved changes?')} cancel={() => answer(false)}>
+    <div class="settings-note">{file?.name || filename || createLabel}</div>
+    {#snippet actions()}
+      <button class="secondary" onclick={() => answer(false)}>{t('继续编辑', 'Keep editing')}</button>
+      <button class="primary danger" onclick={() => answer(true)}>
+        {t('放弃修改', 'Discard changes')}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}
 
 <style>
-  dialog {
-    --modal-width: 380px;
-    --modal-padding: 22px;
-  }
-  h3 {
-    margin: 0;
-    font-size: 17px;
-    font-weight: 570;
-  }
-  #discard-file {
-    margin: 6px 0 22px;
-    max-height: 30vh;
-    overflow: auto;
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 8px;
-    font: var(--ui-font);
-  }
   .editor {
     display: flex;
     flex-direction: column;

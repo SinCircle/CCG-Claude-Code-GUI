@@ -10,6 +10,13 @@
   import { icons, labels } from './sideTabs'
   const app = $derived(ui.app)
   const names = $derived({ ...labels(), commands: t('后台命令', 'Background commands') })
+  const rowNames = $derived({
+    agents: t('子代理', 'Subagent'),
+    workflows: t('工作流', 'Workflow'),
+    tasks: t('任务', 'Task'),
+    monitor: t('监控', 'Monitor'),
+    commands: t('后台命令', 'Background command'),
+  })
   const symbols = { ...icons, commands: BackgroundCommandIcon }
   const compactNames = {
     agents: 'Agents',
@@ -134,17 +141,11 @@
                 {/key}
                 {#each active.items as item, index (item.key)}
                   {@const id = item.category}
-                  {@const label = [names[id] + ' ' + (index + 1), item.name, item.detail]
-                    .filter(Boolean)
-                    .join(' · ')}
+                  {@const fallback =
+                    id === 'question' ? t('正在回答', 'Answering') : rowNames[id] + ' ' + (index + 1)}
+                  {@const label = [fallback, item.name, item.detail].filter(Boolean).join(' · ')}
                   {@const task = metrics(item)}
-                  {@const text =
-                    item.detail ||
-                    (item.name
-                      ? ''
-                      : id === 'question'
-                        ? t('正在回答', 'Answering')
-                        : t('等待更新', 'Waiting for an update'))}
+                  {@const text = item.detail || (item.name ? '' : fallback)}
                   <div class="slot" transition:unfold>
                     <div class="clip">
                       <button

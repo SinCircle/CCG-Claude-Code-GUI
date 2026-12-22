@@ -56,3 +56,64 @@ it('reconstructs saved monitor events without making a live task or revealing pa
   ])
   expect(index.update([tool('one', 'Bash')], {})).toEqual([])
 })
+
+it.each([
+  ['error', 'failed'],
+  ['failed', 'failed'],
+  ['killed', 'stopped'],
+  ['cancelled', 'stopped'],
+  ['paused', 'paused'],
+  ['completed', 'completed'],
+  ['unavailable', 'history'],
+])('uses the same %s outcome for live shell tasks and saved monitor notices', (status, state) => {
+  const job = { ...start, subtype: 'task_notification', status }
+  expect(new JobIndex().update([tool('one', 'Bash')], { job1: job })[0].state).toBe(state)
+  const text =
+    '<task-notification><task-id>job1</task-id><tool-use-id>one</tool-use-id>' +
+    '<status> ' +
+    status +
+    ' </status></task-notification>'
+  const events = [
+    tool('one', 'Monitor'),
+    { type: 'user', message: { content: [{ type: 'text', text }] } },
+  ]
+  expect(new JobIndex().update(events, {})).toMatchObject([{ state, live: false }])
+})
+
+it('keeps failed monitor receipts distinct from cancelled calls and launch-only receipts', () => {
+  const receipt = (status: string, is_error: boolean) => ({
+    type: 'tool_result',
+    tool_use_id: 'one',
+    toolUseResult: { taskId: 'job1', status },
+    is_error,
+  })
+  const view = (block: object) =>
+    new JobIndex().update(
+      [tool('one', 'Monitor'), { type: 'user', message: { content: [block] } }],
+      {},
+    )[0]
+  expect(view(receipt('async_launched', false)).state).toBe('history')
+  expect(view(receipt('error', false)).state).toBe('failed')
+  expect(view(receipt('completed', true)).state).toBe('failed')
+  expect(view(receipt('cancelled', true)).state).toBe('stopped')
+})
+
+it('uses archive notifications and ignores status tags embedded in monitor output', () => {
+  const index = new JobIndex()
+  const events: object[] = [
+    tool('one', 'Monitor'),
+    { ...start, type: 'system' },
+    {
+      type: 'user',
+      message: {
+        content:
+          '<task-notification><task-id>job1</task-id><event><status>completed</status></event></task-notification>',
+      },
+    },
+  ]
+  expect(index.update(events, {})).toMatchObject([
+    { live: false, state: 'history', output: '<status>completed</status>' },
+  ])
+  events.push({ type: 'system', subtype: 'task_notification', task_id: 'job1', error: 'failed' })
+  expect(index.update(events, {})[0].state).toBe('failed')
+})

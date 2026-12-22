@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import { traySessions } from './lib/sessionStatus'
   import { fileDrops } from './lib/fileDrop'
+  import { appUpdate } from './lib/appUpdate.svelte'
   import { surface } from './lib/motion'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import {
@@ -26,9 +27,25 @@
   import History from './lib/History.svelte'
   import Recent from './lib/Recent.svelte'
   import Dialog from './lib/Dialog.svelte'
+  import Modal from './lib/Modal.svelte'
   import Settings from './lib/settings/Settings.svelte'
   let settingsPage = $state.raw<ReturnType<typeof Settings>>()
   const settings = $derived(app.panel === 'settings')
+  const updatePrompt = $derived(appUpdate.phase === 'prompt')
+  const restartBlocked = $derived(ui.blocksRestart || !!settingsPage?.blocksRestart())
+  $effect(() => {
+    if (!appUpdate.waiting) return
+    // Track only changes between occupied and idle, not task progress ticks.
+    const blocked = restartBlocked
+    const reset = () => appUpdate.activity()
+    untrack(reset)
+    if (blocked) return
+    const events = ['pointerdown', 'keydown', 'wheel', 'input']
+    for (const event of events) window.addEventListener(event, reset, { capture: true, passive: true })
+    return () => {
+      for (const event of events) window.removeEventListener(event, reset, true)
+    }
+  })
   import Chat from './lib/Chat.svelte'
   import SidePanel from './lib/SidePanel.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
@@ -144,7 +161,13 @@
         menu: {
           zh: app.lang === 'zh',
           notifications: app.notifications,
-          blocked: !!app.panel || app.view === 'native' || app.rewindPending || app.booting,
+          blocked:
+            updatePrompt ||
+            appUpdate.committing ||
+            !!app.panel ||
+            app.view === 'native' ||
+            app.rewindPending ||
+            app.booting,
           sessions: traySessions(ui.tabs, app.lang),
         },
       }).catch((e) => console.warn('Tray status unavailable', e))
@@ -154,6 +177,12 @@
     void tick().then(() => sidebar?.focusSearch(true))
   }
   onMount(() => {
+    const stopUpdates = desktop
+      ? appUpdate.start({
+          blocked: () => restartBlocked,
+          context: () => ui.restartContext,
+        })
+      : undefined
     const drop = fileDrops()
     const drops = win?.onDragDropEvent(({ payload }) => void drop(payload))
     const menu = desktop
@@ -170,15 +199,18 @@
       : undefined
     const update = () => (dark = osTheme.matches)
     osTheme.addEventListener('change', update)
-    const unlisten = win?.onResized(async () => {
+    const refreshMaximized = async () => {
       max = await win!.isMaximized()
-    })
+    }
+    if (win) void refreshMaximized().catch(() => {})
+    const unlisten = win?.onResized(refreshMaximized)
     app.boot().catch((e) => {
       app.fail(e)
       app.loading = false
       app.booting = false
     })
     return () => {
+      stopUpdates?.()
       osTheme.removeEventListener('change', update)
       void unlisten?.then((f) => f())
       void drops?.then((f) => f())
@@ -186,7 +218,8 @@
     }
   })
   function shortcuts(e: KeyboardEvent) {
-    if (e.isComposing || e.defaultPrevented || e.keyCode === 229) return
+    if (updatePrompt || appUpdate.committing || e.isComposing || e.defaultPrevented || e.keyCode === 229)
+      return
     if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) {
       e.preventDefault()
       if (!app.panel && (history || app.view === 'history')) void app.refresh()
@@ -251,6 +284,7 @@
 <svelte:window onclick={openLink} onkeydown={shortcuts} bind:innerWidth={width} />
 <div
   class="layout"
+  inert={appUpdate.committing}
   class:invisible={app.booting}
   class:withHistory={history}
   class:overlay
@@ -366,6 +400,34 @@
   {/if}
 </div>
 {#if app.panel && !settings}{#key app.panel}<Dialog />{/key}{/if}
+{#if updatePrompt}
+  <Modal
+    wide
+    title={t(`CCG v${appUpdate.release?.latest} 已下载`, `CCG v${appUpdate.release?.latest} downloaded`)}
+    cancel={() => appUpdate.whenIdle()}
+  >
+    <p class="update-note">
+      {t(
+        '当前有任务在运行或内容尚未保存。现在更新会重启 CCG，中断任务并丢弃未保存的内容。',
+        'You have active tasks or unsaved changes. Updating now will restart CCG, interrupt tasks and discard unsaved changes.',
+      )}
+    </p>
+    <p class="update-note">
+      {t(
+        '选择闲时更新，会等所有会话空闲且连续 5 分钟没有操作后再重启。',
+        'Update when idle waits for all chats to be idle and five minutes without interaction before restarting.',
+      )}
+    </p>
+    {#snippet actions()}
+      <button class="primary" onclick={() => appUpdate.whenIdle()}>
+        {t('闲时更新', 'Update when idle')}
+      </button>
+      <button class="secondary" onclick={() => void appUpdate.updateNow()}>
+        {t('现在更新', 'Update now')}
+      </button>
+    {/snippet}
+  </Modal>
+{/if}
 <ContextMenu />
 <ImageViewer />
 {#if app.error && !app.panel}
@@ -389,6 +451,12 @@
 {/if}
 
 <style>
+  .update-note {
+    margin: 6px 0 0;
+    font: var(--ui-font);
+    line-height: 1.6;
+    color: var(--muted);
+  }
   /* Preserve ordinary scrolling on runtimes without WebView2's pinch setting. */
   :global(html) {
     touch-action: pan-x pan-y;

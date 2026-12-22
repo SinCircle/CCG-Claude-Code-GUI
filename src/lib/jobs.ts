@@ -1,5 +1,13 @@
 import { agentEventParent, agentLabel, agentResultId, agentTool, isAgent, isWorkflow } from './agents'
 import type { Action } from './fold/feed'
+import {
+  resultState,
+  savedTaskState,
+  taskNotice,
+  taskState,
+  toolReceipt,
+  type TaskState,
+} from './taskState'
 
 type Call = { name: string; title?: string; command?: string; agentName?: string }
 type Saved = { call?: string; output?: string; state?: Job['state'] }
@@ -11,7 +19,7 @@ export type Job = {
   summary?: string
   command?: string
   output?: string
-  state: 'history' | 'running' | 'paused' | 'completed' | 'stopped'
+  state: TaskState
   live: boolean
   shell: boolean
 }
@@ -41,6 +49,16 @@ export class JobIndex {
   private last: unknown
 
   private record(e: any) {
+    if (e.type === 'system' && e.task_id) {
+      const saved = this.saved.get(e.task_id) ?? {}
+      const call = e.tool_use_id || saved.call
+      if (this.calls.get(call)?.name === 'Monitor') {
+        saved.call = call
+        saved.state = savedTaskState(e) ?? saved.state
+        this.saved.set(e.task_id, saved)
+      }
+      return
+    }
     const parent = agentEventParent(e)
     if (parent && (e.agent_id || e.task_description)) {
       if (e.agent_id) this.agentCalls.set(e.agent_id, parent)
@@ -62,30 +80,29 @@ export class JobIndex {
           title: text(b.input?.description),
           command: text(b.input?.command),
         })
-      } else if (b?.type === 'tool_result' && !b.is_error) {
+      } else if (b?.type === 'tool_result') {
         const tool = this.calls.get(b.tool_use_id)?.name
         if (tool === 'Agent' || tool === 'Task') {
           const agent = agentResultId(e, b)
           if (agent) this.agentCalls.set(agent, b.tool_use_id)
         }
-        const id = text(e.tool_use_result?.taskId)
-        if (id && tool === 'Monitor') this.saved.set(id, { ...this.saved.get(id), call: b.tool_use_id })
-      } else if (
-        e.type === 'user' &&
-        b?.type === 'text' &&
-        typeof b.text === 'string' &&
-        b.text.startsWith('<task-notification>')
-      ) {
-        const id = b.text.match(/<task-id>([^<]+)<\/task-id>/)?.[1]?.trim()
-        if (!id) continue
-        const saved = this.saved.get(id) ?? {}
-        const call = b.text.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1]?.trim()
-        const status = b.text.match(/<status>([^<]+)<\/status>/)?.[1]
+        const result = toolReceipt(e, b)
+        const id = text(result?.taskId)
+        if (id && tool === 'Monitor') {
+          const saved = this.saved.get(id) ?? {}
+          saved.call = b.tool_use_id
+          saved.state ??= resultState(b, result)
+          this.saved.set(id, saved)
+        }
+      } else if (e.type === 'user' && b?.type === 'text') {
+        const notice = taskNotice(b.text)
+        if (!notice?.id) continue
+        const saved = this.saved.get(notice.id) ?? {}
         const event = b.text.match(/<event>([\s\S]*?)<\/event>/)?.[1]?.trim()
-        if (call) saved.call = call
+        if (notice.call) saved.call = notice.call
         if (event) saved.output = [saved.output, event].filter(Boolean).join('\n').slice(-8192)
-        if (status) saved.state = status === 'completed' ? 'completed' : 'stopped'
-        this.saved.set(id, saved)
+        if (notice.state) saved.state = notice.state
+        this.saved.set(notice.id, saved)
       }
     }
   }
@@ -121,15 +138,7 @@ export class JobIndex {
       if (!task && !monitor) continue
       const title = call?.title || text(task?.description)
       const summary = text(task?.summary) || text(task?.error)
-      const state = !task
-        ? saved?.state || 'history'
-        : task.subtype === 'task_notification'
-          ? task.status === 'completed'
-            ? 'completed'
-            : 'stopped'
-          : task.status === 'paused'
-            ? 'paused'
-            : 'running'
+      const state = task ? taskState(task, saved?.state) : (saved?.state ?? 'history')
       rows.push({
         id,
         run: task?.run_id,

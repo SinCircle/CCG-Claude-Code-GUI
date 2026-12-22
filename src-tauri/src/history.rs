@@ -12,6 +12,17 @@ mod recycle;
 mod workflow;
 pub(crate) use workflow::valid_run_id as valid_workflow_run;
 
+// An unrecognized status is distinct from an omitted one. Never pass
+// arbitrary metadata from a transcript to the webview as a status.
+pub(crate) fn task_status(value: &Value) -> Option<&str> {
+    let status = value["status"].as_str()?;
+    Some(match status {
+        "async_launched" | "running" | "paused" | "done" | "completed" | "error" | "failed"
+        | "stopped" | "killed" | "cancelled" | "canceled" | "interrupted" | "aborted" => status,
+        _ => "unknown",
+    })
+}
+
 #[derive(Debug, Serialize)]
 pub struct Launch {
     mode: &'static str,
@@ -722,14 +733,10 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
                         if let Some(agent) = result["agentId"].as_str() {
                             obj.insert("agentId".into(), Value::String(agent.to_owned()));
                         }
-                        // A monitor's events reference its task, not the launch tool call.
-                        // Keep the link in live-stream shape, never the full tool payload.
-                        if let Some(id) = result["taskId"]
-                            .as_str()
-                            .map(str::trim)
-                            .filter(|id| !id.is_empty() && obj["type"] == "user")
-                        {
-                            obj.insert("tool_use_result".into(), workflow::receipt(&result, id));
+                        if obj["type"] == "user" {
+                            if let Some(receipt) = workflow::receipt(&result) {
+                                obj.insert("tool_use_result".into(), receipt);
+                            }
                         }
                     }
                     obj.remove("requestRef");

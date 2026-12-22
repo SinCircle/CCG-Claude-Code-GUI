@@ -1,0 +1,212 @@
+import { invoke } from '@tauri-apps/api/core'
+import { version } from '../../package.json'
+import { releaseCache, releaseForVersion, type Release } from './releaseCheck'
+
+const preference = 'cf:ccgAutoUpdate'
+const interval = 12 * 60 * 60 * 1000
+const idleDelay = 5 * 60 * 1000
+const cache = releaseCache('cf:ccgUpdateCheck', { version }, interval)
+type Result = Pick<Release, 'latest' | 'available'>
+const messages = {
+  network: [
+    '无法连接 GitHub，请检查网络后重试。',
+    'Could not reach GitHub. Check your connection and retry.',
+  ],
+  timeout: ['连接超时，请稍后重试。', 'The connection timed out. Try again later.'],
+  invalid: ['无法读取发布信息，请稍后重试。', 'Could not read the release details. Try again later.'],
+  verify: ['更新文件未通过校验，已停止安装。', 'Verification failed. Installation stopped.'],
+  changed: ['版本已变化，请重新检查。', 'The version changed. Check for updates again.'],
+  write_failed: [
+    '无法替换 CCG，请检查文件夹的写入权限。',
+    'Could not replace CCG. Check folder permissions.',
+  ],
+  busy: ['正在更新 CCG，请稍后重试。', 'An update is already in progress.'],
+  unsupported: ['请使用正式发布的 CCG 检查更新。', 'Updates require a release build of CCG.'],
+  restart_failed: [
+    '已安装更新，自动重启失败。请完全退出并重新打开 CCG。',
+    'Update installed. Quit and reopen CCG to finish restarting.',
+  ],
+  failed: ['更新失败，请重试。', 'Update failed. Try again.'],
+} as const
+
+type RestartGuard = {
+  blocked: () => boolean
+  context: () => { cwd?: string; sessionId?: string }
+}
+
+// The download stays with the native process. Only a confirmed or idle
+// restart may commit it, even if the settings view has since been closed.
+class AppUpdate {
+  automatic = $state(false)
+  unsaved = $state(false)
+  phase = $state<
+    'idle' | 'checking' | 'downloading' | 'prompt' | 'waiting' | 'installing' | 'restarting'
+  >('idle')
+  release = $state.raw<Release>()
+  installed = $state('')
+  error = $state.raw<readonly [string, string]>()
+  private guard?: RestartGuard
+  private timer?: number
+
+  get committing() {
+    return this.phase === 'installing' || this.phase === 'restarting'
+  }
+  get busy() {
+    return this.phase === 'checking' || this.phase === 'downloading' || this.committing
+  }
+  get waiting() {
+    return this.phase === 'waiting'
+  }
+
+  start(guard: RestartGuard) {
+    this.guard = guard
+    try {
+      this.automatic = localStorage.getItem(preference) === '1'
+    } catch {
+      this.automatic = false
+    }
+    this.release = cache.read()
+    this.resume()
+    return () => {
+      this.guard = undefined
+      clearTimeout(this.timer)
+    }
+  }
+
+  setAutomatic(enabled: boolean) {
+    try {
+      localStorage.setItem(preference, enabled ? '1' : '0')
+      this.unsaved = false
+    } catch {
+      this.unsaved = true
+    }
+    this.automatic = enabled
+    if (!enabled && this.waiting) this.phase = 'idle'
+    this.resume()
+  }
+
+  private resume() {
+    if (!this.guard || this.phase !== 'idle' || this.installed) return
+    if (this.automatic && !this.release) void this.check()
+    else if (this.automatic && this.release?.available) void this.download()
+    else this.schedule()
+  }
+
+  private schedule() {
+    clearTimeout(this.timer)
+    if (!this.guard || this.installed || (!this.release && !this.automatic)) return
+    const remaining = this.release ? this.release.checked + interval - Date.now() : interval
+    this.timer = window.setTimeout(
+      () => {
+        this.release = undefined
+        if (this.automatic) void this.check()
+      },
+      Math.max(0, remaining),
+    )
+  }
+
+  async check() {
+    if (this.phase !== 'idle' || this.installed) return
+    clearTimeout(this.timer)
+    this.phase = 'checking'
+    this.error = undefined
+    try {
+      const result = await invoke<Result>('check_ccg_update')
+      const release = releaseForVersion(version, result.latest)
+      if (!release || release.available !== result.available) throw 'invalid'
+      this.release = release
+      cache.write(release)
+    } catch (e) {
+      this.fail(e)
+      return
+    }
+    this.phase = 'idle'
+    this.resume()
+  }
+
+  async download() {
+    if (this.phase !== 'idle' || this.installed || !this.release?.available) return
+    clearTimeout(this.timer)
+    this.phase = 'downloading'
+    this.error = undefined
+    const expectedVersion = this.release.latest
+    try {
+      const result = await invoke<Result>('download_ccg_update', { expectedVersion })
+      if (result.latest !== expectedVersion || result.available !== true) throw 'changed'
+    } catch (e) {
+      this.fail(e)
+      return
+    }
+    await this.apply()
+  }
+
+  updateNow() {
+    if (this.phase === 'prompt' || this.waiting) return this.apply(this.phase === 'prompt')
+  }
+
+  whenIdle() {
+    if (this.phase !== 'prompt') return
+    this.phase = 'waiting'
+    this.activity()
+  }
+
+  // Only arm a timer while all workspaces are idle. New work cancels the
+  // deadline and finishing it starts a fresh five minutes.
+  activity() {
+    if (!this.waiting || !this.guard) return
+    clearTimeout(this.timer)
+    if (this.guard.blocked()) return
+    this.timer = window.setTimeout(() => {
+      if (this.waiting && this.guard && !this.guard.blocked()) void this.apply()
+    }, idleDelay)
+  }
+
+  private async apply(force = false) {
+    if (!this.release || !this.guard) return
+    clearTimeout(this.timer)
+    const expectedVersion = this.release.latest
+    if (!force && this.guard.blocked()) {
+      this.phase = 'prompt'
+      return
+    }
+    if (!this.installed) {
+      this.phase = 'installing'
+      try {
+        const result = await invoke<Result>('install_ccg_update', { expectedVersion })
+        if (result.latest !== expectedVersion || result.available !== false) throw 'changed'
+        this.installed = expectedVersion
+        cache.write()
+      } catch (e) {
+        this.fail(e)
+        return
+      }
+    }
+    // Native events can still arrive during the file swap.
+    if (!this.guard) return
+    if (!force && this.guard.blocked()) {
+      this.phase = 'prompt'
+      return
+    }
+    this.phase = 'restarting'
+    this.release = undefined
+    try {
+      await invoke('restart_ccg', { expectedVersion, ...this.guard.context() })
+    } catch {
+      this.error = messages.restart_failed
+      this.phase = 'idle'
+    }
+  }
+
+  private fail(e: unknown) {
+    this.phase = 'idle'
+    this.error =
+      typeof e === 'string' && Object.hasOwn(messages, e)
+        ? messages[e as keyof typeof messages]
+        : messages.failed
+    this.release = undefined
+    cache.write()
+    this.schedule()
+  }
+}
+
+export const appUpdate = new AppUpdate()

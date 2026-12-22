@@ -25,7 +25,7 @@
   import Copy from './fold/Copy.svelte'
 
   import StopAction from './StopAction.svelte'
-  import RunIcon from './RunIcon.svelte'
+  import RunIcon, { runLabel } from './RunIcon.svelte'
   import { workerLabel, type WorkflowView } from './workflows'
   let { workflow }: { workflow?: WorkflowView } = $props()
   const scope = $derived(workflow?.runId)
@@ -149,13 +149,13 @@
   // Only move a complete, final text reply above its history. If the tool
   // returned a different answer, keep the full transcript available.
   const answer = $derived.by(() => {
-    if (!selected || ['running', 'paused'].includes(selected.status)) return ''
+    if (!selected || ['running', 'paused', 'queued'].includes(selected.status)) return ''
     const result =
       selected.output && !agentReceipt(selected.output)
         ? agentAnswer(outputText(selected.output, app.lang, selected.error))
         : ''
     if (result && !/^(?:已完成|completed|done)[.!。]?$/i.test(result)) return result
-    if (selected.status === 'completed' && lastText) return lastText
+    if ((selected.status === 'completed' || selected.status === 'cached') && lastText) return lastText
     return ''
   })
   const activity = $derived(answer && answer === lastText ? events.slice(0, -1) : events)
@@ -262,18 +262,9 @@
     return type && type !== name(row) ? type : ''
   }
   function status(row: AgentView) {
-    switch (row.status) {
-      case 'running':
-        return row.background ? t('后台运行', 'In background') : t('运行中', 'Running')
-      case 'completed':
-        return t('已完成', 'Completed')
-      case 'stopped':
-        return t('已停止', 'Stopped')
-      case 'paused':
-        return t('已暂停', 'Paused')
-      default:
-        return t('历史记录', 'History')
-    }
+    return row.status === 'running' && row.background
+      ? t('后台运行', 'In background')
+      : runLabel(row.status, app.lang)
   }
   function calls(row: AgentView) {
     const n = row.usage?.tool_uses ?? (row.toolCount || (row.key === selected?.key ? archiveTools : 0))
@@ -337,7 +328,7 @@
 </script>
 
 {#snippet statusIcon(row: AgentView)}
-  {#if row.status !== 'completed'}<RunIcon state={row.status} label={status(row)} />{/if}
+  <RunIcon state={row.status} label={status(row)} />
 {/snippet}
 
 {#snippet retry()}
@@ -376,9 +367,7 @@
     {#key row.key}
       <div class="scroll detail" use:keepScroll={row.key}>
         <div class="meta">
-          {#if row.status !== 'completed'}
-            <span class="status">{@render statusIcon(row)}</span>
-          {/if}
+          {@render statusIcon(row)}
           {#if roleLabel}<span class="role ellipsis" title={roleLabel}>{roleLabel}</span>{/if}
           <TaskMetrics task={row} />
           {#if prompt || extra || parent}
@@ -553,7 +542,6 @@
   .past .agent:not(:hover, :focus-visible) {
     --agent-title: var(--muted);
   }
-  .status,
   .meta,
   .bar {
     display: flex;
@@ -611,10 +599,6 @@
   }
   .role {
     min-width: 0;
-  }
-  .status {
-    gap: 5px;
-    flex: none;
   }
   .meta .info {
     margin-left: auto;

@@ -1,0 +1,243 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { version } from '../../package.json'
+
+const interval = 12 * 3_600_000
+const grace = 5 * 60_000
+const idle = { blocked: () => false, context: () => ({}) }
+const automatic = 'cf:ccgAutoUpdate'
+const cache = 'cf:ccgUpdateCheck'
+const latest = '999.0.0'
+const current = { latest: version, available: false }
+const update = { latest, available: true }
+const installed = { latest, available: false }
+const check = ['check_ccg_update']
+const download = ['download_ccg_update', { expectedVersion: latest }]
+const restart = ['restart_ccg', { expectedVersion: latest }]
+const install = ['install_ccg_update', { expectedVersion: latest }]
+
+async function fixture() {
+  vi.useFakeTimers()
+  const store = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => store.get(key),
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  })
+  vi.stubGlobal('window', { setTimeout, clearTimeout })
+  const invoke = vi.fn()
+  vi.doMock('@tauri-apps/api/core', () => ({ invoke }))
+  const { appUpdate } = await import('./appUpdate.svelte')
+  return { updater: appUpdate, invoke, store }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.doUnmock('@tauri-apps/api/core')
+  vi.resetModules()
+})
+
+it('stays offline by default, allows a forced refresh and only installs the selected release once', async () => {
+  const { updater, invoke, store } = await fixture()
+  updater.start(idle)
+  await vi.advanceTimersByTimeAsync(interval * 2)
+  expect(updater.automatic).toBe(false)
+  expect(invoke).not.toHaveBeenCalled()
+  invoke
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(installed)
+  await updater.check()
+  expect(updater.release?.available).toBe(false)
+  await Promise.all([updater.check(), updater.check(), updater.download()])
+  expect(updater.release?.latest).toBe(latest)
+  expect(invoke.mock.calls).toEqual([check, check])
+  await Promise.all([updater.download(), updater.download(), updater.check()])
+  expect(updater.installed).toBe(latest)
+  expect(store.has(cache)).toBe(false)
+  updater.setAutomatic(true)
+  await vi.advanceTimersByTimeAsync(interval)
+  await updater.check()
+  expect(invoke.mock.calls).toEqual([check, check, download, install, restart])
+})
+
+it('uses the cached result only for the same version and the remainder of the 12-hour interval', async () => {
+  const { updater, invoke, store } = await fixture()
+  store.set(cache, JSON.stringify({ version, latest, checked: Date.now() - interval + 2 }))
+  const stop = updater.start(idle)
+  expect(updater.release?.available).toBe(true)
+  await vi.advanceTimersByTimeAsync(2)
+  expect(updater.release).toBeUndefined()
+  stop()
+  store.set(cache, JSON.stringify({ version: '0.0.0', latest, checked: Date.now() }))
+  updater.start(idle)
+  expect(updater.release).toBeUndefined()
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it('opts in immediately, persists the switch, and updates automatically on the next 12-hour check', async () => {
+  const { updater, invoke, store } = await fixture()
+  invoke
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(installed)
+  updater.start(idle)
+  updater.setAutomatic(true)
+  expect(store.get(automatic)).toBe('1')
+  await vi.advanceTimersByTimeAsync(interval - 1)
+  expect(invoke.mock.calls).toEqual([check])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(invoke.mock.calls).toEqual([check, check, download, install, restart])
+  expect(updater.installed).toBe(latest)
+})
+
+it('honors opt-out during a startup check without discarding the manual update option', async () => {
+  const { updater, invoke, store } = await fixture()
+  store.set(automatic, '1')
+  invoke.mockResolvedValueOnce(update)
+  updater.start(idle)
+  expect(updater.phase).toBe('checking')
+  updater.setAutomatic(false)
+  expect(store.get(automatic)).toBe('0')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(updater.release?.available).toBe(true)
+  await vi.advanceTimersByTimeAsync(interval * 2)
+  expect(invoke.mock.calls).toEqual([check])
+})
+
+it('drops a failed check or install, reports the reason, and waits 12 hours to retry automatically', async () => {
+  const { updater, invoke, store } = await fixture()
+  store.set(automatic, '1')
+  store.set(cache, '{broken')
+  invoke.mockResolvedValueOnce(update).mockRejectedValueOnce('verify').mockRejectedValueOnce('network')
+  const stop = updater.start(idle)
+  await vi.advanceTimersByTimeAsync(interval - 1)
+  expect(invoke.mock.calls).toEqual([check, download])
+  expect(updater.error?.[1]).toContain('Verification')
+  expect(updater.installed).toBe('')
+  expect(store.has(cache)).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(updater.error?.[1]).toContain('GitHub')
+  stop()
+  await vi.advanceTimersByTimeAsync(interval)
+  expect(invoke.mock.calls).toEqual([check, download, check])
+})
+
+it('does not install inconsistent release data or report success if the release changed', async () => {
+  const { updater, invoke } = await fixture()
+  updater.start(idle)
+  invoke
+    .mockResolvedValueOnce({ ...current, available: true })
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(current)
+  await updater.check()
+  await updater.download()
+  expect(invoke.mock.calls).toEqual([check])
+  await updater.check()
+  await updater.download()
+  expect(updater.installed).toBe('')
+  expect(updater.error?.[1]).toContain('changed')
+})
+
+it('waits for a decision then counts five continuous idle minutes, including interaction resets', async () => {
+  const { updater, invoke } = await fixture()
+  let blocked = false
+  const context = { cwd: 'D:\\work', sessionId: 'saved' }
+  updater.start({ blocked: () => blocked, context: () => context })
+  invoke.mockResolvedValueOnce(update).mockResolvedValueOnce(update).mockResolvedValueOnce(installed)
+  await updater.check()
+  const pending = updater.download()
+  blocked = true
+  await pending
+  expect(updater.phase).toBe('prompt')
+  await vi.advanceTimersByTimeAsync(interval)
+  expect(invoke.mock.calls).toEqual([check, download])
+  updater.whenIdle()
+  await vi.advanceTimersByTimeAsync(grace)
+  blocked = false
+  updater.activity()
+  await vi.advanceTimersByTimeAsync(grace - 1)
+  blocked = true
+  updater.activity()
+  await vi.advanceTimersByTimeAsync(grace)
+  blocked = false
+  updater.activity()
+  await vi.advanceTimersByTimeAsync(grace - 1)
+  updater.activity()
+  await vi.advanceTimersByTimeAsync(grace - 1)
+  expect(invoke.mock.calls).toEqual([check, download])
+  await vi.advanceTimersByTimeAsync(1)
+  expect(invoke.mock.calls).toEqual([
+    check,
+    download,
+    install,
+    ['restart_ccg', { expectedVersion: latest, ...context }],
+  ])
+})
+
+it('requires confirmation again if an idle update is brought forward during a task', async () => {
+  const { updater, invoke } = await fixture()
+  updater.start({ ...idle, blocked: () => true })
+  invoke.mockResolvedValueOnce(update).mockResolvedValueOnce(update).mockResolvedValueOnce(installed)
+  await updater.check()
+  await updater.download()
+  updater.whenIdle()
+  await updater.updateNow()
+  expect(updater.phase).toBe('prompt')
+  expect(invoke.mock.calls).toEqual([check, download])
+  await Promise.all([updater.updateNow(), updater.updateNow()])
+  expect(invoke.mock.calls).toEqual([check, download, install, restart])
+})
+
+it('rechecks new work after file replacement without installing twice', async () => {
+  const { updater, invoke } = await fixture()
+  let blocked = false
+  updater.start({ ...idle, blocked: () => blocked })
+  invoke
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockImplementationOnce(async () => {
+      blocked = true
+      return installed
+    })
+  await updater.check()
+  await updater.download()
+  expect(updater.phase).toBe('prompt')
+  expect(invoke.mock.calls).toEqual([check, download, install])
+  await updater.updateNow()
+  expect(invoke.mock.calls).toEqual([check, download, install, restart])
+})
+
+it('leaves an installed update for manual relaunch if restart fails', async () => {
+  const { updater, invoke } = await fixture()
+  updater.start(idle)
+  invoke
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(installed)
+    .mockRejectedValueOnce('restart_failed')
+  await updater.check()
+  await updater.download()
+  expect(updater.error?.[1]).toContain('Quit and reopen')
+  expect(updater.installed).toBe(latest)
+  expect(updater.committing).toBe(false)
+  await vi.advanceTimersByTimeAsync(interval * 2)
+  expect(invoke.mock.calls).toEqual([check, download, install, restart])
+})
+
+it('cancels a deferred automatic install when the switch is turned off', async () => {
+  const { updater, invoke } = await fixture()
+  let blocked = true
+  updater.start({ ...idle, blocked: () => blocked })
+  invoke.mockResolvedValueOnce(update).mockResolvedValueOnce(update)
+  updater.setAutomatic(true)
+  await vi.advanceTimersByTimeAsync(0)
+  updater.whenIdle()
+  blocked = false
+  updater.activity()
+  updater.setAutomatic(false)
+  await vi.advanceTimersByTimeAsync(interval * 2)
+  expect(invoke.mock.calls).toEqual([check, download])
+})

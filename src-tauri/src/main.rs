@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agents;
+mod app_update;
 mod bridge;
 mod claude_prefs;
 mod documents;
 mod explorer_menu;
 mod history;
+mod https;
 mod launch;
 mod native;
 mod notifications;
@@ -102,7 +104,14 @@ fn explore(cwd: String) -> Result<(), String> {
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
+fn shutdown(app: &tauri::AppHandle) {
+    notifications::shutdown();
+    app.state::<bridge::Bridge>().stop();
+    app.state::<native::Native>().stop();
+}
+
 fn main() {
+    let restore = app_update::WindowState::take();
     // Only the launching process can distinguish a terminal from an Explorer
     // double-click. Give single-instance forwarding an explicit directory intent.
     if std::env::args_os().len() == 1 && launch::from_shell() {
@@ -114,6 +123,19 @@ fn main() {
     }
     notifications::identify();
     let mut context = tauri::generate_context!();
+    if restore.is_some() {
+        if let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            window.visible = false;
+            window.focus = false;
+            window.center = false;
+        }
+    }
     launch::scope_profile(
         &mut context.config_mut().identifier,
         std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").as_deref(),
@@ -124,13 +146,17 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(bridge::Bridge::default())
         .manage(native::Native::default())
-        .setup(|app| {
+        .setup(move |app| {
             // Wry disables both browser zoom controls and pinch gestures via
             // zoomHotkeysEnabled. Reset any previous page zoom without changing DPI.
             if let Some(window) = app.get_webview_window("main") {
                 window.set_zoom(1.0)?;
             }
             tray::install(app);
+            if let (Some(state), Some(window)) = (restore, app.get_webview_window("main")) {
+                state.restore(&window);
+            }
+            app_update::cleanup();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -143,11 +169,7 @@ fn main() {
                 {
                     api.prevent_close();
                 }
-                WindowEvent::Destroyed => {
-                    notifications::shutdown();
-                    window.state::<bridge::Bridge>().stop();
-                    window.state::<native::Native>().stop()
-                }
+                WindowEvent::Destroyed => shutdown(window.app_handle()),
                 _ => {}
             }
         })
@@ -166,6 +188,7 @@ fn main() {
             claude_prefs::claude_preferences,
             claude_prefs::set_claude_preference,
             settings::list_claude_files,
+            settings::prepare_instruction_directory,
             settings::read_claude_file,
             settings::save_claude_file,
             history::project_files,
@@ -177,6 +200,10 @@ fn main() {
             bridge::update::install_cli,
             bridge::update::check_cli_update,
             bridge::update::update_cli,
+            app_update::check_ccg_update,
+            app_update::download_ccg_update,
+            app_update::install_ccg_update,
+            app_update::restart_ccg,
             tray::tray_status,
             tray::window_in_foreground,
             notifications::notify_session,

@@ -240,3 +240,79 @@ it('tracks background membership while retaining foreground tasks', () => {
   expect(runningAgents(removed)).toBe(1)
   expect(removed.other.subtype).toBe('task_notification')
 })
+
+it.each([
+  ['failed', 'failed'],
+  ['error', 'failed'],
+  ['killed', 'stopped'],
+  ['canceled', 'stopped'],
+  ['cancelled', 'stopped'],
+  ['completed', 'completed'],
+])('freezes %s in patches and snapshots until a new run starts', (status, expected) => {
+  const snapshot = (entry: object) => ({ subtype: 'background_tasks_changed', tasks: [entry] })
+  const initial = updateTasks({}, started)
+  const patch = { subtype: 'task_updated', task_id: 'task', patch: { status } }
+  for (const event of [patch, snapshot({ ...started, status })]) {
+    const tasks = updateTasks(initial, event)
+    expect(tasks.task).toMatchObject({ subtype: 'task_notification', status: expected })
+    expect(runningAgents(tasks)).toBe(0)
+    const late = updateTasks(tasks, snapshot({ ...started, status: 'running' }))
+    expect(agentRows([], late, [], true)[0].status).toBe(expected)
+    const next = updateTasks(late, snapshot({ ...started, run_id: 'v2' }))
+    expect(runningAgents(next)).toBe(1)
+  }
+})
+
+it('distinguishes resumable pauses from final notices with no known outcome', () => {
+  const notification = { subtype: 'task_notification', task_id: 'task' }
+  const paused = updateTasks(updateTasks({}, started), { ...notification, status: 'paused' })
+  expect(agentRows([], paused, [], false)[0].status).toBe('paused')
+  const resumed = updateTasks(paused, { subtype: 'task_updated', task_id: 'task', status: 'running' })
+  expect(runningAgents(resumed)).toBe(1)
+  const unknown = updateTasks(resumed, { ...notification, status: 'unavailable' })
+  expect(runningAgents(unknown)).toBe(0)
+  expect(agentRows([], unknown, [], false)[0].status).toBe('history')
+})
+
+it('preserves explicit result failures, interruptions and file metadata over a generic finished flag', () => {
+  const file = { id: 'abc', modified: 1, bytes: 0, status: 'completed' }
+  const result = (content?: string, toolUseResult?: object) => ({
+    type: 'user',
+    agentId: 'abc',
+    toolUseResult,
+    message: { content: [{ type: 'tool_result', tool_use_id: 'call', is_error: true, content }] },
+  })
+  const view = (event: object) => agentRows([agent('call'), event], {}, [file], true)[0]
+  expect(view(result())).toMatchObject({ status: 'failed', error: true })
+  expect(view(result('Could not stop the test')).status).toBe('failed')
+  expect(view(result('[Request interrupted by user for tool use]')).status).toBe('stopped')
+  expect(view(result('An error occurred', { status: 'cancelled' })).status).toBe('stopped')
+  for (const [status, expected] of [
+    ['error', 'failed'],
+    ['killed', 'stopped'],
+    ['paused', 'paused'],
+  ]) {
+    expect(agentRows([], {}, [{ ...file, status }], false)[0].status).toBe(expected)
+  }
+  expect(agentRows([], {}, [file], false)[0].status).toBe('completed')
+})
+
+it('resolves saved agent outcomes by task or invocation without making a live task', () => {
+  const receipt = (status: string) => ({
+    type: 'user',
+    tool_use_result: { status, agentId: 'abc', taskId: 't' },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'call', content: 'Message' }] },
+  })
+  const view = (...events: object[]) => agentRows([agent('call'), ...events], {}, [], false)[0]
+  expect(view(receipt('unknown')).status).toBe('history')
+  expect(view(receipt('error')).status).toBe('failed')
+  expect(view(receipt('async_launched')).status).toBe('history')
+  const failed = { ...started, subtype: 'task_notification', status: 'failed' }
+  expect(view(failed, receipt('async_launched')).status).toBe('failed')
+  for (const key of ['<task-id>t</task-id>', '<tool-use-id>call</tool-use-id>']) {
+    const text = '<task-notification>' + key + '<status>failed</status></task-notification>'
+    const row = view(receipt('async_launched'), { type: 'user', message: { content: text } })
+    expect(row.status).toBe('failed')
+    expect(row.taskId).toBeUndefined()
+  }
+})

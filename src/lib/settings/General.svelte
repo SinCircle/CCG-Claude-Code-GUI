@@ -28,13 +28,17 @@
 
 <script lang="ts">
   import { Monitor, Sun, Moon, AlertTriangle, Download, Check, RotateCw } from 'lucide-svelte'
+  import { version } from '../../../package.json'
   import Segmented from '../Segmented.svelte'
   import RunIcon from '../RunIcon.svelte'
   import Switch from './Switch.svelte'
   import { kernel } from '../kernel.svelte'
+  import { appUpdate } from '../appUpdate.svelte'
   import { chatWidth, messageSize } from '../appearance.svelte'
   import { ui, t } from '../session.svelte'
   const app = $derived(ui.app)
+  const checkCcg = $derived(t('检查 CCG 更新', 'Check for CCG updates'))
+  const autoLabel = $derived(t('自动更新 CCG', 'Automatically update CCG'))
   const appearance = $derived([
     {
       label: t('对话宽度', 'Chat width'),
@@ -151,8 +155,98 @@
     />
   </div>
 </div>
-<h2>{t('内核更新', 'CLI updates')}</h2>
+<h2>{t('版本与更新', 'Version and updates')}</h2>
 <div class="settings-list">
+  <div class="settings-row ccg">
+    <div class="ccg-name">
+      CCG
+      <span class="ccg-version ellipsis">v{version}</span>
+    </div>
+    {#if appUpdate.release && !appUpdate.waiting}
+      <button
+        class="icon ccg-check"
+        disabled={appUpdate.busy}
+        aria-label={checkCcg}
+        title={checkCcg}
+        onclick={() => void appUpdate.check()}
+      >
+        <RotateCw size={15} />
+      </button>
+    {/if}
+    <button
+      class="settings-action ccg-update"
+      class:current={!!appUpdate.installed || appUpdate.release?.available === false}
+      disabled={appUpdate.busy ||
+        (!!appUpdate.installed && !appUpdate.waiting) ||
+        appUpdate.release?.available === false}
+      aria-busy={appUpdate.busy}
+      aria-label={!appUpdate.release && !appUpdate.installed && !appUpdate.busy ? checkCcg : undefined}
+      onclick={() =>
+        void (appUpdate.waiting
+          ? appUpdate.updateNow()
+          : appUpdate.release?.available
+            ? appUpdate.download()
+            : appUpdate.check())}
+    >
+      <span class="ccg-status" aria-live="polite" aria-atomic="true">
+        {#if appUpdate.busy}
+          <RunIcon
+            state="running"
+            label={appUpdate.phase === 'downloading'
+              ? t('正在下载 CCG 更新', 'Downloading CCG')
+              : appUpdate.committing
+                ? t('正在安装 CCG 更新', 'Installing the CCG update')
+                : t('正在检查更新', 'Checking for updates')}
+          />
+        {:else if appUpdate.waiting}
+          {t('现在更新', 'Update now')}
+        {:else if appUpdate.installed}
+          <Check size={15} />{t('已安装', 'Installed')}
+        {:else if appUpdate.release?.available}
+          <span class="ellipsis">{t('更新至 ', 'Update to ')}{appUpdate.release.latest}</span>
+        {:else if appUpdate.release}
+          <Check size={15} />{t('已是最新', 'Up to date')}
+        {:else}
+          <RotateCw size={14} />{t('检查更新', 'Check')}
+        {/if}
+      </span>
+    </button>
+  </div>
+  {#if appUpdate.waiting}
+    <div class="settings-note ccg-detail" role="status">
+      {t(
+        `v${appUpdate.release?.latest} 已下载，连续空闲 5 分钟后自动更新并重启。`,
+        `v${appUpdate.release?.latest} downloaded. CCG will update and restart after five idle minutes.`,
+      )}
+    </div>
+  {:else if appUpdate.error}
+    <div class="settings-note ccg-detail" role="alert">{t(...appUpdate.error)}</div>
+  {/if}
+  <div class="settings-row ccg-auto">
+    <div>
+      <div class="settings-label">{autoLabel}</div>
+      <div class="settings-note">
+        {t(
+          '每 12 小时检查 GitHub 稳定版。下载后自动重启，有任务或未保存内容时先询问。',
+          'Check GitHub for stable releases every 12 hours. Restart automatically after downloading, or ask first if tasks or unsaved changes remain.',
+        )}
+      </div>
+      {#if appUpdate.unsaved}
+        <div class="settings-note" role="alert">
+          {t(
+            '偏好无法保存，仅本次生效。',
+            'Could not save this preference. It applies only to this session.',
+          )}
+        </div>
+      {/if}
+    </div>
+    <Switch
+      label={autoLabel}
+      checked={appUpdate.automatic}
+      disabled={appUpdate.phase === 'downloading' || appUpdate.committing}
+      onchange={(enabled) => appUpdate.setAutomatic(enabled)}
+    />
+  </div>
   <div class="settings-row kernel">
     <div class="kernel-name">
       Claude Code
@@ -243,13 +337,22 @@
   .kernel {
     position: relative;
   }
+  .ccg-detail {
+    margin: -7px var(--inset, 0) 12px;
+  }
+  .ccg-detail + .ccg-auto {
+    box-shadow: inset 0 1px var(--line);
+  }
+  .ccg-name,
   .kernel-name {
     display: flex;
     align-items: center;
     min-width: 0;
     flex: 1;
     white-space: nowrap;
+    font-weight: 500;
   }
+  .ccg-version,
   .kernel-version {
     flex: 1;
     height: 20px;
@@ -259,18 +362,22 @@
     margin-left: 5px;
     font-variant-numeric: tabular-nums;
     user-select: text;
+    font-weight: 400;
   }
+  button.settings-action.ccg-update,
   button.settings-action.kernel-update {
     flex: 0 0 106px;
     height: 32px;
     padding: 4px 8px;
     font-size: 13px;
   }
+  button.settings-action.ccg-update.current,
   button.settings-action.kernel-update.current {
     background: transparent;
     color: var(--muted);
     opacity: 1;
   }
+  .ccg-status,
   .kernel-status {
     display: flex;
     width: 100%;
@@ -300,14 +407,9 @@
     opacity: 1;
     transition-delay: 0.25s;
   }
-  div.settings-row.kernel {
+  div.settings-row.kernel,
+  div.settings-row.ccg {
     gap: 6px;
-  }
-  .kernel-name {
-    font-weight: 500;
-  }
-  .kernel-version {
-    font-weight: 400;
   }
 
   @container settings (max-width: 430px) {
@@ -316,18 +418,22 @@
       flex-direction: column;
       gap: 8px;
     }
+    .ccg-name,
     .kernel-name {
       flex-direction: column;
       align-items: flex-start;
     }
+    .ccg-version,
     .kernel-version {
       margin: 0;
     }
   }
   @container settings (max-width:325px) {
+    .ccg-name,
     .kernel-name {
       font-size: 13px;
     }
+    button.settings-action.ccg-update,
     button.settings-action.kernel-update {
       flex-basis: 99px;
     }

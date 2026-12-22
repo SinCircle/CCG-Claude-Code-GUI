@@ -1,11 +1,12 @@
 import { isAgent, isWorkflow } from './agents'
 import type { Job } from './jobs'
+import { reportedState } from './taskState'
 import type { SideTab } from './session.svelte'
 
 type Tasks = Record<string, any>
 
 function stepState(state: unknown) {
-  return state === 'start' || state === 'progress' ? 'running' : state
+  return state === 'start' || state === 'progress' ? 'running' : (reportedState(state) ?? state)
 }
 
 // CLI progress snapshots refresh clocks, usage and heartbeat fields even
@@ -22,6 +23,8 @@ function changedSteps(previous: any[], current: any[]) {
       step?.label !== old?.label ||
       step?.phaseIndex !== old?.phaseIndex ||
       stepState(step?.state) !== stepState(old?.state) ||
+      !!step?.cached !== !!old?.cached ||
+      !!step?.skipped !== !!old?.skipped ||
       step?.lastToolName !== old?.lastToolName ||
       step?.toolCalls !== old?.toolCalls
     )

@@ -20,6 +20,7 @@
   import Switch from './Switch.svelte'
   import Choice from './Choice.svelte'
   import FileEditor from './FileEditor.svelte'
+  import Instructions from './Instructions.svelte'
 
   let { kind, editing = $bindable(false) }: { kind: FileKind; editing?: boolean } = $props()
   // Keep the edit target stable while the page is open, even during a reconnect.
@@ -34,9 +35,10 @@
   let prefs = $state.raw<Preferences>()
   const autoMemory = $derived(memoryTarget ?? prefs?.autoMemoryEnabled ?? true)
   let pending = $state(false)
-  let writing = false
+  let writing = $state(false)
   let prefError = $state('')
   let files = $state.raw<ClaudeFile[]>([])
+  const personal = $derived(files.find((file) => file.key === 'user/CLAUDE.md'))
   let loading = $state(true)
   let problem = $state('')
   let edit = $state.raw<ClaudeFile | null>()
@@ -136,6 +138,9 @@
   }
   onMount(refresh)
 
+  export function blocksRestart() {
+    return writing || memoryTarget !== undefined || !!editor?.blocksRestart()
+  }
   export async function canLeave() {
     return !writing && (!editor || (await editor.canLeave()))
   }
@@ -376,6 +381,8 @@
           {:else if pending}<RunIcon state="running" label={t('加载', 'Loading')} />{/if}
         </div>
       </div>
+    {:else if personal && !problem}
+      <Instructions path={personal.path} />
     {/if}
     {@render error()}
     {#if !memory || cwd}

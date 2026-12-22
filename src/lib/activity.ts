@@ -3,6 +3,7 @@ import { currentTitle, toolGlyph, toolName } from './fold/detail'
 import type { ChecklistItem } from './checklist'
 import type { Lang } from './claude'
 import type { Job, JobIndex } from './jobs'
+import type { WorkflowView } from './workflows'
 
 export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor', 'commands'] as const
 export type Category = (typeof categories)[number]
@@ -20,12 +21,16 @@ export type Activity = {
 function firstLine(value: unknown) {
   return typeof value === 'string' ? value.trim().split(/\r?\n/, 1)[0].replace(/\s+/g, ' ') : ''
 }
-function description(value: unknown, command?: string) {
+function description(value: unknown, command?: string, workflow = false) {
   const text = firstLine(value)
+  // In a title '/' is also punctuation. Exclude absolute paths, lone
+  // relative paths and file references, without discarding prose like A/B.
+  const path = workflow ? /(?:^|[\s:])(?:[.~]*)\/\S|^[\w.-]+(?:\/[\w.-]+)+$|\/[\w.-]+\.\w+\b/ : /\//
   if (
     !text ||
+    path.test(text) ||
     text === firstLine(command) ||
-    /[\\/|<>{}$;&\x60]|(?:^|\s)--?[a-z]/i.test(text) ||
+    /[\\|<>{}$;&\x60]|(?:^|\s)--?[a-z]/i.test(text) ||
     /^(?:bash|cd|cmd|echo|git|node|npm|npx|pnpm|powershell|pwsh|python3?|sh|yarn)(?:\.exe)?\s/i.test(
       text,
     )
@@ -59,6 +64,17 @@ export function agentActivity(
   return { name, detail: detail === name ? '' : detail, glyph }
 }
 
+function workflowActivity(task: any, run?: WorkflowView) {
+  const label = (value: unknown) => description(agentLabel(value), task.command, true)
+  const live = label(task.description)
+  const title = label(run?.title) || live || label(run?.name) || label(task.workflow_name)
+  const progress = label(task.summary) || live
+  return {
+    name: title && progress && title !== progress ? title : undefined,
+    detail: progress || title,
+  }
+}
+
 export function sessionActivity(
   tasks: Record<string, any>,
   jobs: readonly Job[],
@@ -66,6 +82,7 @@ export function sessionActivity(
   sidePending: string,
   index?: JobIndex,
   lang: Lang = 'en',
+  workflows: readonly WorkflowView[] = [],
 ): Activity[] {
   const rows: Activity[] = []
   for (const [id, task] of Object.entries(tasks)) {
@@ -75,10 +92,10 @@ export function sessionActivity(
     const { name, detail } =
       category === 'agents'
         ? agentActivity(agentTask(task, index?.agent(task)), lang)
-        : {
-            name: undefined,
-            detail: description(agentLabel(task.summary)) || description(task.description),
-          }
+        : workflowActivity(
+            task,
+            workflows.find((run) => run.taskId === id),
+          )
     rows.push({
       key: category + ':' + id,
       category,

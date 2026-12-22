@@ -76,6 +76,18 @@ pub(crate) fn config_dir() -> Result<PathBuf, String> {
     Ok(root)
 }
 
+// Only the explicit session action may create a missing configuration
+// directory. Revalidate the displayed target without reading its contents.
+pub(super) fn instruction_dir(config: PathBuf, expected: &Path) -> Result<PathBuf, String> {
+    let target = config.join("CLAUDE.md");
+    if target != expected {
+        return Err(INVALID.into());
+    }
+    let _lock = lock_dirs(&config, true)?;
+    open(&target)?;
+    Ok(config)
+}
+
 pub(crate) fn project_dir(cwd: &str) -> Result<PathBuf, String> {
     let root = local(Path::new(cwd))?;
     lock_dirs(&root, false)?.ok_or("not_found")?;

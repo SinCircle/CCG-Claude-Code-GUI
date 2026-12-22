@@ -12,7 +12,7 @@ import { SvelteSet } from 'svelte/reactivity'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
 import { ChecklistIndex, currentChecklist } from './checklist'
-import { updateTasks } from './agents'
+import { runningWorkflows, updateTasks } from './agents'
 import { sessionActivity } from './activity'
 import { JobIndex } from './jobs'
 import { contextUsage } from './context'
@@ -81,6 +81,16 @@ class Workspace {
   }
   get running() {
     return !!(this.busy || this.sidePending || this.hasTasks())
+  }
+  get blocksRestart() {
+    return (
+      this.occupied() ||
+      this.view === 'native' ||
+      this.stopping ||
+      this.rewindPending ||
+      this.waitingForInput ||
+      this.loading
+    )
   }
   private noticeVersion = 0
   // Keep Show/Dismiss ordered for a single chat even if focus changes during IPC.
@@ -169,7 +179,7 @@ class Workspace {
     const win = getCurrentWindow()
     exiting = true
     try {
-      if (kernel.updating || [active, ...parked].some((w) => w.occupied() || w.view === 'native')) {
+      if (ui.blocksRestart) {
         await win.show()
         await win.unminimize()
         await win.setFocus()
@@ -390,6 +400,7 @@ class Workspace {
       this.sidePending,
       this.jobIndex,
       this.lang,
+      runningWorkflows(this.tasks) ? this.workflows : [],
     ),
   )
   taskSection = $state<'tasks' | 'commands'>('tasks')
@@ -842,7 +853,9 @@ class Workspace {
     else this.ensureConnected()
     if (innerWidth < 800 || (active.side && innerWidth < 1160)) this.historyOpen = false
   }
-  async enter(cwd: string, s?: Session) {
+  async enter(cwd: string, target?: Session | { prompt: string }) {
+    const s = target && 'id' in target ? target : undefined
+    const prompt = target && 'prompt' in target ? target.prompt : ''
     if (recycling && (this.removing || s?.id === recycling)) return
     if (!cwd) return this.fail(t('原工作目录不可用', 'Working directory unavailable'))
     if (this.rewindPending || this !== active || this.view === 'native' || (s && this.isCurrent(s.id)))
@@ -869,7 +882,8 @@ class Workspace {
         next.key = ++viewKey
         // Overlap the CLI handshake with history I/O and loading the renderer.
         // The old workspace stays visible until the transcript is ready.
-        next.prepare()
+        if (prompt) next.draft.text = prompt
+        else next.prepare()
         if (s) {
           const [events] = await Promise.all([
             invoke<any[]>('read_session', { id: s.id }),
@@ -905,6 +919,7 @@ class Workspace {
       clearTimeout(next.idleTimer)
       ++this.documentSeq
       delete this.selection.initial
+      if (this.panel === 'settings') this.panel = ''
       active = next
       opening = undefined
       // Explicit navigation acknowledges the selected tab even when WebView2
@@ -912,7 +927,10 @@ class Workspace {
       next.acknowledge()
       if (this.scope && normalize(this.scope) !== normalize(cwd)) this.scope = ''
       if (innerWidth < 800 || (next.side && innerWidth < 1160)) this.historyOpen = false
-      if (resume && next.status === 'off') {
+      // Submit only on the freshly created workspace. The ordinary send
+      // path waits for trust and keeps the draft if connection is declined.
+      if (prompt) void next.submit()
+      else if (resume && next.status === 'off') {
         next.restorePermission()
         next.restoreModel(next.confirmedModel)
         next.prepare()
@@ -2074,6 +2092,16 @@ let active = $state.raw(new Workspace())
 const tabs = $derived([active, ...parked])
 const status = $derived(sessionStatus(tabs, navigation.lang))
 export const ui = {
+  get blocksRestart() {
+    return kernel.updating || !!recycling || tabs.some((w) => w.blocksRestart)
+  },
+  get restartContext() {
+    if (active.view !== 'chat' || !active.cwd) return {}
+    return {
+      cwd: active.cwd,
+      sessionId: active.started && isSavedSession(active.id) ? active.id : undefined,
+    }
+  },
   get foreground() {
     return navigation.foreground
   },

@@ -1,14 +1,43 @@
+<script module lang="ts">
+  import {
+    Ban,
+    Check,
+    Circle,
+    History,
+    LoaderCircle,
+    Pause,
+    RotateCcw,
+    SkipForward,
+    TriangleAlert,
+  } from 'lucide-svelte'
+  import type { Lang } from './claude'
+  import type { RunState } from './taskState'
+
+  const states = {
+    running: { icon: LoaderCircle, zh: '运行中', en: 'Running' },
+    paused: { icon: Pause, zh: '已暂停', en: 'Paused' },
+    stopped: { icon: Ban, zh: '已终止', en: 'Stopped' },
+    completed: { icon: Check, zh: '已完成', en: 'Completed' },
+    failed: { icon: TriangleAlert, zh: '出错', en: 'Failed' },
+    queued: { icon: Circle, zh: '排队中', en: 'Queued' },
+    cached: { icon: RotateCcw, zh: '已复用', en: 'Cached' },
+    skipped: { icon: SkipForward, zh: '已跳过', en: 'Skipped' },
+    history: { icon: History, zh: '历史记录', en: 'History' },
+  } satisfies Record<RunState, { icon: typeof Check; zh: string; en: string }>
+
+  export function runLabel(state: RunState, lang: Lang) {
+    return states[state][lang]
+  }
+</script>
+
 <script lang="ts">
-  import { Check, Circle, History, LoaderCircle, SkipForward, RotateCcw } from 'lucide-svelte'
-  let {
-    state,
-    label,
-  }: {
-    state: 'running' | 'paused' | 'completed' | 'stopped' | 'history' | 'queued' | 'cached' | 'skipped'
-    label: string
-  } = $props()
-  // Align before the first paint. animationstart also covers previously hidden
-  // icons, changes of state and re-enabling motion while the icon is mounted.
+  import { ui } from './session.svelte'
+
+  let { state, label }: { state: RunState; label?: string } = $props()
+  const Icon = $derived(states[state].icon)
+  const title = $derived(label ?? runLabel(state, ui.app.lang))
+
+  // Keep all visible spinners in phase, even after restoring a hidden panel.
   function align(node: HTMLElement) {
     if (state !== 'running') return
     for (const animation of node.getAnimations({ subtree: true })) {
@@ -22,32 +51,19 @@
   }
 </script>
 
-{#if state === 'stopped' || state === 'paused'}
-  <span class="state">{label}</span>
-{:else}
-  <span
-    class="run-icon"
-    role="img"
-    aria-label={label}
-    title={label}
-    use:align
-    onanimationstart={(event) => align(event.currentTarget)}
-  >
-    {#if state === 'running'}<LoaderCircle class="spin" size={14} />
-    {:else if state === 'completed'}<Check size={15} />
-    {:else if state === 'cached'}<RotateCcw size={13} />
-    {:else if state === 'skipped'}<SkipForward size={13} />
-    {:else if state === 'queued'}<Circle size={13} />
-    {:else}<History size={14} />{/if}
-  </span>
-{/if}
+<span
+  class="run-icon"
+  data-state={state}
+  role="img"
+  aria-label={title}
+  {title}
+  use:align
+  onanimationstart={(event) => align(event.currentTarget)}
+>
+  <Icon class={state === 'running' ? 'spin' : undefined} size={state === 'running' ? 14 : 15} />
+</span>
 
 <style>
-  .state {
-    color: var(--muted);
-    white-space: nowrap;
-    font: 400 12px/20px var(--sans);
-  }
   .run-icon {
     display: inline-grid;
     place-items: center;
@@ -55,5 +71,6 @@
     height: 20px;
     color: var(--muted);
     flex: none;
+    transition: color 150ms var(--ease-out);
   }
 </style>
