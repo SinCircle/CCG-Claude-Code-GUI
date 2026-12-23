@@ -134,6 +134,9 @@ try {
   await visibleLine(480)
   assert.equal(await code.textContent(), tex)
 
+  assert.equal(await link(34).innerText(), '例子')
+  assert.equal(await link(34).getAttribute('title'), path + '#L34-L40')
+  await link(34).locator('.reference-icon svg.ccg-file-tex').waitFor()
   await link(34).click({ button: 'right' })
   await page.locator('.context-menu [data-action=preview-file]').click()
   await visibleLine(34)

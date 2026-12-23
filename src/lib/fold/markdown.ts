@@ -63,10 +63,10 @@ function math(level: 'block' | 'inline'): TokenizerAndRendererExtension {
   }
 }
 
-function fileButton({ path, line, suffix = '' }: FileReference) {
+function fileButton({ path, line, suffix = '' }: FileReference, labelHtml?: string) {
   const attr = escape(path)
   const at = line ? ` data-file-line="${line}"` : ''
-  const label = escape(basename(path) + suffix)
+  const label = labelHtml?.trim() || escape(basename(path) + suffix)
   return `<button type="button" class="file-link" data-file-path="${attr}"${at} title="${attr}${escape(suffix)}">${label}</button>`
 }
 
@@ -140,11 +140,12 @@ export function createParser(zh: boolean) {
         return html + render(token.text.slice(cursor))
       },
       link({ tokens, href }) {
-        const ref = fileReference(href, true)
-        if (ref) return fileButton(ref)
+        if (insideLink) return this.parser.parseInline(tokens)
         insideLink = true
         try {
           const text = this.parser.parseInline(tokens)
+          const ref = fileReference(href, true)
+          if (ref) return fileButton(ref, text)
           if (!/^https?:\/\//i.test(href)) return text
           return '<a href="' + escape(href) + '" rel="noreferrer noopener">' + text + '</a>'
         } finally {

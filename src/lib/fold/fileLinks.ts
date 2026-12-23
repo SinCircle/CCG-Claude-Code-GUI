@@ -48,7 +48,8 @@ function localPath(path: string, link: boolean) {
   if (link) {
     if (/^file:\/\/\//i.test(path)) path = path.slice(7)
     try {
-      path = decodeURIComponent(path)
+      // A literal percent is valid in a filename, alongside URL escapes such as %20.
+      path = decodeURIComponent(path.replace(/%(?![\da-f]{2})/gi, '%25'))
     } catch {
       return
     }

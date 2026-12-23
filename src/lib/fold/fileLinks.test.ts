@@ -27,10 +27,10 @@ it('abbreviates standalone inline paths and preserves the original path in the b
   ])
 })
 
-it('keeps line references visible but out of the path passed to the filesystem', () => {
+it('keeps line references out of the file path and respects explicit link labels', () => {
   const name = '示范课程-课堂讲义与练习（五）.tex'
   const path = 'C:\\Users\\example\\My Notes\\中文资料\\' + name
-  for (const sample of ['`' + path + ':723`', path + ':723', '[定位](<' + path + ':723>)']) {
+  for (const sample of ['`' + path + ':723`', path + ':723']) {
     const text = '见（' + sample + '）。'
     expect(paths(text), text).toEqual([path])
     expect(html(text)).toContain('data-file-line="723"')
@@ -40,8 +40,28 @@ it('keeps line references visible but out of the path passed to the filesystem',
   expect(paths(text)).toEqual(['src/main.ts', 'My File.md', 'C:/My Notes/foo.tex'])
   expect([...html(text).matchAll(/data-file-line="(\d+)"/g)].map((m) => m[1])).toEqual(['42', '5', '12'])
   expect(html(text)).toContain('>main.ts:42:3</button>，')
-  expect(html(text)).toContain('>foo.tex#L12-L18</button>。')
+  expect(html(text)).toContain('title="C:/My Notes/foo.tex#L12-L18">源码</button>。')
   expect(paths('[构建](./Dockerfile#L3)')).toEqual(['./Dockerfile'])
+})
+
+it('links short labels to separate files even when the full paths contain spaces and parentheses', () => {
+  const base = 'D:/课程 资料/域论自学手册（五） (修订)'
+  const pair = `[手册](<${base}.pdf>) / [源码](<${base}.tex:723>)`
+  const table = `| 资料 |\n| --- |\n| ${pair} |`
+  expect(paths(table)).toEqual([base + '.pdf', base + '.tex'])
+  expect(html(table)).toContain(`title="${base}.pdf">手册</button> / `)
+  expect(html(table)).toContain(`data-file-line="723" title="${base}.tex:723">源码</button>`)
+  expect(html('[**A & B**](D:/资料/讲义.pdf)')).toContain('><strong>A &amp; B</strong></button>')
+  expect(html('[](D:/资料/讲义.tex:23)')).toContain('>讲义.tex:23</button>')
+  expect(paths('[别名.pdf](<D:/资料/讲义.pdf>)')).toEqual(['D:/资料/讲义.pdf'])
+  expect(paths('[终稿](<D:/课程%20资料/进度 100%.pdf>)')).toEqual(['D:/课程 资料/进度 100%.pdf'])
+})
+
+it('keeps only the outer link interactive when a label itself contains links', () => {
+  const nested = '[阅读 [附录](inner.pdf) 和 notes.md](outer.pdf)'
+  expect(paths(nested)).toEqual(['outer.pdf'])
+  expect(html(nested)).toContain('>阅读 附录 和 notes.md</button>')
+  expect(html('[<https://example.org>](outer.pdf)')).not.toContain('<a ')
 })
 
 it('does not treat drive letters, commands, remote paths or arbitrary streams as line positions', () => {
