@@ -7,6 +7,7 @@ import { createServer } from 'vite'
 
 const groups = [
   ['Read', '读取文件'],
+  ['Image', '读取图片'],
   ['Write', '写入文件'],
   ['Edit', '修改文件'],
   ['Files', '批量读取'],

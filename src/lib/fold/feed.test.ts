@@ -51,6 +51,10 @@ it.each([
   ['Write', '/home/me/.claude/projects/demo/memory/topic.md', 'Memory'],
   ['Read', '.claude/agent-memory/notes/decisions.md', 'Memory'],
   ['Read', 'docs/memory/overview.md', 'Read'],
+  ['Read', 'calib.png', 'Image'],
+  ['Read', 'D:\\项目\\封面.JPEG', 'Image'],
+  ['Read', 'calib.png.txt', 'Read'],
+  ['Write', 'calib.png', 'Write'],
   ['Edit', 'src/memory/allocator.ts', 'Edit'],
   ['Bash', 'memory/MEMORY.md', 'Bash'],
 ])('chooses the correct icon for %s on %s without altering tool semantics', (name, file_path, glyph) => {

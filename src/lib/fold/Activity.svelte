@@ -1,7 +1,15 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { ChevronDown, Ellipsis } from 'lucide-svelte'
-  import { liveAction, liveCaption, summarize, toolGlyph, toolName, writeTool } from './detail'
+  import {
+    liveAction,
+    liveCaption,
+    summarize,
+    thinkingLabel,
+    toolGlyph,
+    toolName,
+    writeTool,
+  } from './detail'
   import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
   import RollingText from './RollingText.svelte'
   import Progress from '../Progress.svelte'
@@ -52,8 +60,29 @@
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
+  // Bridge short gaps with the receipt. Thinking tokens and background
+  // progress don't restart the interval, and pending calls always win.
+  const completedAt = $derived.by(() => {
+    if (status || current?.role !== 'tool' || !current.done) return
+    const command = commandTargets?.get(current)
+    if (command && !command.background) return
+    return current.completedAt ?? Date.now()
+  })
+  let thinking = $state(false)
+  $effect.pre(() => {
+    if (completedAt == null) {
+      thinking = false
+      return
+    }
+    const remaining = 15_000 - Math.max(0, Date.now() - completedAt)
+    thinking = remaining <= 0
+    if (remaining <= 0) return
+    const timer = window.setTimeout(() => (thinking = true), remaining)
+    return () => clearTimeout(timer)
+  })
+  const phase = $derived(status || (thinking ? thinkingLabel(lang) : ''))
   const destination = $derived(current ?? last)
-  const eligible = $derived(live && !status && !destination.error)
+  const eligible = $derived(live && !phase && !destination.error)
   const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
   const incoming = $derived(
     eligible && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
@@ -96,7 +125,7 @@
   const changes = $derived(held?.data ?? incoming)
   const file = $derived(image ?? changes?.file)
   const caption = $derived.by(() => {
-    if (!live || status) return
+    if (!live || phase) return
     // A new diff must never sit under the previous file's name.
     if (preview && (file || open || changes?.lines.length))
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
@@ -132,12 +161,12 @@
   )
   const label = $derived.by(() => {
     if (!live) return summarize(group.actions, lang).caption
-    return status || caption?.label || ''
+    return phase || caption?.label || ''
   })
 </script>
 
 {#snippet icon()}
-  {#if live && (onlyThought ? !retrying : compacting)}
+  {#if live && (onlyThought ? !retrying : compacting || thinking)}
     <span class="glyph"><Mark size={18} active /></span>
   {:else}
     <span class="glyph" use:showTool={live}>
@@ -174,7 +203,12 @@
           </span>
         {/if}
       {/snippet}
-      <RollingText {label} {lang} id={callId} children={file ? named : undefined} />
+      <RollingText
+        {label}
+        {lang}
+        id={thinking ? 'thinking' : callId}
+        children={file ? named : undefined}
+      />
       {#if live && !embedded}<Progress standalone={!label} />{/if}
       <span class="arrow"><ChevronDown size={13} /></span>
       {#if !open && changes?.hidden}

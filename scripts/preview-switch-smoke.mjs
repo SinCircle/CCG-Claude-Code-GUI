@@ -244,7 +244,8 @@ try {
         { type: 'assistant', message: { content: reads } },
       ]
     })
-    await page.locator('.preview-frame').waitFor({ state: 'detached' })
+    // Let the outgoing tool list leave before Ctrl+O opens the next one.
+    await list.waitFor({ state: 'detached' })
     await page.locator('.process > .summary').waitFor()
     await page.keyboard.press('Control+o')
     const live = page.locator('.summary.live + .fold-body')
@@ -282,6 +283,7 @@ try {
     await header.click()
     await live.waitFor({ state: 'detached' })
     await checkImageDisclosure(page, reducedMotion)
+    await checkThinkingAfterTools(page)
     assert.deepEqual(errors, [])
     await page.close()
   }
@@ -372,6 +374,43 @@ async function checkToolArrival(live, motion) {
   )
 }
 
+async function checkThinkingAfterTools(page) {
+  const start = Date.now()
+  await page.clock.install({ time: new Date(start) })
+  await page.clock.pauseAt(new Date(start + 1000))
+  const header = page.locator('.summary.live')
+  const read = (id) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: id + '.md' } })
+  const result = (id) => ({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
+  })
+  const append = (event) =>
+    page.evaluate(async (event) => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      ui.app.events = [...ui.app.events, { ...event, ccgReceivedAt: Date.now() }]
+    }, event)
+  await append({ type: 'user', message: { content: 'Read both' } })
+  await append({ type: 'assistant', message: { content: [read('a'), read('b')] } })
+  await append(result('b'))
+  await page.clock.fastForward(20_000)
+  assert.match(await header.innerText(), /Reading a.md/)
+  await append(result('a'))
+  await page.clock.fastForward(10_000)
+  await append({
+    type: 'stream_event',
+    event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } },
+  })
+  await page.clock.fastForward(4999)
+  assert.match(await header.innerText(), /Read a.md/)
+  assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
+  await page.clock.fastForward(1)
+  assert.match(await header.innerText(), /Thinking…/)
+  assert.equal(await header.locator('.glyph img').count(), 1)
+  await append({ type: 'assistant', message: { content: [read('c')] } })
+  assert.match(await header.innerText(), /Reading c.md/)
+  assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
+}
+
 async function checkImageDisclosure(page, motion) {
   await page.setViewportSize({ width: 740, height: 768 })
   await page.evaluate(async () => {
@@ -408,6 +447,7 @@ async function checkImageDisclosure(page, motion) {
   const header = page.locator('.summary.live')
   const body = page.locator('.summary.live + .fold-body')
   await body.locator('.compact img').waitFor()
+  await header.locator('.tool-icon.active[data-tool="Image"]').waitFor()
   await page.waitForFunction(() => {
     const frame = document.querySelector('.preview-frame')
     return frame?.offsetHeight > 100 && !frame.getAnimations({ subtree: true }).length
@@ -438,6 +478,8 @@ async function checkImageDisclosure(page, motion) {
   assert.ok(await body.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1))
   assert.equal(await body.locator('.preview-frame').count(), 0)
   assert.equal(await body.locator('.items .tool').count(), 26)
+  assert.equal(await body.locator('.tool-icon[data-tool="Read"]').count(), 24)
+  assert.equal(await body.locator('.tool-icon[data-tool="Image"]').count(), 2)
   const snapshot = body.locator('.items .tool').last()
   await snapshot.locator('button.line').click()
   await snapshot.locator('img').waitFor()

@@ -51,11 +51,17 @@
         </g>
       {/if}
     </g>
-  {:else if name === 'Read'}
-    <path
-      d="M4 1.5h5.5l4 4V13a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V3A1.5 1.5 0 0 1 4 1.5ZM9.5 1.5v3a1 1 0 0 0 1 1h3"
-    />
-    <path d="M5.5 6.5h2M5.5 9h5m-5 2.5h3.5" />
+  {:else if name === 'Read' || name === 'Image'}
+    {#if name === 'Image'}
+      <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
+      <circle cx="5.75" cy="5.75" r="1.5" />
+      <path d="m4 14.5 6.25-6.25a1.4 1.4 0 0 1 2 0L14.5 10.5" />
+    {:else}
+      <path
+        d="M4 1.5h5.5l4 4V13a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V3A1.5 1.5 0 0 1 4 1.5ZM9.5 1.5v3a1 1 0 0 0 1 1h3"
+      />
+      <path d="M5.5 6.5h2M5.5 9h5m-5 2.5h3.5" />
+    {/if}
     <path class="motion trace" />
   {:else if name === 'Memory'}
     <path d="M2.5 13V3.5a2 2 0 0 1 2-2h9v10H4a1.5 1.5 0 0 0 0 3h9.5M5.5 1.5v10m7 0v3" />

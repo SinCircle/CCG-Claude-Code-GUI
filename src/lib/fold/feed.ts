@@ -37,6 +37,7 @@ export type Action = {
   progress?: string
   error?: boolean
   done?: boolean
+  completedAt?: number
   depth: number
   role: 'tool' | 'agentText' | 'thought' | 'activity'
   duration?: number
@@ -384,11 +385,16 @@ export class Feed {
     return ref
   }
 
-  private result(parent: string, b: any) {
+  private result(parent: string, b: any, receivedAt?: number) {
     const id = b.tool_use_id
     const ref = this.calls.get(id) ?? this.add(parent, { name: b.name || 'Tool', role: 'tool' })
     if (id) this.calls.set(id, ref)
-    this.patch(ref, { output: b.content, error: !!b.is_error, done: true })
+    this.patch(ref, {
+      output: b.content,
+      error: !!b.is_error,
+      done: true,
+      completedAt: this.timestamp ?? receivedAt,
+    })
   }
 
   private stream(parent: string, e: any) {
@@ -489,7 +495,7 @@ export class Feed {
   }
 
   private user(parent: string, e: any, content: any[]) {
-    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b)
+    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b, e.ccgReceivedAt)
     const { images, text: raw } = promptBlocks(content, true)
     let text = raw.trim()
     if (!text && !images.length) return

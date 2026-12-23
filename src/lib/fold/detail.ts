@@ -1,5 +1,6 @@
 import { diffLines } from 'diff'
 import { destination, writeTool } from './streamPath'
+import { imageExtension } from './fileLinks'
 import { printable, type Action, type Group, type Lang } from './feed'
 import { workflowMeta } from '../workflowMeta'
 import { basename } from '../claude'
@@ -66,6 +67,7 @@ export function fileTarget(item: Action, input = toolInput(item)) {
 export function toolGlyph(item: Action, input?: Record<string, any>) {
   if (item.name !== 'Read' && !writeTool(item.name)) return item.name
   const path = (destination(input ?? item.input)?.path ?? fileTarget(item, input)).replaceAll('\\', '/')
+  if (item.name === 'Read' && imageExtension.test(path)) return 'Image'
   if (/(?:^|\/)MEMORY\.md$/i.test(path)) return 'Memory'
   // Include topic notes and agent memories, without reclassifying unrelated
   // files such as src/memory/allocator.ts or docs/memory/design.md.
@@ -356,10 +358,14 @@ function site(url: unknown) {
   }
 }
 
+export function thinkingLabel(lang: Lang) {
+  return lang === 'zh' ? '正在思考…' : 'Thinking…'
+}
+
 export function currentTitle(item: Action, lang: Lang, cwd = '') {
   const { name, role, done, error } = item
   const zh = lang === 'zh'
-  if (role === 'thought') return zh ? '正在思考…' : 'Thinking…'
+  if (role === 'thought') return thinkingLabel(lang)
   if (role === 'agentText') return zh ? '已收到子代理回复' : 'Received a subagent reply'
   if (role === 'activity') {
     if (done || error) return zh ? '已收到后台更新' : 'Received a background update'
