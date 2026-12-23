@@ -358,14 +358,10 @@ function site(url: unknown) {
   }
 }
 
-export function thinkingLabel(lang: Lang) {
-  return lang === 'zh' ? '正在思考…' : 'Thinking…'
-}
-
 export function currentTitle(item: Action, lang: Lang, cwd = '') {
   const { name, role, done, error } = item
   const zh = lang === 'zh'
-  if (role === 'thought') return thinkingLabel(lang)
+  if (role === 'thought') return zh ? '正在思考…' : 'Thinking…'
   if (role === 'agentText') return zh ? '已收到子代理回复' : 'Received a subagent reply'
   if (role === 'activity') {
     if (done || error) return zh ? '已收到后台更新' : 'Received a background update'

@@ -1,15 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { ChevronDown, Ellipsis } from 'lucide-svelte'
-  import {
-    liveAction,
-    liveCaption,
-    summarize,
-    thinkingLabel,
-    toolGlyph,
-    toolName,
-    writeTool,
-  } from './detail'
+  import { liveAction, liveCaption, summarize, toolGlyph, toolName, writeTool } from './detail'
   import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
   import RollingText from './RollingText.svelte'
   import { ui } from '../session.svelte'
@@ -75,9 +67,8 @@
   })
   const phase = $derived($clock?.phase)
   const waiting = $derived(phase === 'waiting')
-  const override = $derived(
-    status || (waiting ? (lang === 'zh' ? '等待中…' : 'Waiting…') : phase ? thinkingLabel(lang) : ''),
-  )
+  // Thinking changes only the icon. Keep the tool's title, preview and animation identity.
+  const override = $derived(status || (waiting ? (lang === 'zh' ? '等待中…' : 'Waiting…') : ''))
   const destination = $derived(current ?? last)
   const eligible = $derived(live && !override && !destination.error)
   const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
@@ -200,7 +191,12 @@
           </span>
         {/if}
       {/snippet}
-      <RollingText {label} {lang} id={phase || callId} children={file ? named : undefined} />
+      <RollingText
+        {label}
+        {lang}
+        id={waiting ? 'waiting' : callId}
+        children={file ? named : undefined}
+      />
       {#if live && !embedded}<Progress {waiting} standalone={!label} />{/if}
       <span class="arrow"><ChevronDown size={13} /></span>
       {#if !open && changes?.hidden}

@@ -448,7 +448,7 @@ async function checkThinkingAfterTools(page, embedded = false) {
     // Idle detail belongs in the tooltip, never beside the waiting label.
     if (!embedded)
       assert.match(await header.locator('.progress').getAttribute('title'), /No output for 10s/)
-    assert.doesNotMatch(await header.textContent(), /No output for|\bidle\b/)
+    assert.doesNotMatch(await header.textContent(), /No output for|\bidle\b|tool call/)
   }
   await send(
     { type: 'user', message: { content: 'Read both' } },
@@ -475,13 +475,17 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await page.clock.fastForward(1499)
   assert.match(await header.innerText(), /Read a.md/)
   assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
+  const title = await header.locator('.label').elementHandle()
   await page.clock.fastForward(1)
-  assert.match(await header.innerText(), /Thinking…/)
+  assert.equal(await header.locator('.label').innerText(), 'Read a.md')
+  assert.ok(await title.evaluate((el) => el.isConnected))
+  assert.equal(await header.locator('.roll-out').count(), 0)
   assert.equal(await header.locator('.glyph img').count(), 1)
   // Additional thinking tokens reset silence, never the start of the thinking interval.
   await send(delta)
   await page.clock.fastForward(9999)
-  assert.match(await header.innerText(), /Thinking…/)
+  assert.equal(await header.locator('.label').innerText(), 'Read a.md')
+  assert.equal(await header.locator('.glyph img').count(), 1)
   await page.clock.fastForward(1)
   await checkWaiting()
   await send(stop, { type: 'assistant', message: { content: [read('c')] } })
