@@ -40,6 +40,23 @@ const thinking = (estimated_tokens: number, estimated_tokens_delta: number) => (
 })
 
 describe('StreamProgress', () => {
+  it('starts a fresh idle interval after compaction and foreground tools without adding tokens', () => {
+    const p = new StreamProgress()
+    p.reset(1000)
+    p.consume(assistant('one', 50), 2000)
+    expect(p.quietSeconds(12000)).toBe(10)
+    const status = { type: 'system', subtype: 'status' }
+    p.consume({ ...status, status: 'compacting' }, 13000)
+    p.consume({ ...status, status: null }, 80000)
+    expect(p.quietSeconds(80000)).toBe(0)
+    p.consume({ type: 'system', subtype: 'compact_boundary' }, 82000)
+    expect(p.quietSeconds(91999)).toBe(9)
+    p.consume({ type: 'user', message: { content: [{ type: 'tool_result' }] } }, 180000)
+    expect(p.quietSeconds(180001)).toBe(0)
+    expect(p.quietSeconds(190000)).toBe(10)
+    expect(p.snapshot()).toMatchObject({ started: 1000, lastOutput: 2000, tokens: 50 })
+  })
+
   it('tracks tool heartbeats separately from output and clears state between turns', () => {
     const p = new StreamProgress()
     expect(p.snapshot().started).toBe(0)

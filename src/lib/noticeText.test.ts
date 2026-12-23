@@ -13,19 +13,24 @@ describe('system notification text', () => {
         answer:
           '## **已完成**\n\n- [下载报告](https://example.org/a?key=private) 或打开 `D:\\Team Files\\draft\\report.md`。',
       }),
-    ).toEqual({ title: '整理报告 · 已完成', body: '已完成 下载报告 或打开 report.md。' })
+    ).toEqual({ title: '已完成 · 整理报告', body: '已完成 下载报告 或打开 report.md。' })
   })
 
-  it('identifies the finished task before the status, without leaking a draft or empty separator', () => {
+  it('puts the completion status first and falls back to a safe task or project name', () => {
     const task = { ...session, prompt: '复核第 7 页表格', answer: '核对完毕。' }
-    expect(noticeText(task).title).toBe('整理报告 · 已完成')
+    expect(noticeText(task).title).toBe('已完成 · 整理报告')
     for (const title of ['', '  · ', '新会话', 'New chat', '\u200b\ufeff'])
-      expect(noticeText({ ...task, title }).title).toBe('复核第 7 页表格 · 已完成')
+      expect(noticeText({ ...task, title }).title).toBe('已完成 · 复核第 7 页表格')
     expect(noticeText({ ...task, lang: 'en', title: 'Review slides' }).title).toBe(
-      'Review slides · Completed',
+      'Completed · Review slides',
     )
-    expect(noticeText({ ...task, title: '', prompt: '密码是 private' }).title).toBe('reports · 已完成')
+    expect(noticeText({ ...task, title: '', prompt: '密码是 private' }).title).toBe('已完成 · reports')
     expect(noticeText({ ...task, title: '', cwd: '', prompt: '' }).title).toBe('会话已完成')
+  })
+
+  it('does not repeat an existing status in the title', () => {
+    expect(noticeText({ ...session, title: '已完成 · 整理报告' }).title).toBe('已完成 · 整理报告')
+    expect(noticeText({ ...session, lang: 'en', title: 'Completed' }).title).toBe('Completed')
   })
 
   it('shows the first question with option labels only', () => {
@@ -108,13 +113,13 @@ describe('system notification text', () => {
     const notice = noticeText({ ...session, title: symbol.repeat(100), answer: symbol.repeat(100) })
     expect(notice.title.length).toBeLessThanOrEqual(63)
     expect(notice.body.length).toBeLessThanOrEqual(255)
-    expect(notice.title.replaceAll(symbol, '')).toBe('… · 已完成')
+    expect(notice.title.replaceAll(symbol, '')).toBe('已完成 · …')
     expect(notice.body.replaceAll(symbol, '')).toBe('…')
   })
 
   it('uses English labels and a safe project fallback for missing or malformed payloads', () => {
     expect(noticeText({ ...session, lang: 'en', title: '', answer: 'Ready to publish.' })).toEqual({
-      title: 'reports · Completed',
+      title: 'Completed · reports',
       body: 'Ready to publish.',
     })
     expect(

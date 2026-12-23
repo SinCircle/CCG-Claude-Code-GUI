@@ -16,6 +16,8 @@
     let stale = false
     const task = getDocument({
       data: Uint8Array.from(atob(content), (v) => v.charCodeAt(0)),
+      // Embedded CJK fonts can still require a packed character map.
+      cMapUrl: import.meta.env.DEV ? '/node_modules/pdfjs-dist/cmaps/' : '/cmaps/',
       useWasm: false,
       maxImageSize: 24_000_000,
     })

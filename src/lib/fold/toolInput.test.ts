@@ -63,15 +63,18 @@ describe('tool visibility', () => {
     }
     expect(activity()).not.toContain('preview-frame')
     expect(activity({ ...result, is_error: true })).not.toContain('preview-frame')
-    for (const open of [false, true]) {
-      const body = activity(result, open)
-      expect(body).toContain('preview-frame')
-      expect(body).toContain('data-zoomable')
-      expect(body).toContain('data-file-path="D:/demo/assets/样图.PNG"')
-      expect(body.match(/src="data:image\/png;base64,AQID"/g)).toHaveLength(1)
-      expect(body.includes('640 × 320')).toBe(open)
-      expect(body).not.toContain('tool-row')
-    }
+    const compact = activity(result)
+    expect(compact).toContain('preview-frame')
+    expect(compact).toContain('data-zoomable')
+    expect(compact).toContain('data-file-path="D:/demo/assets/样图.PNG"')
+    expect(compact.match(/src="data:image\/png;base64,AQID"/g)).toHaveLength(1)
+    expect(compact).not.toContain('640 × 320')
+    expect(compact).not.toContain('tool-row')
+    const expanded = activity(result, true)
+    expect(expanded).toContain('tool-row')
+    expect(expanded).toContain('样图.PNG')
+    expect(expanded).not.toMatch(/preview-frame|data-zoomable|640 × 320/)
+
     expect(activity(result, false, true, '等待授权')).not.toContain('preview-frame')
     expect(activity(result, false, false)).not.toContain('data-zoomable')
     expect(activity(result, true, false)).toContain('tool-row')
@@ -151,43 +154,49 @@ describe('tool visibility', () => {
     expect(activity('Retrying', true, { retrying: true })).toContain('data-tool="Retry"')
     expect(activity('', false)).toContain('Read 1 file')
   })
-  it.each([false, true])('shows one filename across a live write and its receipt (open=%s)', (open) => {
-    const item: Action = {
-      name: 'Write',
-      depth: 0,
-      role: 'tool',
-      input: { file_path: 'src/example.ts' },
-    }
-    function activity(action: Action, live = true) {
-      const { body } = render(Activity, {
-        props: {
-          group: { key: 1, kind: 'group', actions: [action] },
-          cwd: 'D:\\project',
-          lang: 'en',
-          embedded: true,
-          open,
-          live,
-          toggle: () => {},
-        },
-      })
-      const text = body.replace(/<[^>]+>/g, '')
-      expect(text.match(/example\.ts/g)).toHaveLength(1)
-      expect(text).not.toMatch(/\bWrite\b/)
-      if (live) {
-        expect(body.match(/data-tool="Write"/g)).toHaveLength(1)
-        expect(body).not.toContain('tool-row')
+  it.each([false, true])(
+    'keeps the active write in the list and its preview outside it (open=%s)',
+    (open) => {
+      const item: Action = {
+        name: 'Write',
+        depth: 0,
+        role: 'tool',
+        input: { file_path: 'src/example.ts' },
       }
-      return body
-    }
-    expect(activity(item)).not.toContain('preview-head')
-    const preview = activity({ ...item, partial: '{"content":"draft' })
-    expect(preview).not.toContain('preview-head')
-    expect(preview).toMatch(/Writing [\s\S]*?<bdi[^>]*>example\.ts<\/bdi>/)
-    expect(preview).toContain('title="D:\\project\\src\\example.ts"')
-    const complete = { ...item, done: true, input: { file_path: 'src/example.ts', content: 'draft' } }
-    expect(activity(complete)).toMatch(/Wrote [\s\S]*?<bdi[^>]*>example\.ts<\/bdi>/)
-    if (open) expect(activity(complete, false)).toContain('src/example.ts')
-  })
+      function activity(action: Action, live = true) {
+        const { body } = render(Activity, {
+          props: {
+            group: { key: 1, kind: 'group', actions: [action] },
+            cwd: 'D:\\project',
+            lang: 'en',
+            embedded: true,
+            open,
+            live,
+            toggle: () => {},
+          },
+        })
+        const [summary, details] = body.split('</button>', 2)
+        if (live) {
+          expect(summary.replace(/<[^>]+>/g, '').match(/example\.ts/g)).toHaveLength(1)
+          expect(summary.match(/data-tool="Write"/g)).toHaveLength(1)
+        }
+        if (open) {
+          expect(details).toContain('tool-row')
+          expect(details.replace(/<[^>]+>/g, '').match(/example\.ts/g)).toHaveLength(1)
+          expect(body).not.toMatch(/preview-frame|changes compact/)
+        } else expect(body).not.toContain('tool-row')
+        return body
+      }
+      expect(activity(item)).not.toContain('preview-head')
+      const preview = activity({ ...item, partial: '{"content":"draft' })
+      expect(preview.includes('preview-frame')).toBe(!open)
+      expect(preview).toMatch(/Writing [\s\S]*?<bdi[^>]*>example\.ts<\/bdi>/)
+      expect(preview).toContain('title="D:\\project\\src\\example.ts"')
+      const complete = { ...item, done: true, input: { file_path: 'src/example.ts', content: 'draft' } }
+      expect(activity(complete)).toMatch(/Wrote [\s\S]*?<bdi[^>]*>example\.ts<\/bdi>/)
+      if (open) expect(activity(complete, false)).toContain('src/example.ts')
+    },
+  )
 
   it.each(['en', 'zh'] as const)('shows just the filename beside the write icon in %s', (lang) => {
     const filename = 'project-performance-investigation.md'

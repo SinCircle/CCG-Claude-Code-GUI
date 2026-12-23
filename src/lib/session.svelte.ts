@@ -46,6 +46,29 @@ import {
 
 export const desktop = isTauri()
 export const t = (zh: string, en: string) => (navigation.lang === 'zh' ? zh : en)
+export function documentError(reason: unknown) {
+  switch (reason) {
+    case 'not_found':
+      return t('找不到文件，请确认路径仍然有效。', 'File not found. Check the path.')
+    case 'access_denied':
+      return t('没有读取此文件的权限。', 'Access to this file was denied.')
+    case 'invalid_path':
+      return t('仅支持本地文件。', 'Only local files are supported.')
+    case 'cloud_only':
+      return t(
+        '请先将云端文件下载到本机，再重新打开。',
+        'Download the file to this device first, then reopen it.',
+      )
+    case 'large':
+      return t('文件过大，无法在此预览。', 'This file is too large to preview.')
+    case 'directory':
+      return t('这是一个文件夹。', 'This is a folder.')
+    case 'binary':
+      return t('此文件格式暂不支持预览。', 'Preview is unavailable for this format.')
+    default:
+      return t('无法读取文件。', 'Unable to read this file.')
+  }
+}
 const save = (key: string, value: string) => localStorage.setItem('cf:' + key, value)
 const load = (key: string) => localStorage.getItem('cf:' + key) || ''
 export type SideTab =
@@ -62,7 +85,7 @@ const navigation = $state({
   scope: '',
 })
 let savedSessions = $state.raw<Session[]>([])
-let recycling = $state('')
+let recycling = $state.raw<{ ids: Set<string>; targets: Set<Workspace>; project: string }>()
 let historySeq = 0
 let sequence = 0
 let viewKey = 0
@@ -160,7 +183,7 @@ class Workspace {
     save('notifications', enabled ? '1' : '0')
     if (!enabled) for (const tab of [active, ...parked]) tab.retract()
   }
-  private completeIfIdle(answer = this.usage?.result) {
+  private completeIfIdle(answer: string | undefined) {
     if (!this.running && !this.queue.length && !this.stopping && !this.waitingForInput)
       this.report('done', answer)
   }
@@ -443,13 +466,17 @@ class Workspace {
     contextUsage(this.events, this.usage, this.context ?? this.summary, this.actualModel),
   )
   configuring = $state(false)
+  private pendingChoice?: Promise<void>
   choice = $state.raw<{ model?: string; effort?: string }>({})
   connectingSend = $state(false)
   bypassDisabled = $state(false)
   private documentSeq = 0
-  private selection = $state.raw<{ path: string; initial?: Preview }>({ path: '' })
+  private selection = $state.raw<{ path: string; line?: number; initial?: Preview }>({ path: '' })
   get documentPath() {
     return this.selection.path
+  }
+  get documentLine() {
+    return this.selection.line
   }
   // Pass the first read to the viewer once. Restoring a tab or pressing
   // Reload can only read a file, never launch an app or Explorer.
@@ -459,7 +486,7 @@ class Workspace {
     delete this.selection.initial
     return preview
   }
-  async openDocument(path: string) {
+  async openDocument(path: string, line?: number) {
     const initial = documentAction(path)
     if (initial === 'directory') return this.openDirectory(path)
     if (initial === 'open') return this.openExternal(path)
@@ -472,12 +499,12 @@ class Workspace {
       if (action === 'directory') return this.openDirectory(path)
       if (action === 'reveal') return this.revealDocument(path)
       if (action === 'open') return this.openExternal(path)
-      this.selection = { path: preview.path, initial: preview }
+      this.selection = { path: preview.path, line, initial: preview }
       this.side = 'document'
     } catch (reason) {
       if (seq !== this.documentSeq || this !== active) return
       if (reason === 'read_failed' || reason === 'access_denied') return this.revealDocument(path)
-      this.fileError(reason)
+      this.fail(documentError(reason))
     }
   }
   private async openDirectory(path: string) {
@@ -488,17 +515,6 @@ class Workspace {
       if (seq !== this.documentSeq || this !== active) return
       this.fail(t('无法打开文件夹，请确认路径仍然有效。', 'Could not open this folder. Check the path.'))
     }
-  }
-  private fileError(reason: unknown) {
-    this.fail(
-      reason === 'not_found'
-        ? t('找不到文件，请确认路径仍然有效。', 'File not found. Check the path.')
-        : reason === 'access_denied'
-          ? t('没有读取此文件的权限。', 'Access to this file was denied.')
-          : reason === 'invalid_path'
-            ? t('仅支持本地文件。', 'Only local files are supported.')
-            : t('无法读取文件。', 'Unable to read this file.'),
-    )
   }
   async revealDocument(path: string) {
     const seq = ++this.documentSeq
@@ -516,7 +532,7 @@ class Workspace {
     } catch (reason) {
       if (seq !== this.documentSeq || this !== active) return
       if (reason === 'open_failed') return this.revealDocument(path)
-      this.fileError(reason)
+      this.fail(documentError(reason))
     }
   }
   sideTabs = $state<SideTab[]>([])
@@ -796,58 +812,113 @@ class Workspace {
   }
   private idleTimer = 0
   get removing() {
-    return !!recycling && this.id === recycling
+    return recycling?.targets.has(this) ?? false
+  }
+  // Project rows are paged and filtered. Use the complete history index,
+  // including pinned and archived chats, and match the exact project only.
+  private removal(cwd: string, id?: string) {
+    if (!cwd || recycling || active.loading) return
+    const key = normalize(cwd)
+    const ids = new Set(
+      savedSessions
+        .filter((s) => (id === undefined || id === s.id) && normalize(s.cwd) === key)
+        .map((s) => s.id),
+    )
+    if (!ids.size || [...ids].some((value) => !isSavedSession(value))) return
+    const targets = new Set<Workspace>()
+    for (const tab of tabs) {
+      if (ids.has(tab.forkSource)) return
+      if (!ids.has(tab.id) && (id !== undefined || normalize(tab.cwd) !== key)) continue
+      // Also protect unsaved local work in tabs that have no transcript yet.
+      if (tab.blocksRestart || tab.fork || (!ids.has(tab.id) && (tab.started || tab.sideHistory.length)))
+        return
+      targets.add(tab)
+    }
+    return { ids, targets, project: id === undefined ? key : '' }
   }
   canRemoveSession(id: string) {
-    if (recycling || active.loading || !isSavedSession(id) || !savedSessions.some((s) => s.id === id))
-      return false
-    return ![active, ...parked].some(
-      (w) =>
-        w.forkSource === id ||
-        (w.id === id &&
-          (w.view === 'native' || w.occupied() || w.stopping || w.rewindPending || w.waitingForInput)),
-    )
+    const session = savedSessions.find((s) => s.id === id)
+    return !!session && !!this.removal(session.cwd, id)
   }
-  async deleteSession({ id, cwd, title }: Session) {
-    if (!this.canRemoveSession(id)) return
-    const yes = await confirm(
-      t(
-        `将「${title}」的本地 Claude Code 会话记录移到回收站？项目文件不受影响。`,
-        `Move the local Claude Code transcript for “${title}” to the Recycle Bin? Project files will be kept.`,
-      ),
-      {
-        title: t('删除会话', 'Delete chat'),
+  canRemoveProject(cwd: string) {
+    return !!this.removal(cwd)
+  }
+  deleteSession(session: Session) {
+    return this.recycle(session.cwd, session)
+  }
+  deleteProject(cwd: string) {
+    return this.recycle(cwd)
+  }
+  private async recycle(cwd: string, session?: Session) {
+    const plan = this.removal(cwd, session?.id)
+    if (!plan) return
+    const count = plan.ids.size
+    const message = session
+      ? t(
+          `将「${session.title}」的本地 Claude Code 会话记录移到回收站？项目文件不受影响。`,
+          `Move the local Claude Code transcript for “${session.title}” to the Recycle Bin? Project files will be kept.`,
+        )
+      : t(
+          `从 CCG 移除以下项目，并将全部 ${count} 个本地会话移到回收站？\n\n${cwd}\n\n包括置顶和已归档的会话。项目文件夹和其中的文件将保留。`,
+          `Remove this project from CCG and move all ${count} local ${count === 1 ? 'chat' : 'chats'} to the Recycle Bin?\n\n${cwd}\n\nThis includes pinned and archived chats. The project folder and its files will be kept.`,
+        )
+    if (
+      !(await confirm(message, {
+        title: session
+          ? t('删除会话', 'Delete chat')
+          : t('删除项目及全部会话', 'Delete project and all chats'),
         kind: 'warning',
         okLabel: t('移到回收站', 'Move to Recycle Bin'),
         cancelLabel: t('取消', 'Cancel'),
-      },
+      }))
     )
-    if (!yes) return
-    // A background turn can start while the native dialog is open.
-    if (!this.canRemoveSession(id))
-      return active.fail(t('会话状态已变化，未删除。', 'Chat state changed. Nothing was deleted.'))
-    const target = [active, ...parked].find((w) => w.id === id)
-    recycling = id
-    try {
-      await target?.disconnect()
-      await invoke('recycle_session', { id, cwd })
-      forgetImageNames(id)
-      // Invalidate any list fetched before the move, including on window focus.
-      ++historySeq
-      this.historyLoading = false
-      savedSessions = savedSessions.filter((s) => s.id !== id)
-      setArchived(id, false)
-      setPinned(id, false)
-      target?.acknowledge()
-    } catch (error) {
-      active.fail(error)
       return
+    // A new chat or a background turn can start during the native dialog.
+    const current = this.removal(cwd, session?.id)
+    if (!current || current.ids.size !== count || [...plan.ids].some((id) => !current.ids.has(id)))
+      return active.fail(t('会话状态已变化，未删除。', 'Chat state changed. Nothing was deleted.'))
+    const { ids, targets } = current
+    recycling = current
+    let failure: unknown
+    try {
+      await Promise.all([...targets].map((tab) => tab.disconnect()))
+      if (session) await invoke('recycle_session', { id: session.id, cwd })
+      else await invoke('recycle_project', { ids: [...ids], cwd })
+    } catch (error) {
+      // Windows can abort a batch partway through. Retire only records
+      // that actually disappeared and keep the remaining tabs usable.
+      failure = error
+      if (!session) await active.refresh()
+      for (const s of savedSessions) ids.delete(s.id)
     } finally {
-      recycling = ''
-      if (target === active && savedSessions.some((s) => s.id === id)) target.ensureConnected()
+      recycling = undefined
     }
-    if (target === active) await target.enter(cwd)
-    parked = parked.filter((w) => w.id !== id)
+    if (ids.size) {
+      ++historySeq
+      navigation.historyLoading = false
+      savedSessions = savedSessions.filter((s) => !ids.has(s.id))
+      forgetImageNames(ids)
+      for (const id of ids) {
+        setArchived(id, false)
+        setPinned(id, false)
+      }
+      const removed = (tab: Workspace) => ids.has(tab.id) || (ids.size === count && targets.has(tab))
+      for (const tab of targets) if (removed(tab)) tab.acknowledge()
+      if (!session && ids.size === count && normalize(navigation.scope) === current.project)
+        navigation.scope = ''
+      if (removed(active)) {
+        if (session) await active.enter(cwd)
+        else {
+          active = new Workspace()
+          active.key = ++viewKey
+          active.booting = false
+          void active.connect()
+        }
+      }
+      parked = parked.filter((tab) => !removed(tab))
+    }
+    if (targets.has(active)) active.ensureConnected()
+    if (failure) active.fail(failure)
   }
   async choose(s: Session) {
     if (this.loading) return
@@ -858,7 +929,11 @@ class Workspace {
   async enter(cwd: string, target?: Session | { prompt: string }) {
     const s = target && 'id' in target ? target : undefined
     const prompt = target && 'prompt' in target ? target.prompt : ''
-    if (recycling && (this.removing || s?.id === recycling)) return
+    if (
+      recycling &&
+      (this.removing || (s && recycling.ids.has(s.id)) || recycling.project === normalize(cwd))
+    )
+      return
     if (!cwd) return this.fail(t('原工作目录不可用', 'Working directory unavailable'))
     if (this.rewindPending || this !== active || this.view === 'native' || (s && this.isCurrent(s.id)))
       return
@@ -868,15 +943,32 @@ class Workspace {
     try {
       const project = normalize(cwd)
       const same = normalize(this.cwd) === project
+      const previous = same && !target && this.view === 'chat' ? this : undefined
+      if (previous?.pendingChoice) {
+        await previous.pendingChoice
+        if (seq !== this.launchSeq || active !== this) return
+      }
       const resume = s && parked.find((w) => w.rowId === s.id)
       const next = resume || new Workspace()
       if (!resume) {
         opening = next
         next.booting = false
         next.cwd = cwd
-        next.restorePermission()
-        if (!same) next.restoreModel(projectModels.get(project))
-        next.effort = projectEffort(cwd, load) || next.effort
+        next.toolbar = previous?.toolbar
+        next.restorePermission(
+          previous?.status === 'ready' || previous?.confirmedModel.model
+            ? previous.permission
+            : previous?.modeOverride,
+        )
+        if (previous) {
+          // Use CLI identifiers, never translated toolbar labels. An empty
+          // effort is an explicit automatic choice, even if the CLI reports a level.
+          next.model = previous.model || previous.confirmedModel.model
+          next.effort = previous.effort
+        } else {
+          if (!same) next.restoreModel(projectModels.get(project))
+          next.effort = projectEffort(cwd, load) || next.effort
+        }
         next.id = next.initialId = s?.id || ''
         next.updated = s?.updated ?? Date.now()
         next.title = s?.title || ''
@@ -971,8 +1063,8 @@ class Workspace {
     this.model = selection.model
     this.effort = selection.effort
   }
-  private restorePermission() {
-    this.modeOverride = projectPermission(this.cwd, load)
+  private restorePermission(current?: string) {
+    this.modeOverride = projectPermission(this.cwd, load, current)
     this.permission = this.modeOverride || 'default'
     this.toolbar ??= readToolbar(this.cwd, load)
   }
@@ -1067,6 +1159,7 @@ class Workspace {
     this.waiting = []
     this.connectingSend = false
     this.configuring = false
+    this.pendingChoice = undefined
     this.choice = {}
     this.effortRetried = false
     this.contextBusy = false
@@ -1319,7 +1412,13 @@ class Workspace {
     if (this.configuring) return
     await this.applyChoices(key === 'permission' ? value : undefined)
   }
-  private async applyChoices(permission?: string) {
+  private applyChoices(permission?: string) {
+    // A new chat waits for the whole batch, including manual choices queued
+    // during an automatic effort correction.
+    this.pendingChoice = this.commitChoices(permission)
+    return this.pendingChoice
+  }
+  private async commitChoices(permission?: string) {
     const generation = this.generation
     this.configuring = true
     if (permission || this.choice.model !== undefined || this.choice.effort !== undefined)
@@ -1397,7 +1496,10 @@ class Workspace {
         )
       }
     } finally {
-      if (generation === this.generation) this.configuring = false
+      if (generation === this.generation) {
+        this.configuring = false
+        this.pendingChoice = undefined
+      }
     }
   }
   openWorkflow(id = '') {
@@ -1658,6 +1760,9 @@ class Workspace {
     if (m.type === 'result' && m.parent_tool_use_id) return
     const requesting = m.type === 'system' && m.subtype === 'status' && m.status === 'requesting'
     if (!this.busy && !m.parent_tool_use_id && (requesting || m.type === 'stream_event')) {
+      // An autonomous turn supersedes a previous completion, including
+      // one still awaiting the native foreground check.
+      if (!this.waitingForInput && this.notice !== 'action') this.acknowledge()
       this.progress.reset(Date.now())
       this.busy = true
     }
@@ -1808,7 +1913,7 @@ class Workspace {
         this.mcp = m.mcp_servers || []
       }
       if (m.permissionMode && !m.parent_tool_use_id) this.permission = m.permissionMode
-      if (m.subtype === 'status') this.activity = m.status || ''
+      if (m.subtype === 'status' && !m.parent_tool_use_id) this.activity = m.status || ''
 
       if (m.subtype === 'api_retry' && !m.parent_tool_use_id) this.retryEvent = m
       // Classify a Monitor/Workflow against its tool call in the same paint,
@@ -1819,26 +1924,9 @@ class Workspace {
       if (this.tasks !== previous && this.sideTabs.length > 1) {
         for (const id of taskUpdates(previous, this.tasks, this.jobs)) this.notifyTab(id)
       }
-      // A terminal task_updated patch can arrive before (or instead of) the receipt.
-      const task = this.tasks[m.task_id]
-      const finished = (id: string) =>
-        previous[id] &&
-        previous[id].subtype !== 'task_notification' &&
-        this.tasks[id]?.subtype === 'task_notification'
-      if (task && finished(m.task_id)) {
-        if (task.status === 'completed') this.completeIfIdle()
-        else if (task.status === 'failed' && !this.running) this.report('action')
-        if (this !== active) this.releaseIdle()
-      } else if (
-        m.subtype === 'background_tasks_changed' &&
-        this.tasks !== previous &&
-        Object.keys(previous).some(finished)
-      ) {
-        if (Object.keys(previous).some((id) => finished(id) && this.tasks[id].status === 'failed'))
-          this.report('action')
-        else this.completeIfIdle()
-        if (this !== active) this.releaseIdle()
-      }
+      // Task receipts are inputs to Claude's next turn. Only a reply can
+      // complete the conversation, never a task or an empty task snapshot.
+      if (this.tasks !== previous && this !== active) this.releaseIdle()
       if (
         !['task_started', 'task_progress', 'task_notification', 'compact_boundary'].includes(m.subtype)
       )
@@ -1883,7 +1971,7 @@ class Workspace {
       if (stopped) this.acknowledge()
       else if (wasBusy) {
         if (failed) this.report('action')
-        else this.completeIfIdle()
+        else if ((m.queued_turn_count ?? 0) === 0) this.completeIfIdle(m.result)
       }
       if (this.historyOpen && !this.busy) void this.refresh()
       if (this !== active) this.releaseIdle()

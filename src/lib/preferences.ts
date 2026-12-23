@@ -11,8 +11,10 @@ export function globalBypassConfirmed(load: Read) {
   return load(selectionKey) === 'bypassPermissions'
 }
 
-export function projectPermission(cwd: string, load: Read) {
+export function projectPermission(cwd: string, load: Read, current?: string) {
   if (!cwd) return ''
+  // Carry a live mode into a new chat, but require stored consent for bypass.
+  if (current && modes.has(current)) return current
   const choice = load(selectionKey)
   if (choice) return modes.has(choice) || choice === 'bypassPermissions' ? choice : ''
 

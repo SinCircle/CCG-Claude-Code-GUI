@@ -52,8 +52,13 @@ export function toolInput(item: Action): Record<string, any> {
   return input
 }
 
+// A streamed body may omit the destination supplied in the opening block.
+function fileDestination(item: Action, input: Record<string, any>) {
+  return destination(input) ?? destination(item.input)
+}
+
 export function fileTarget(item: Action, input = toolInput(item)) {
-  return destination(input)?.path ?? destination(item.input)?.path ?? ''
+  return fileDestination(item, input)?.path ?? ''
 }
 
 // This is a presentation choice only. Keep the CLI's Read/Edit/Write name
@@ -112,10 +117,9 @@ function inputHeading(a: Action, input: Record<string, any>, cwd: string): ToolH
     const text = name || description
     return { field: '', text, summary: text.split(/[\r\n]/, 1)[0].slice(0, 160) }
   }
-  for (const field of ['file_path', 'notebook_path']) {
-    const text = input[field]
-    if (typeof text === 'string' && text) return { field, text, summary: relativePath(text, cwd) }
-  }
+  const file = fileDestination(a, input)
+  if (file && (file.key !== 'path' || writeTool(a.name) || a.name === 'Read'))
+    return { field: file.key, text: file.path, summary: relativePath(file.path, cwd) }
   for (const field of [
     'questions',
     'description',

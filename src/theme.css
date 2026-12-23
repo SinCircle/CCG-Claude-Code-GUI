@@ -400,19 +400,21 @@ button.file-link {
   font: inherit;
   padding: 0;
   text-align: inherit;
+  text-decoration: none;
   white-space: normal;
   overflow-wrap: anywhere;
   user-select: text;
 }
-.file-link {
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
-  text-decoration-skip-ink: none;
-  text-underline-offset: 0.23em;
+/* One inline box per line, including the icon. Selection changes the text
+   paint in WebView2, but cannot split a border into separate glyph runs. */
+.reference-label {
+  border-bottom: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+}
+.file-link:hover .reference-label {
+  border-color: currentColor;
 }
 a.file-link:hover,
 button.file-link:hover {
-  text-decoration-color: currentColor;
   background: transparent;
 }
 a.file-link:focus-visible,

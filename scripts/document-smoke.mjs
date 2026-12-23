@@ -118,11 +118,11 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.deepEqual(await attributes(mark, 'title'), paths)
   const decoration = (locator) =>
     locator.first().evaluate((el) => {
-      const style = getComputedStyle(el)
-      return [style.textDecorationLine, style.textDecorationThickness, style.textDecorationColor]
+      const style = getComputedStyle(el.querySelector('.reference-label'))
+      return [style.borderBottomStyle, style.borderBottomWidth, style.borderBottomColor]
     })
   const inputDecoration = await decoration(mark)
-  assert.deepEqual(inputDecoration.slice(0, 2), ['underline', 'auto'])
+  assert.deepEqual(inputDecoration.slice(0, 2), ['solid', '1px'])
   await screenshot('mentions')
   await input.press('Enter')
   const links = page.locator('.thread .prose .file-link')

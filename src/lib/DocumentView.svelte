@@ -2,8 +2,8 @@
   import type { Snippet } from 'svelte'
   import type { Preview } from './documentTypes'
   import { invoke } from '@tauri-apps/api/core'
-  import { FolderOpen, RotateCw, Copy, Check, WrapText } from 'lucide-svelte'
-  import { t, ui } from './session.svelte'
+  import { FolderOpen, RotateCw, Copy, Check, WrapText, Hash } from 'lucide-svelte'
+  import { documentError, t, ui } from './session.svelte'
   import Markdown from './fold/Markdown.svelte'
   import { fileLanguage } from './syntax'
   import { lineCount, numberedSource, wrapLimit } from './numberedSource'
@@ -14,7 +14,9 @@
   let reload = $state(0)
   let copied = $state('')
   let source = $state(false)
-  let wrap = $state(false)
+  let wrap = $state<boolean>()
+  let target = $state.raw<{ line: number }>()
+  let lineInput: HTMLInputElement | undefined = $state()
   let area: HTMLElement
   const markdown = $derived(
     file?.kind === 'text' && /\.md(?:own|x|arkdown)?$/i.test(file.path) && file.content.length < 180000,
@@ -22,32 +24,38 @@
   const location = $derived(file?.path || path)
   const code = $derived.by(() => {
     if (file?.kind !== 'text' || !file.content || (markdown && !source)) return
-    const language = fileLanguage(file.path)
-    if (language) return { language, text: file.content, count: lineCount(file.content) }
-  })
-  function message(code: string) {
-    switch (code) {
-      case 'invalid_path':
-        return t(
-          '仅支持本地文件，无法预览网络路径或链接。',
-          'Only local files are supported. Network paths and links cannot be previewed.',
-        )
-      case 'not_found':
-        return t(
-          '找不到文件，可能已被移动或删除。',
-          'File not found. It may have moved or been deleted.',
-        )
-      case 'access_denied':
-        return t('没有读取此文件的权限。', 'Access to this file was denied.')
-      case 'large':
-        return t('文件过大，无法在此预览。', 'This file is too large to preview.')
-      case 'directory':
-        return t('这是一个文件夹。', 'This is a folder.')
-      case 'binary':
-        return t('此文件格式暂不支持预览。', 'Preview is unavailable for this format.')
-      default:
-        return t('无法读取文件。', 'Unable to read this file.')
+    return {
+      language: fileLanguage(file.path) || '',
+      text: file.content,
+      count: lineCount(file.content),
     }
+  })
+  const wrapping = $derived(!!code && code.count <= wrapLimit && (wrap ?? !code.language))
+  function jump(line: number) {
+    if (code && Number.isSafeInteger(line) && line >= 1 && line <= code.count) target = { line }
+  }
+  function goToLine(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || ui.app.panel || ui.app.side !== 'document') return
+    if (
+      event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'g' &&
+      lineInput
+    ) {
+      event.preventDefault()
+      lineInput.focus()
+      lineInput.select()
+    }
+  }
+  function lineKey(event: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+    if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+    event.preventDefault()
+    if (event.key === 'Enter') {
+      if (!event.currentTarget.reportValidity()) return
+      jump(Number(event.currentTarget.value))
+    }
+    event.currentTarget.blur()
   }
   async function copy() {
     const value = location
@@ -66,8 +74,10 @@
     let stale = false
     const initial = ui.app.takePreview(path)
     file = initial
-    source = false
-    wrap = false
+    const line = ui.app.documentLine
+    target = line ? { line } : undefined
+    source = !!line
+    wrap = undefined
     error = ''
     if (area) area.scrollTop = area.scrollLeft = 0
     if (initial) return
@@ -84,6 +94,8 @@
   })
 </script>
 
+<svelte:window onkeydown={goToLine} />
+
 <div class="preview">
   <div class="tools">
     <span class="ellipsis" title={location} data-file-path={location}>
@@ -92,14 +104,41 @@
     {#if markdown}<button onclick={() => (source = !source)}>
         {source ? t('预览', 'Preview') : t('源文', 'Source')}
       </button>{/if}
+    {#if code}
+      <label class="line-jump" title={t('转到行', 'Go to line') + ' (Ctrl+G)'}>
+        <Hash size={12} />
+        <input
+          bind:this={lineInput}
+          type="text"
+          inputmode="numeric"
+          pattern="[1-9][0-9]*"
+          maxlength="7"
+          style:width={Math.max(2, String(code.count).length) + 'ch'}
+          aria-label={t('转到行', 'Go to line')}
+          value={target?.line ?? ''}
+          placeholder="–"
+          onfocus={(e) => e.currentTarget.select()}
+          oninput={(e) =>
+            e.currentTarget.setCustomValidity(
+              Number(e.currentTarget.value) > code!.count ? t('行号超出范围', 'Line out of range') : '',
+            )}
+          onkeydown={lineKey}
+          onblur={(e) => {
+            e.currentTarget.value = String(target?.line ?? '')
+            e.currentTarget.setCustomValidity('')
+          }}
+        />
+        / {code.count}
+      </label>
+    {/if}
     {#if code && code.count <= wrapLimit}
       <button
         class="icon wrap-toggle"
-        class:selected={wrap}
-        aria-pressed={wrap}
+        class:selected={wrapping}
+        aria-pressed={wrapping}
         aria-label={t('自动换行', 'Word wrap')}
-        title={wrap ? t('关闭自动换行', 'Disable word wrap') : t('开启自动换行', 'Enable word wrap')}
-        onclick={() => (wrap = !wrap)}
+        title={wrapping ? t('关闭自动换行', 'Disable word wrap') : t('开启自动换行', 'Enable word wrap')}
+        onclick={() => (wrap = !wrapping)}
       >
         <WrapText size={15} />
       </button>
@@ -120,7 +159,7 @@
     {#if ui.app.side === 'document'}{@render expandPanel()}{/if}
   </div>
   <div class="body" class:code={!!code} bind:this={area}>
-    {#if error}<p>{message(error)}</p>
+    {#if error}<p>{documentError(error)}</p>
     {:else if !file}<p class="pending">{t('正在读取…', 'Loading…')}</p>
     {:else if file.kind === 'image'}<button type="button" data-zoomable class="picture">
         <img src={file.content} alt={file.path} onerror={() => (error = 'read_failed')} />
@@ -128,16 +167,18 @@
     {:else if file.kind === 'pdf'}
       {#await import('./PdfPreview.svelte') then viewer}
         <viewer.default content={file.content} />
-      {:catch}<p>{message('read_failed')}</p>{/await}
+      {:catch}<p>{documentError('read_failed')}</p>{/await}
     {:else if markdown && !source}
       <Markdown text={file.content} lang={ui.app.lang} />
     {:else if code}
-      <pre class="document-source syntax" class:wrap use:numberedSource={code}></pre>
+      <pre
+        class="document-source syntax"
+        class:wrap={wrapping}
+        use:numberedSource={{ ...code, target, wrap: wrapping, select: jump }}></pre>
     {:else if file.kind === 'text'}
-      {#if file.content}<pre class="document-source">{file.content}</pre>
-      {:else}<p>{t('空文件', 'Empty file')}</p>{/if}
+      <p>{t('空文件', 'Empty file')}</p>
     {:else}
-      <p>{message(file.kind)}</p>
+      <p>{documentError(file.kind)}</p>
       <button class="reveal" onclick={() => ui.app.revealDocument(path)}>
         <FolderOpen size={15} />{t('在资源管理器中显示', 'Show in Explorer')}
       </button>
@@ -174,6 +215,33 @@
   .tools button {
     padding: 5px;
   }
+  .line-jump {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 7px;
+    padding: 4px 6px;
+    font-variant-numeric: tabular-nums;
+    cursor: text;
+    white-space: nowrap;
+  }
+  .line-jump:hover,
+  .line-jump:focus-within {
+    background: var(--hover);
+  }
+  .line-jump:focus-within {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .line-jump input {
+    background: none;
+    font: inherit;
+    color: var(--ink);
+    text-align: right;
+    padding: 0;
+    outline: none;
+    border: none;
+    min-width: 0;
+  }
   .body {
     flex: 1;
     overflow: auto;
@@ -205,6 +273,8 @@
     padding-inline: 0;
   }
   .syntax {
+    position: relative;
+    isolation: isolate;
     --numbers: calc(var(--digits, 2) * 1ch + 30px);
     line-height: 21px;
     width: max-content;
@@ -213,6 +283,16 @@
     white-space: pre;
     overflow-wrap: normal;
     font-variant-ligatures: none;
+  }
+  .syntax:global([data-target-line])::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset-inline: 0;
+    top: var(--line-y);
+    height: var(--line-height);
+    background: color-mix(in srgb, var(--accent) 11%, transparent);
+    pointer-events: none;
   }
   .syntax.wrap {
     width: 100%;
@@ -234,7 +314,7 @@
     color: var(--subtle);
     text-align: right;
     white-space: pre;
-    pointer-events: none;
+    cursor: pointer;
     user-select: none;
   }
   .syntax :global(.line-number)::before {
@@ -244,6 +324,14 @@
     background: var(--bg);
     font-size: 11.5px;
     line-height: inherit;
+  }
+  .syntax :global(.line-number:hover)::before,
+  .syntax :global(.line-number.current)::before {
+    color: var(--accent-text);
+  }
+  .syntax :global(.line-number.current)::before {
+    background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+    box-shadow: inset 2px 0 var(--accent);
   }
   .picture,
   .picture:hover {

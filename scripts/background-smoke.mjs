@@ -92,10 +92,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
     return notices.at(-1)
   }
   function checkNotice(notice, title, sessionTitle, focused) {
-    assert.equal(
-      notice.title,
-      title === '已完成' ? sessionTitle + ' · 已完成' : title + ' · ' + sessionTitle,
-    )
+    assert.equal(notice.title, title + ' · ' + sessionTitle)
     if (title === '需要授权') {
       assert.match(notice.body, /Write .*sample-[a-z0-9-]+.ts/i)
       assert.doesNotMatch(notice.body, /[\/]/)

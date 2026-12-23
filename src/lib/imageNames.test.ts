@@ -61,10 +61,10 @@ it('limits retained records and removes only a deleted session’s basenames', (
   expect(restoredImageNames({ uuid: '0' }, 1)).toBeUndefined()
   expect(restoredImageNames({ uuid: '256' }, 1)).toEqual(['a.png'])
   rememberImageNames('new', 'new', ['C:/private/b.png'])
-  forgetImageNames('older')
+  forgetImageNames(new Set(['older']))
   expect(saved()).not.toMatch(/private|older|a\.png/)
   expect(restoredImageNames({ uuid: 'new' }, 1)).toEqual(['b.png'])
-  forgetImageNames('new')
+  forgetImageNames(new Set(['new']))
   expect(saved()).toBe('')
 })
 

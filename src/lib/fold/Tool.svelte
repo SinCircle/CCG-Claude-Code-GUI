@@ -14,7 +14,7 @@
     writeTool,
   } from './detail'
   import { workflowMeta } from '../workflowMeta'
-  import { previewFile, readImageFile, type writePreview } from './preview'
+  import { previewFile, readImageFile } from './preview'
   import { projectImage } from './fileLinks'
   import ToolInput from './ToolInput.svelte'
   import Copy from './Copy.svelte'
@@ -22,25 +22,22 @@
   import { ui } from '../session.svelte'
   const app = $derived(ui.app)
   import { agentAnswer, agentReceipt } from '../agents'
+  import type { CommandTarget } from '../jobs'
 
   let {
     item,
-    commandId,
+    command,
     lang,
     active = false,
-    preview,
     imagePreview,
-    compact = false,
     cwd,
     oninspect,
   }: {
     item: Action
-    commandId?: string
+    command?: CommandTarget
     lang: Lang
     active?: boolean
-    preview?: ReturnType<typeof writePreview>
     imagePreview?: ReturnType<typeof readImageFile>
-    compact?: boolean
     cwd: string
     oninspect?: () => void
   } = $props()
@@ -48,10 +45,12 @@
   let wrap = $state(false)
   let full = $state(false)
   const zh = $derived(lang === 'zh')
-  const backgroundLabel = $derived(zh ? '后台运行中' : 'Running in background')
+  const commandLabel = $derived(
+    command?.background ? (zh ? '后台运行中' : 'Running in background') : zh ? '运行中' : 'Running',
+  )
   const input = $derived(toolInput(item))
   const name = $derived(toolName(item.name, lang))
-  const featured = $derived(!!preview || !!imagePreview)
+  const compact = $derived(!!imagePreview)
   const image = $derived(imagePreview ?? (open ? readImageFile(item, cwd) : undefined))
   const rawOutput = $derived(outputText(item.output, lang, item.error, !!image))
   const output = $derived.by(() => {
@@ -70,9 +69,7 @@
   )
   const writing = $derived(item.role === 'tool' && item.name === 'Write')
   const glyph = $derived(toolGlyph(item, input))
-  const file = $derived(
-    preview?.file ?? imagePreview ?? (glyph === 'Memory' ? previewFile(item, cwd, input) : undefined),
-  )
+  const file = $derived(glyph === 'Memory' ? previewFile(item, cwd, input) : undefined)
   const heading = $derived.by(() => {
     if (item.role === 'agentText')
       return { field: 'answer', text: output, summary: output.slice(0, 175) }
@@ -173,7 +170,7 @@
 {/snippet}
 
 <div class="tool" data-tool-name={item.name} style:margin-left={Math.min(item.depth, 5) * 15 + 'px'}>
-  {#if !featured}
+  {#if !compact}
     <div class="tool-row" data-copy-block>
       <button
         type="button"
@@ -221,16 +218,22 @@
       {#if open && copyHeading}
         <span class="copy"><Copy {lang} text={heading.text} /></span>
       {/if}
-      {#if commandId}
-        {@const inspect = zh ? '查看后台命令' : 'View background command'}
+      {#if command}
+        {@const inspect = command.background
+          ? zh
+            ? '查看后台命令'
+            : 'View background command'
+          : zh
+            ? '查看命令输出'
+            : 'View command output'}
         <button
           type="button"
           class="inspect command"
           title={inspect}
           aria-label={inspect}
-          onclick={() => app.openTasks('commands', commandId)}
+          onclick={() => app.openTasks('commands', command.id)}
         >
-          <span>{backgroundLabel}</span>
+          <span>{commandLabel}</span>
           <PanelRightOpen size={15} />
         </button>
       {:else if item.name === 'Workflow' && item.toolUseId}
@@ -267,9 +270,9 @@
     </div>
   {/if}
   {#snippet toolBody()}
-    <div class="body" class:preview={featured} class:compact>
+    <div class="body" class:compact>
       {#if !compact}
-        {#if item.role === 'tool'}<ToolInput {item} {lang} {preview} inline={heading.field} />{/if}
+        {#if item.role === 'tool'}<ToolInput {item} {lang} inline={heading.field} />{/if}
         {#if item.name === 'Workflow' && !item.error}
           {#if workflowInfo}
             <p class="workflow-progress">
@@ -306,21 +309,21 @@
           <img
             {src}
             onerror={() => unavailable(src)}
-            loading={featured ? 'eager' : 'lazy'}
+            loading={compact ? 'eager' : 'lazy'}
             alt={image?.name || (zh ? '工具返回的图片' : 'Image from tool')}
           />
         </button>
       {/each}
       {#if image && !compact && fallback && !fallback.src}
         <p>{zh ? '图片无法预览' : 'Image unavailable'}</p>
-      {:else if !featured && !image && !output && !images.length && !item.progress && !workflowInfo}
+      {:else if !compact && !image && !output && !images.length && !item.progress && !workflowInfo}
         <p>
           {item.error
             ? zh
               ? '未返回结果'
               : 'No result returned'
-            : commandId
-              ? backgroundLabel
+            : command
+              ? commandLabel
               : item.done
                 ? zh
                   ? '已完成，无输出'
@@ -333,7 +336,7 @@
     </div>
   {/snippet}
   {#if item.role !== 'agentText'}
-    {#if featured}
+    {#if compact}
       {@render toolBody()}
     {:else}
       <PreviewFrame local visible={open}>{@render toolBody()}</PreviewFrame>
@@ -397,9 +400,6 @@
     width: 18px;
     height: 22px;
     flex: none;
-  }
-  .body.preview {
-    padding: 0 0 0 5px;
   }
   .name,
   .detail {

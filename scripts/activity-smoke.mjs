@@ -464,8 +464,77 @@ try {
   assert.equal(await worked.innerText(), 'Worked for 5s · 1 background command running')
   await shellCount(0)
   assert.equal(await worked.innerText(), 'Worked for 5s')
+
+  // The CLI also tracks foreground PowerShell commands as local_bash.
+  // Advance the wall clock only, leaving real paint and progress timers running.
+  const start = Date.now()
+  const at = (seconds) => page.clock.setFixedTime(new Date(start + seconds * 1000))
+  const send = (...events) =>
+    page.evaluate(async (events) => {
+      const { app } = (await import('/src/lib/session.svelte.ts')).ui
+      for (const event of events) app.consume(event)
+    }, events)
+  const status = (status) => ({ type: 'system', subtype: 'status', status })
+  const command = { task_id: 'scan', tool_use_id: 'scan-call', task_type: 'local_bash' }
+  await at(0)
+  await send(
+    { type: 'user', message: { content: 'Inspect the project' } },
+    status('requesting'),
+    {
+      type: 'assistant',
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            id: command.tool_use_id,
+            name: 'PowerShell',
+            input: { command: 'Get-ChildItem', description: 'Inspect directory' },
+          },
+        ],
+      },
+    },
+    { type: 'system', subtype: 'task_started', ...command, is_backgrounded: false },
+  )
+  const progress = tools.locator('.progress')
+  async function checkProgress(seconds, idle = false) {
+    await at(seconds)
+    const elapsed = Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
+    await progress.filter({ hasText: elapsed }).waitFor({ timeout: 3000 })
+    // Check both the wide and narrow variants, even when one is hidden.
+    const labels = await progress.textContent()
+    if (idle) {
+      assert.match(labels, /No output for 10s/)
+      assert.match(labels, /10s idle/)
+    } else assert.doesNotMatch(labels, /No output|idle/)
+  }
+  await checkProgress(65)
+  await tools.click()
+  const foreground = thread.getByRole('button', { name: 'View command output' })
+  assert.equal(await foreground.innerText(), 'Running')
+  await foreground.click()
+  assert.equal(
+    await page.locator('#view-tasks [data-job="scan"] .job-output').innerText(),
+    'Output for scan',
+  )
+  await send(
+    { type: 'system', subtype: 'task_notification', ...command, status: 'completed' },
+    {
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: command.tool_use_id, content: 'Done' }] },
+    },
+  )
+  await foreground.waitFor({ state: 'detached' })
+  await checkProgress(74)
+  await checkProgress(75, true)
+  await send(status('compacting'))
+  await tools.filter({ hasText: 'Compacting…' }).waitFor()
+  await checkProgress(140)
+  await send(status('requesting'))
+  await tools.filter({ hasText: 'Compacting…' }).waitFor({ state: 'hidden' })
+  await checkProgress(149)
+  await checkProgress(150, true)
   assert.deepEqual(errors, [])
-  console.log('Activity transitions, narrow layout and inline background commands passed')
+  console.log('Activity transitions, narrow layout, command states and idle timing passed')
 } finally {
   await browser?.close()
   await server.close()

@@ -40,7 +40,7 @@ it('keeps a split input destination for the status without repeating it above th
     input: { file_path: 'D:\\work\\报告.ts' },
     partial: '{"content":"' + 'line\\n'.repeat(76),
   }
-  const { body } = render(Changes, { props: { item, lang: 'en', compact: true } })
+  const { body } = render(Changes, { props: { item, lang: 'en', preview: writePreview(item, '') } })
   expect(writePreview(item, '').file?.name).toBe('报告.ts')
   expect(body).not.toContain('报告.ts')
   expect(writePreview(item, '').hidden).toBe(69)
@@ -53,7 +53,7 @@ it.each([
   ['NotebookEdit', { notebook_path: 'out/calc.ipynb', new_source: '1 + 1' }, 'calc.ipynb'],
 ] as const)('resolves the %s destination even without a more-lines label', (name, input, filename) => {
   const item = { ...write, name, input }
-  const { body } = render(Changes, { props: { item, lang: 'zh', compact: true } })
+  const { body } = render(Changes, { props: { item, lang: 'zh', preview: writePreview(item, '') } })
   expect(writePreview(item, '').file?.name).toBe(filename)
   expect(body).not.toContain(filename)
   expect(body).not.toContain('另有')
@@ -61,7 +61,7 @@ it.each([
 
 it('keeps the newest seven source lines, including intentional blanks, without a phantom EOF row', () => {
   const item = { ...write, input: { content: '0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n\r\n7\r\n8\r\n' } }
-  const { body } = render(Changes, { props: { item, lang: 'en', compact: true } })
+  const { body } = render(Changes, { props: { item, lang: 'en', preview: writePreview(item, '') } })
   expect(writePreview(item, '').hidden).toBe(2)
   expect([...body.matchAll(/<code[^>]*>(.*?)<\/code>/g)].map((match) => match[1])).toEqual([
     '2',

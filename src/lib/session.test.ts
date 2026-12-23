@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { confirm } from '@tauri-apps/plugin-dialog'
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => false, invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn(), open: vi.fn() }))
 vi.mock('./fold/Timeline.svelte', () => ({ default: null }))
 
@@ -44,6 +44,20 @@ it('opens folder links directly in Explorer and preserves normal document action
     ['open_document', { cwd, path: media }],
   ])
   expect(app.side).toBe('')
+})
+
+it('updates and clears the line target when reopening a document', async () => {
+  const app = await chat()
+  const path = '文档/笔记.tex'
+  const preview = { kind: 'text', content: '', path: app.cwd + '/' + path }
+  vi.mocked(invoke).mockResolvedValue(preview)
+  for (const line of [723, 10, undefined]) {
+    await app.openDocument(path, line)
+    expect(invoke).toHaveBeenLastCalledWith('preview_document', { cwd: app.cwd, path })
+    expect(app.documentPath).toBe(preview.path)
+    expect(app.documentLine).toBe(line)
+    expect(app.takePreview(preview.path)).toEqual(preview)
+  }
 })
 
 it('never retries a rejected folder as a file or application', async () => {
@@ -97,6 +111,59 @@ it('recognizes autonomous work before the first stream frame and keeps a queued 
   expect([app.busy, app.stopping, app.draft.text]).toEqual([true, false, ''])
   app.consume({ type: 'result', is_error: true, user_message_uuid: id })
   expect([app.busy, app.draft.text]).toEqual([false, 'continue'])
+})
+
+it.each(['task_updated', 'task_notification', 'background_tasks_changed'])(
+  'waits for Claude to finish after %s, without notifying with an earlier answer',
+  async (subtype) => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    const app = await chat()
+    app.setNotifications(true)
+    vi.mocked(invoke).mockResolvedValue(false)
+    const notices = () => vi.mocked(invoke).mock.calls.filter(([key]) => key === 'notify_session')
+    const job = { task_id: 'job', task_type: 'local_bash', is_backgrounded: true }
+    const result = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+    const request = { type: 'system', subtype: 'status', status: 'requesting' }
+    app.consume(request)
+    app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [job] })
+    app.consume({ ...result, result: 'Started work.' })
+    expect(app.running).toBe(true)
+    if (subtype === 'task_updated')
+      app.consume({ type: 'system', subtype, ...job, patch: { status: 'completed' } })
+    if (subtype !== 'background_tasks_changed')
+      app.consume({ type: 'system', subtype: 'task_notification', ...job, status: 'completed' })
+    app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+    // Allow foreground IPC to resolve before the next turn is announced.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(app.running).toBe(false)
+    expect(notices()).toEqual([])
+    expect(app.notice).toBe('')
+    app.consume(request)
+    app.consume({ ...result, result: 'Checking.', queued_turn_count: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(notices()).toEqual([])
+    app.consume(request)
+    app.consume({ ...result, origin: { kind: 'task-notification' }, result: 'Final answer.' })
+    await vi.waitFor(() => expect(notices()).toHaveLength(1))
+    expect(notices()[0][1]).toMatchObject({ body: 'Final answer.' })
+  },
+)
+
+it('cancels a pending completion on automatic wake-up without silencing approvals', async () => {
+  vi.mocked(isTauri).mockReturnValue(true)
+  const app = await chat()
+  app.setNotifications(true)
+  vi.mocked(invoke).mockResolvedValue(false)
+  const request = { type: 'system', subtype: 'status', status: 'requesting' }
+  app.consume(request)
+  app.consume({ type: 'result', subtype: 'success', result: 'Previous reply.' })
+  app.consume({ type: 'stream_event', event: { type: 'message_start' } })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(app.notice).toBe('')
+  expect(vi.mocked(invoke).mock.calls.some(([key]) => key === 'notify_session')).toBe(false)
+  app.consume({ type: 'control_request', request: { subtype: 'can_use_tool', tool_name: 'Write' } })
+  await vi.waitFor(() => expect(app.notice).toBe('action'))
+  expect(vi.mocked(invoke).mock.calls.filter(([key]) => key === 'notify_session')).toHaveLength(1)
 })
 
 it('leaves approvals and the local queue alone when a receipt belongs to a different turn', async () => {
@@ -214,4 +281,45 @@ it('restores an archived chat only after a successful send', async () => {
   app.status = 'ready'
   await app.submit()
   expect(archivedSessions.has(session.id)).toBe(false)
+})
+
+it('aborts project removal if the confirmed set changes, including same-count replacements', async () => {
+  const app = await chat()
+  const old = { ...session, id: 'old' }
+  const replacement = { ...session, id: 'replacement' }
+  vi.mocked(invoke).mockResolvedValueOnce([session, old])
+  await app.refresh()
+  vi.mocked(confirm).mockImplementationOnce(async () => {
+    vi.mocked(invoke).mockResolvedValueOnce([session, replacement])
+    await app.refresh()
+    return true
+  })
+  await app.deleteProject(session.cwd)
+  expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(['list_sessions', 'list_sessions'])
+  expect(app.allSessions.map((s) => s.id)).toEqual(['chat', 'replacement'])
+  expect(app.status).toBe('ready')
+})
+
+it('reconciles the recycle bin result if Windows cancels part way through a project', async () => {
+  const app = await chat()
+  const { ui } = await import('./session.svelte')
+  const { setPinned, pinnedSessions } = await import('./historyPreferences')
+  const remaining = { ...session, id: 'kept' }
+  const child = { ...session, cwd: session.cwd + '/sub', id: 'child' }
+  vi.mocked(invoke).mockResolvedValueOnce([session, remaining, child])
+  await app.refresh()
+  setPinned(remaining.id, true)
+  setPinned(session.id, true)
+  vi.mocked(confirm).mockResolvedValueOnce(true)
+  vi.mocked(invoke).mockImplementation(async (key) => {
+    if (key === 'recycle_project') throw new Error('Recycle cancelled')
+    if (key === 'list_sessions') return [remaining, child]
+  })
+  await app.deleteProject(session.cwd)
+  expect(invoke).toHaveBeenCalledWith('recycle_project', { cwd: session.cwd, ids: ['chat', 'kept'] })
+  expect(ui.app.view).toBe('history')
+  expect(ui.app.allSessions.map((s) => s.id)).toEqual(['kept', 'child'])
+  expect(pinnedSessions.has('kept')).toBe(true)
+  expect(pinnedSessions.has('chat')).toBe(false)
+  expect(ui.app.error).toContain('Recycle cancelled')
 })

@@ -7,20 +7,17 @@
   import Copy from './Copy.svelte'
   import CommandBlock from './CommandBlock.svelte'
   import Changes from './Changes.svelte'
-  import type { writePreview } from './preview'
   import Markdown from './Markdown.svelte'
 
   let {
     item,
     lang,
     review = false,
-    preview,
     inline = '',
   }: {
     item: Action
     lang: Lang
     review?: boolean
-    preview?: ReturnType<typeof writePreview>
     inline?: string
   } = $props()
   const zh = $derived(lang === 'zh')
@@ -190,7 +187,7 @@
           : 'Empty file content'}
     </p>
   {:else}
-    <Changes {lang} {item} {preview} />
+    <Changes {lang} {item} />
   {/if}
 {:else if plan}
   <div class="plan"><Markdown text={plan} {lang} /></div>

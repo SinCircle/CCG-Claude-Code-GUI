@@ -1,4 +1,4 @@
-//! Claude Code transcripts. Only recycle_session can move a transcript.
+//! Claude Code transcripts. Only explicit recycle commands can move a transcript.
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -856,7 +856,13 @@ pub async fn session_reference(id: String) -> Result<PathBuf, String> {
 #[tauri::command]
 pub async fn recycle_session(id: String, cwd: String) -> Result<(), String> {
     let root = projects()?;
-    blocking(move || recycle::session(&root, &id, &cwd)).await
+    blocking(move || recycle::sessions(&root, &cwd, recycle::Selection::Session(id))).await
+}
+
+#[tauri::command]
+pub async fn recycle_project(cwd: String, ids: Vec<String>) -> Result<(), String> {
+    let root = projects()?;
+    blocking(move || recycle::sessions(&root, &cwd, recycle::Selection::Project(ids))).await
 }
 
 // A trailing slash explicitly browses a folder, even for directories normally

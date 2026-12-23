@@ -98,11 +98,11 @@ await desktopSmoke(async ({ page, screenshot }) => {
     assert.ok(
       await references.evaluateAll((nodes) =>
         nodes.every((el) => {
-          const style = getComputedStyle(el)
+          const style = getComputedStyle(el.querySelector('.reference-label'))
           return (
             el.classList.contains('file-link') &&
-            style.textDecorationLine === 'underline' &&
-            style.textDecorationThickness === 'auto'
+            style.borderBottomStyle === 'solid' &&
+            style.borderBottomWidth === '1px'
           )
         }),
       ),

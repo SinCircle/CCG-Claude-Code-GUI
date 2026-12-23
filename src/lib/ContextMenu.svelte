@@ -119,7 +119,8 @@
     // Listen in the bubble phase, after xterm has populated its copy buffer.
     const terminal = target.closest('.xterm')
     const field = terminal?.querySelector('textarea') || textField(target)
-    const path = target.closest<HTMLElement>('[data-file-path]')?.dataset.filePath
+    const link = target.closest<HTMLElement>('[data-file-path]')?.dataset
+    const path = link?.filePath
     const selection = window.getSelection()
     const selected =
       !field &&
@@ -174,14 +175,14 @@
       }
     }
     if (path && !selected) {
-      const directory = isDirectoryPath(path)
+      const directory = isDirectoryPath(path) || link.directory === 'true'
       if (directory) {
         add('open-folder', FolderOpen, t('在资源管理器中打开', 'Open in Explorer'), () =>
           app.openDocument(path),
         )
       } else if (!opensExternally(path)) {
         add('preview-file', FileText, t('在侧栏预览', 'Preview in side panel'), () =>
-          app.openDocument(path),
+          app.openDocument(path, Number(link.fileLine) || undefined),
         )
       }
       if (canOpenDocument(path)) {
@@ -326,6 +327,16 @@
           invoke('explore', { cwd }),
         )
         add('copy-path', Copy, t('复制项目路径', 'Copy project path'), write(cwd))
+        if (project)
+          add(
+            'delete-project',
+            Trash2,
+            t('删除项目及全部会话…', 'Delete project and all chats…'),
+            () => app.deleteProject(cwd),
+            '',
+            !app.canRemoveProject(cwd),
+            true,
+          )
       }
       if (saved) {
         add(
@@ -536,8 +547,8 @@
   button.current {
     background: var(--hover);
   }
-  button.current[data-action='delete-session'],
-  button.current[data-action='delete-session'] :global(svg) {
+  button.current[data-action^='delete-'],
+  button.current[data-action^='delete-'] :global(svg) {
     color: var(--red);
   }
   button:focus-visible {

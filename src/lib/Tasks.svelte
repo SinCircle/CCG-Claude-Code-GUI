@@ -123,7 +123,7 @@
     (monitor
       ? t('监控', 'Monitor')
       : job.shell
-        ? t('后台命令', 'Background command')
+        ? t('命令', 'Command')
         : t('后台任务', 'Background task'))}
   {@const canStop = job.live && app.status === 'ready' && (running || job.state === 'paused')}
   {@const summary =
@@ -263,7 +263,11 @@
       {:else if row === 'commands'}
         <SideHeading
           section={monitor ? 'monitor' : 'commands'}
-          title={monitor ? t('监控', 'Monitors') : t('后台命令', 'Background commands')}
+          title={monitor
+            ? t('监控', 'Monitors')
+            : commands.every((job) => job.background)
+              ? t('后台命令', 'Background commands')
+              : t('命令', 'Commands')}
           count={commands.length}
           {separated}
         />

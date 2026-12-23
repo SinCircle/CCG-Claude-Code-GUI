@@ -57,6 +57,17 @@
     sidebar.focusSearch(select)
   }
   const items = $derived(query.trim() ? search(app.sessions, query) : app.sessions)
+  // Decide at exit against the full index. Filtering, pinning and changing
+  // projects can all remove a row from this view without deleting its chat.
+  const savedIds = $derived(new Set(app.allSessions.map((s) => s.id)))
+  function stillListed(id: string) {
+    return !isSavedSession(id) || savedIds.has(id) || ui.tabs.some((tab) => tab.isCurrent(id))
+  }
+  // A section can disappear even while collapsed. Its last rendered member
+  // distinguishes deletion from a filter change after the new list is empty.
+  function removeSection(node: HTMLElement) {
+    return disclose(node, stillListed(node.dataset.firstChat || ''))
+  }
   const regular = $derived(items.filter((s) => !archivedSessions.has(s.id)))
   const archived = $derived(items.filter((s) => archivedSessions.has(s.id)))
   let now = $state(Date.now())
@@ -207,7 +218,12 @@
 
 {#snippet session(s: Session)}
   {@const state = app.sessionState(s.id)}
-  <div class="session sidebar-row" class:active={app.isCurrent(s.id)} class:pointed={s.id === cursor}>
+  <div
+    class="session sidebar-row"
+    class:active={app.isCurrent(s.id)}
+    class:pointed={s.id === cursor}
+    out:disclose={stillListed(s.id)}
+  >
     <button
       class="main"
       data-session-id={s.id}
@@ -316,25 +332,27 @@
 {#snippet project(g: ReturnType<typeof folderRows>)}
   {@const expanded = !collapsed.has(g.key)}
   {@const status = signals(g.visible)}
-  <div class="project sidebar-row" style:--markers={status.count}>
-    <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
-      <span class="folder-icon">
-        <Folder size={15} />
-        <span class="chevron"><ChevronRight size={14} /></span>
-      </span>
-      <span class="ellipsis">{basename(g.cwd) || t('其他', 'Other')}</span>
-      <!-- historyPage keeps active sessions in visible, even past the preview limit. -->
-      {#if !expanded}{@render groupState(status)}{/if}
-    </button>
-    <button class="create" title={t('新会话', 'New chat')} onclick={() => app.enter(g.cwd)}>
-      <SquarePen size={14} />
-    </button>
-  </div>
-  {#if expanded}
-    <div class="project-rows" transition:disclose>
-      {@render pageRows(g, g.oldKey)}
+  <div class="project-group" out:disclose|global={g.visible.some((s) => stillListed(s.id))}>
+    <div class="project sidebar-row" style:--markers={status.count}>
+      <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
+        <span class="folder-icon">
+          <Folder size={15} />
+          <span class="chevron"><ChevronRight size={14} /></span>
+        </span>
+        <span class="ellipsis">{basename(g.cwd) || t('其他', 'Other')}</span>
+        <!-- historyPage keeps active sessions in visible, even past the preview limit. -->
+        {#if !expanded}{@render groupState(status)}{/if}
+      </button>
+      <button class="create" title={t('新会话', 'New chat')} onclick={() => app.enter(g.cwd)}>
+        <SquarePen size={14} />
+      </button>
     </div>
-  {/if}
+    {#if expanded}
+      <div class="project-rows" transition:disclose>
+        {@render pageRows(g, g.oldKey)}
+      </div>
+    {/if}
+  </div>
 {/snippet}
 
 <Sidebar
@@ -379,7 +397,7 @@
   {/if}
   <div class="items" class:flat={mode === 'recents'} bind:this={list} data-count={items.length}>
     {#if dates.pinned.length}
-      <div class="pinned">
+      <div class="pinned" data-first-chat={dates.pinned[0].id} out:removeSection>
         <button
           class="section-heading pinned-heading"
           aria-expanded={pinsOpen}
@@ -418,7 +436,7 @@
       {/if}
     {/if}
     {#if archived.length}
-      <div class="archive">
+      <div class="archive" data-first-chat={archived[0].id} out:removeSection>
         <button
           class="section-heading archive-heading"
           aria-expanded={archiveOpen}

@@ -81,6 +81,84 @@ it('keeps the raw model with an effort-only change when returning to the project
   expect([ui.app.model, ui.app.effort]).toEqual(['provider/alpha[1m]', 'xhigh'])
 })
 
+it('starts a fresh chat with the live mode, raw model and requested effort after pending changes', async () => {
+  const values = new Map([['cf:globalPermission', 'acceptEdits']])
+  const first = await picker(values)
+  const { ui } = await import('./session.svelte')
+  first.status = 'off'
+  await first.enter('D:/Alpha')
+  const previous = ui.app
+  previous.status = 'ready'
+  previous.permission = 'plan'
+  previous.draft.text = 'unrelated draft'
+  previous.toolbar = { model: 'Friendly name', effort: 'Extra high', permission: 'default' }
+  const applied = { model: 'old', effort: 'high' }
+  vi.spyOn(previous, 'control').mockImplementation(async (request) => {
+    if (request.subtype === 'set_model') applied.model = request.model
+    return { applied: { ...applied } }
+  })
+  const pending = previous.configure('model', 'provider/model[1m]')
+  void previous.configure('effort', 'max')
+  const launch = previous.newChat()
+  previous.status = 'off'
+  await Promise.all([launch, pending])
+  for (let i = 0; i < 2; i++) {
+    const chat = ui.app
+    expect(chat).not.toBe(previous)
+    expect([chat.permission, chat.model, chat.effort]).toEqual(['plan', 'provider/model[1m]', 'max'])
+    expect(chat.draft.text).toBe('')
+    await chat.newChat()
+  }
+})
+
+it('never inherits unconfirmed bypass from a CLI mode or a toolbar label', async () => {
+  const first = await picker()
+  const { ui } = await import('./session.svelte')
+  first.status = 'off'
+  await first.enter('D:/Alpha')
+  const previous = ui.app
+  previous.permission = 'bypassPermissions'
+  previous.status = 'ready'
+  vi.spyOn(previous, 'control').mockResolvedValue({ applied: { model: 'provider/raw' } })
+  await previous.syncSettings()
+  previous.status = 'off'
+  await previous.newChat()
+  expect(ui.app.model).toBe('provider/raw')
+  expect(ui.app.permission).toBe('default')
+})
+
+it('keeps CLI defaults until connected and waits for a model queued during effort correction', async () => {
+  const first = await picker()
+  const { ui } = await import('./session.svelte')
+  first.status = 'off'
+  await first.enter('D:/Alpha')
+  await ui.app.newChat()
+  const chat = ui.app
+  expect(chat.permissionLabel).toBe('')
+  chat.status = 'ready'
+  chat.effort = 'max'
+  const applied = { model: 'old', effort: 'low' }
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => (release = resolve))
+  vi.spyOn(chat, 'control').mockImplementation(async (request) => {
+    if (request.subtype === 'apply_flag_settings') {
+      await pending
+      applied.effort = request.settings.effortLevel
+    }
+    if (request.subtype === 'set_model') applied.model = request.model
+    return { applied: { ...applied } }
+  })
+  const refresh = chat.syncSettings()
+  await vi.waitFor(() => expect(chat.configuring).toBe(true))
+  void chat.configure('model', 'new')
+  const next = chat.newChat()
+  expect(ui.app).toBe(chat)
+  chat.status = 'off'
+  release()
+  await Promise.all([refresh, next])
+  expect([ui.app.model, ui.app.effort]).toEqual(['new', 'max'])
+})
+
 it('never restores an unsupported effort or a rejected pending model', async () => {
   const first = await picker()
   const { ui } = await import('./session.svelte')

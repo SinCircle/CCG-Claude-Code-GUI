@@ -30,7 +30,13 @@
     return app.progress.snapshot()
   })
   const duration = $derived(Math.max(0, Math.floor((now - sample.started) / 1000)))
-  const quiet = $derived(Math.floor((now - Math.max(sample.lastOutput, sample.lastHeartbeat)) / 1000))
+  // Compaction and foreground commands can legitimately produce no stream
+  // frames until they return. Detached work does not block the next reply.
+  const quiet = $derived(
+    app.activity === 'compacting' || app.runningCommands.some((command) => !command.background)
+      ? 0
+      : app.progress.quietSeconds(now),
+  )
   const total = $derived(tokens ? count(tokens) + ' tokens' : '')
   const elapsed = $derived(
     duration >= 1 && !(quiet >= 10 && quiet === duration)

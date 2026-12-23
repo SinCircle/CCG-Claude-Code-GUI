@@ -38,7 +38,7 @@
       })
   })
   import Progress from './Progress.svelte'
-  let feed: HTMLElement, content: HTMLElement, dock: HTMLElement
+  let feed: HTMLElement, content: HTMLElement, rail: HTMLElement, dock: HTMLElement
   let pinned = $state(true)
   let lastTop = 0
   let fadedTop = $state(false)
@@ -116,12 +116,17 @@
     edges()
   }
   onMount(() => {
-    const obs = new ResizeObserver(() => {
+    const obs = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === dock)
+          feed.style.setProperty('--dock-height', entry.borderBoxSize[0].blockSize + 'px')
+        if (entry.target === feed) rail.style.insetInline = feed.clientLeft + 'px'
+      }
       if (pinned) bottom()
       else edges()
     })
     obs.observe(content)
-    obs.observe(feed)
+    obs.observe(feed, { box: 'border-box' })
     obs.observe(dock)
     bottom()
     return () => obs.disconnect()
@@ -217,52 +222,53 @@
       {:else}<div class="welcome" out:leaveStatus><Recent /></div>{/if}
       <ActivityBar />
     </div>
-    <div class="dock-rail">
-      <div class="dock" bind:this={dock}>
-        {#if !pinned}<button
-            class="jump secondary"
-            transition:surface={'hint'}
-            aria-label={t('回到底部', 'Scroll to bottom')}
-            onclick={bottom}
-          >
-            <ArrowDown size={16} />
-          </button>{/if}
-        {#if app.queue.length}
-          <div class="queue-slot" transition:disclose>
-            <div class="queue">
-              {#each app.queue as p, i (p)}<div class="row" transition:disclose>
-                  <button class="edit" onclick={() => editQueued(i)}>
-                    <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
-                  </button><button
-                    class="icon"
-                    aria-label={t('移除', 'Remove')}
-                    onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
-                  >
-                    <X size={14} />
-                  </button>
-                </div>{/each}
-            </div>
+  </div>
+  <div class="dock-rail" bind:this={rail}>
+    <div class="dock" bind:this={dock}>
+      {#if !pinned}<button
+          class="jump secondary"
+          transition:surface={'hint'}
+          aria-label={t('回到底部', 'Scroll to bottom')}
+          onclick={bottom}
+        >
+          <ArrowDown size={16} />
+        </button>{/if}
+      {#if app.queue.length}
+        <div class="queue-slot" transition:disclose>
+          <div class="queue">
+            {#each app.queue as p, i (p)}<div class="row" transition:disclose>
+                <button class="edit" onclick={() => editQueued(i)}>
+                  <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
+                </button><button
+                  class="icon"
+                  aria-label={t('移除', 'Remove')}
+                  onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
+                >
+                  <X size={14} />
+                </button>
+              </div>{/each}
           </div>
-        {/if}
-        {#if awaitingApproval && Approval}
-          {#key approvalId}
-            <Approval req={app.approvals[0]} />
-          {/key}
-        {:else if awaitingApproval && approvalError}
-          <div class="input-slot" transition:dockSwap>
-            <p>{approvalError}</p>
-            <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
-          </div>
-        {:else}
-          <div class="input-slot" transition:dockSwap><Composer oncancel={cancelEdit} /></div>
-        {/if}
-      </div>
+        </div>
+      {/if}
+      {#if awaitingApproval && Approval}
+        {#key approvalId}
+          <Approval req={app.approvals[0]} />
+        {/key}
+      {:else if awaitingApproval && approvalError}
+        <div class="input-slot" transition:dockSwap>
+          <p>{approvalError}</p>
+          <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
+        </div>
+      {:else}
+        <div class="input-slot" transition:dockSwap><Composer oncancel={cancelEdit} /></div>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
   .surface {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -280,6 +286,8 @@
     min-height: 0;
     overscroll-behavior: contain;
     scrollbar-gutter: stable both-edges;
+    padding-bottom: var(--dock-height, 0px);
+    scroll-padding-bottom: var(--dock-height, 0px);
   }
   .scroll.pinned {
     overflow-anchor: none;
@@ -293,17 +301,16 @@
       #000 var(--fade)
     );
   }
-  /* Keep the input in the scrollport so it shares both gutters with the
-     transcript and reserves its actual height at the end of the thread. */
+  /* Anchor the controls to the chat pane. Only the transcript scrolls,
+     with its scrollbar extending alongside the whole input area. */
   .dock-rail {
-    position: sticky;
+    position: absolute;
+    inset-inline: 0;
     bottom: 0;
-    flex: none;
     z-index: 2;
     background: var(--bg);
-    overflow-anchor: none;
   }
-  .fadedBottom .dock-rail::before {
+  .fadedBottom + .dock-rail::before {
     content: '';
     position: absolute;
     inset: auto 0 100%;

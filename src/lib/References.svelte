@@ -21,12 +21,14 @@
 </script>
 
 {#snippet content(part: MentionPart)}
-  <ReferenceIcon
-    path={part.path}
-    sessionId={part.sessionId}
-    quote={!!part.quote}
-    {editor}
-  />{part.quote && expanded === part.start ? part.quote.text : part.label}
+  <span class="reference-label">
+    <ReferenceIcon
+      path={part.path}
+      sessionId={part.sessionId}
+      quote={!!part.quote}
+      {editor}
+    />{part.quote && expanded === part.start ? part.quote.text : part.label}
+  </span>
 {/snippet}
 
 {#each parts as part}{#if isReference(part)}

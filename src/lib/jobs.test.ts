@@ -13,6 +13,25 @@ function tool(id: string, name: string) {
   }
 }
 const start = { subtype: 'task_started', task_type: 'local_bash', task_id: 'job1', tool_use_id: 'one' }
+it.each(['PowerShell', 'Bash'])('distinguishes a tracked %s from a detached command', (name) => {
+  const index = new JobIndex()
+  const events = [tool('one', name)]
+  let tasks = updateTasks({}, { ...start, is_backgrounded: false })
+  const current = () => index.update(events, tasks)[0]
+  expect(current()).toMatchObject({ shell: true, live: true, background: false })
+  tasks = updateTasks(tasks, { subtype: 'task_progress', task_id: 'job1', summary: 'Counting' })
+  expect(current().background).toBe(false)
+  tasks = updateTasks(tasks, {
+    subtype: 'background_tasks_changed',
+    tasks: [{ task_id: 'job1', task_type: 'local_bash' }],
+  })
+  expect(current()).toMatchObject({ toolUseId: 'one', background: true })
+  tasks = updateTasks(tasks, { subtype: 'background_tasks_changed', tasks: [] })
+  expect(current().state).not.toBe('running')
+  tasks = updateTasks({}, { ...start, is_backgrounded: true })
+  expect(current().background).toBe(true)
+})
+
 it('keeps native Monitor, shell and agents separate even when titles and task types coincide', () => {
   const index = new JobIndex()
   const events = [tool('one', 'Monitor'), tool('two', 'Bash'), tool('three', 'Agent')]
@@ -70,7 +89,7 @@ it('links a shell snapshot without a tool ID by its launch receipt, without revi
   expect(index.update(events, {})).toEqual([])
   const tasks = { shell: { task_type: 'local_bash', task_id: 'shell' } }
   expect(index.update(events, tasks)).toMatchObject([
-    { id: 'shell', toolUseId: 'one', state: 'running', title: 'Check project' },
+    { id: 'shell', toolUseId: 'one', state: 'running', title: 'Check project', background: true },
   ])
 })
 

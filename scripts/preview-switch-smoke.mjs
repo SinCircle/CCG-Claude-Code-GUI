@@ -36,246 +36,255 @@ try {
   const url = server.resolvedUrls.local[0]
   // Headless GPU warm-up can skip a whole 180 ms transition on the first paint.
   browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-gpu'] })
-  for (const expanded of [false, true])
-    for (const reducedMotion of ['no-preference', 'reduce']) {
-      const page = await browser.newPage({ reducedMotion, viewport: { width: 740, height: 640 } })
-      const errors = []
-      page.on('pageerror', (e) => errors.push(e.message))
-      page.setDefaultTimeout(12000)
-      await page.route('**/*', (route) =>
-        route.request().url().startsWith(url) ? route.continue() : route.abort(),
-      )
-      await page.goto(url)
-      await page.locator('.timeline').waitFor({ state: 'attached' })
-      const before = Array.from({ length: 7 }, (_, i) => 'const first' + i + ' = ' + i).join('\n')
-      const after = 'const second = 2'
-      await page.evaluate(async (content) => {
-        const { ui } = await import('/src/lib/session.svelte.ts')
-        const earlier = Array.from({ length: 24 }, (_, i) => {
-          const id = 'read-' + i
-          return { type: 'tool_use', id, name: 'Read', input: { file_path: id + '.ts' } }
-        })
-        ui.app.events = [
-          { type: 'user', message: { content: 'Write two files' } },
-          { type: 'assistant', message: { content: earlier } },
-          {
-            type: 'user',
-            message: {
-              content: earlier.map(({ id }) => ({
-                type: 'tool_result',
-                tool_use_id: id,
-                content: 'ok',
-              })),
-            },
-          },
-          {
-            type: 'assistant',
-            message: {
-              content: [
-                { type: 'tool_use', name: 'Write', id: 'a', input: { file_path: 'first.ts', content } },
-              ],
-            },
-          },
-        ]
-      }, before)
-      await page.locator('.preview-frame .changes.compact').waitFor()
-      if (expanded) {
-        await page.locator('.summary.live').click()
-        await page.locator('.preview-frame .changes:not(.compact)').waitFor()
-      }
-      await page.waitForFunction(() => {
-        const frame = document.querySelector('.preview-frame')
-        return frame?.offsetHeight > 100 && !frame.getAnimations({ subtree: true }).length
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    const page = await browser.newPage({ reducedMotion, viewport: { width: 740, height: 640 } })
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.setDefaultTimeout(12000)
+    await page.route('**/*', (route) =>
+      route.request().url().startsWith(url) ? route.continue() : route.abort(),
+    )
+    await page.goto(url)
+    await page.locator('.timeline').waitFor({ state: 'attached' })
+    const before = Array.from({ length: 7 }, (_, i) => 'const first' + i + ' = ' + i).join('\n')
+    const after = 'const second = 2'
+    await page.evaluate(async (content) => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      const earlier = Array.from({ length: 24 }, (_, i) => {
+        const id = 'read-' + i
+        return { type: 'tool_use', id, name: 'Read', input: { file_path: id + '.ts' } }
       })
-      if (expanded) {
-        const gap = await page
-          .locator('.fold-body')
-          .evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
-        assert.ok(gap <= 1, 'A mounted file preview must also open at the newest tools: ' + gap)
-      }
-
-      const samples = await page.evaluate(async (content) => {
-        const { ui } = await import('/src/lib/session.svelte.ts')
-        const app = ui.app
-        const original = document.querySelector('.preview-frame')
-        const frames = []
-        let stage = 'initial'
-        const sample = () => {
-          const all = document.querySelectorAll('.preview-frame')
-          const frame = all[0]
-          const lines = frame?.querySelector('.lines')
-          frames.push({
-            stage,
-            stable: all.length === 1 && frame === original && !frame.inert,
-            height: frame?.getBoundingClientRect().height,
-            frameOpacity: frame && Number(getComputedStyle(frame).opacity),
-            inkOpacity: lines && Number(getComputedStyle(lines).opacity),
-            name: document.querySelector('.summary.live .filename')?.innerText,
-            code: lines && [...lines.querySelectorAll('code')].map((el) => el.textContent).join('\n'),
-          })
-        }
-        const stream = (type, fields) => ({ type: 'stream_event', event: { type, index: 0, ...fields } })
-        const delta = (partial_json) =>
-          stream('content_block_delta', { delta: { type: 'input_json_delta', partial_json } })
-        // Sample actual paints, including the interval before the new file has any lines.
-        let raf
-        const watch = () => {
-          sample()
-          raf = requestAnimationFrame(watch)
-        }
-        const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-        watch()
-        stage = 'empty'
-        app.events = [
-          ...app.events,
-          {
-            type: 'user',
-            message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }] },
+      ui.app.events = [
+        { type: 'user', message: { content: 'Write two files' } },
+        { type: 'assistant', message: { content: earlier } },
+        {
+          type: 'user',
+          message: {
+            content: earlier.map(({ id }) => ({
+              type: 'tool_result',
+              tool_use_id: id,
+              content: 'ok',
+            })),
           },
-          stream('message_start', { message: { id: 'next' } }),
-          stream('content_block_start', {
-            content_block: { type: 'tool_use', name: 'Write', id: 'b', input: {} },
-          }),
-        ]
-        await delay(100)
-        stage = 'path'
-        app.events = [...app.events, delta('{"file_path":"second.ts",')]
-        await delay(100)
-        stage = 'body'
-        app.events = [...app.events, delta('"content":' + JSON.stringify(content) + '}')]
-        await delay(420)
-        cancelAnimationFrame(raf)
+        },
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              { type: 'tool_use', name: 'Write', id: 'a', input: { file_path: 'first.ts', content } },
+            ],
+          },
+        },
+      ]
+    }, before)
+    await page.locator('.preview-frame .changes.compact').waitFor()
+    await page.waitForFunction(() => {
+      const frame = document.querySelector('.preview-frame')
+      return frame?.offsetHeight > 100 && !frame.getAnimations({ subtree: true }).length
+    })
+    const samples = await page.evaluate(async (content) => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      const app = ui.app
+      const original = document.querySelector('.preview-frame')
+      const frames = []
+      let stage = 'initial'
+      const sample = () => {
+        const all = document.querySelectorAll('.preview-frame')
+        const frame = all[0]
+        const lines = frame?.querySelector('.lines')
+        frames.push({
+          stage,
+          stable: all.length === 1 && frame === original && !frame.inert,
+          height: frame?.getBoundingClientRect().height,
+          frameOpacity: frame && Number(getComputedStyle(frame).opacity),
+          inkOpacity: lines && Number(getComputedStyle(lines).opacity),
+          name: document.querySelector('.summary.live .filename')?.innerText,
+          code: lines && [...lines.querySelectorAll('code')].map((el) => el.textContent).join('\n'),
+        })
+      }
+      const stream = (type, fields) => ({ type: 'stream_event', event: { type, index: 0, ...fields } })
+      const delta = (partial_json) =>
+        stream('content_block_delta', { delta: { type: 'input_json_delta', partial_json } })
+      // Sample actual paints, including the interval before the new file has any lines.
+      let raf
+      const watch = () => {
         sample()
-        return frames
-      }, after)
-
-      assert.deepEqual(errors, [])
-      assert.ok(samples.some((s) => s.stage === 'empty') && samples.some((s) => s.stage === 'path'))
-      let next = false
-      for (const s of samples) {
-        assert.ok(
-          s.stable && s.height > 0 && s.frameOpacity >= 0.99 && s.inkOpacity > 0.5,
-          JSON.stringify(s),
-        )
-        next ||= s.stage === 'body' && s.name === 'second.ts'
-        assert.equal(s.name, next ? 'second.ts' : 'first.ts', JSON.stringify(s))
-        assert.equal(s.code, next ? after : before, JSON.stringify(s))
+        raf = requestAnimationFrame(watch)
       }
-      assert.ok(next, 'Second file never appeared')
-      const start = samples[0].height
-      const end = samples.at(-1).height
-      assert.ok(start > end + 80)
-      const intermediate = new Set(
-        samples.filter((s) => s.height < start - 1 && s.height > end + 1).map((s) => s.height),
+      const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      watch()
+      stage = 'empty'
+      app.events = [
+        ...app.events,
+        {
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }] },
+        },
+        stream('message_start', { message: { id: 'next' } }),
+        stream('content_block_start', {
+          content_block: { type: 'tool_use', name: 'Write', id: 'b', input: {} },
+        }),
+      ]
+      await delay(100)
+      stage = 'path'
+      app.events = [...app.events, delta('{"file_path":"second.ts",')]
+      await delay(100)
+      stage = 'body'
+      app.events = [...app.events, delta('"content":' + JSON.stringify(content) + '}')]
+      await delay(420)
+      cancelAnimationFrame(raf)
+      sample()
+      return frames
+    }, after)
+
+    assert.deepEqual(errors, [])
+    assert.ok(samples.some((s) => s.stage === 'empty') && samples.some((s) => s.stage === 'path'))
+    let next = false
+    for (const s of samples) {
+      assert.ok(
+        s.stable && s.height > 0 && s.frameOpacity >= 0.99 && s.inkOpacity > 0.5,
+        JSON.stringify(s),
       )
-      assert.ok(samples.every((s) => s.height >= end - 1 && s.height <= start + 1))
-      if (reducedMotion === 'reduce') {
-        assert.equal(intermediate.size, 0)
-        assert.ok(samples.every((s) => s.inkOpacity === 1))
-      } else {
-        assert.ok(intermediate.size >= 2, 'Height jumped between files')
-        assert.ok(
-          samples.some((s) => s.inkOpacity < 0.98),
-          'Missing transition on the new lines',
-        )
-      }
-      console.log(reducedMotion, {
-        expanded,
-        frames: samples.length,
-        start,
-        end,
-        intermediate: intermediate.size,
-      })
-      if (expanded) {
-        for (const height of [640, 487]) {
-          await page.setViewportSize({ width: 740, height })
-          const group = page.locator('.timeline > section')
-          const layout = await group.evaluate((node) => {
-            const head = node.querySelector('.summary')
-            const body = node.querySelector('.fold-body')
-            const top = head.getBoundingClientRect().top
-            body.scrollTop = body.scrollHeight
-            return {
-              height: node.getBoundingClientRect().height,
-              headerShift: head.getBoundingClientRect().top - top,
-              scroll: body.scrollTop,
-              overscroll: getComputedStyle(body).overscrollBehaviorY,
-            }
-          })
-          assert.ok(Math.abs(layout.height - height / 2) < 1)
-          assert.equal(layout.headerShift, 0)
-          assert.ok(layout.scroll > 0)
-          assert.equal(layout.overscroll, 'auto')
-        }
-        // Give the outer transcript room to scroll in both directions.
-        const body = page.locator('.timeline > section > .fold-body')
-        const beforeWheel = await body.evaluate((el) => {
-          const outer = document.getElementById('app')
-          outer.style.cssText = 'height: 100dvh; overflow-y: auto; display: block'
-          el.closest('.timeline').style.paddingBlock = '100dvh'
-          el.scrollTop = 0
-          el.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' })
-          return outer.scrollTop
-        })
-        assert.ok(beforeWheel > 100)
-        await body.hover({ position: { x: 40, y: 30 } })
-        await page.mouse.wheel(0, -100)
-        await page.waitForFunction((top) => document.getElementById('app').scrollTop < top, beforeWheel)
-        assert.equal(await body.evaluate((el) => el.scrollTop), 0)
-
-        // Complete this turn and open a plain live list alongside the old process.
-        await page.evaluate(async () => {
-          const { ui } = await import('/src/lib/session.svelte.ts')
-          const reads = ui.app.events[1].message.content.map((item) => ({
-            ...item,
-            id: 'new-' + item.id,
-          }))
-          ui.app.events = [
-            ...ui.app.events.slice(0, 3),
-            { type: 'result', result: 'Done' },
-            { type: 'user', message: { content: 'Read again' } },
-            { type: 'assistant', message: { content: reads } },
-          ]
-        })
-        await page.locator('.preview-frame').waitFor({ state: 'detached' })
-        await page.locator('.process > .summary').waitFor()
-        await page.keyboard.press('Control+o')
-        const live = page.locator('.summary.live + .fold-body')
-        await live.waitFor()
-        await page.waitForFunction(() =>
-          [...document.querySelectorAll('.fold-body')].every((el) => !el.getAnimations().length),
-        )
-        assert.equal(await page.locator('.process-body').evaluate((el) => el.scrollTop), 0)
-        await checkToolArrival(live, reducedMotion)
-        const start = await live.evaluate((el) => {
-          const initial = el.scrollTop
-          el.scrollTop = 60
-          return { initial, max: el.scrollHeight - el.clientHeight }
-        })
-        assert.ok(start.initial > 0 && Math.abs(start.max - start.initial) <= 1, JSON.stringify(start))
-        await page.evaluate(async () => {
-          const { ui } = await import('/src/lib/session.svelte.ts')
-          const item = { type: 'tool_use', id: 'more', name: 'Read', input: { file_path: 'more.ts' } }
-          ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: [item] } }]
-        })
-        await live.getByText('more.ts', { exact: true }).waitFor({ state: 'attached' })
-        assert.equal(await live.evaluate((el) => el.scrollTop), 60)
-        const header = page.locator('.summary.live')
-        await header.click()
-        await live.waitFor({ state: 'detached' })
-        const reopened = await header.evaluate(async (button) => {
-          button.click()
-          await new Promise(requestAnimationFrame)
-          return button.nextElementSibling.scrollTop
-        })
-        assert.ok(reopened > start.initial, 'Reopening should start at the newest rows on frame one')
-        await header.click()
-        await live.waitFor({ state: 'detached' })
-        await checkImageDisclosure(page, reducedMotion)
-        assert.deepEqual(errors, [])
-      }
-      await page.close()
+      next ||= s.stage === 'body' && s.name === 'second.ts'
+      assert.equal(s.name, next ? 'second.ts' : 'first.ts', JSON.stringify(s))
+      assert.equal(s.code, next ? after : before, JSON.stringify(s))
     }
+    assert.ok(next, 'Second file never appeared')
+    const start = samples[0].height
+    const end = samples.at(-1).height
+    assert.ok(start > end + 80)
+    const intermediate = new Set(
+      samples.filter((s) => s.height < start - 1 && s.height > end + 1).map((s) => s.height),
+    )
+    assert.ok(samples.every((s) => s.height >= end - 1 && s.height <= start + 1))
+    if (reducedMotion === 'reduce') {
+      assert.equal(intermediate.size, 0)
+      assert.ok(samples.every((s) => s.inkOpacity === 1))
+    } else {
+      assert.ok(intermediate.size >= 2, 'Height jumped between files')
+      assert.ok(
+        samples.some((s) => s.inkOpacity < 0.98),
+        'Missing transition on the new lines',
+      )
+    }
+    console.log(reducedMotion, {
+      frames: samples.length,
+      start,
+      end,
+      intermediate: intermediate.size,
+    })
+    const toggle = page.locator('.summary.live')
+    const list = page.locator('.summary.live + .fold-body')
+    await toggle.click()
+    await list.locator('.items').waitFor()
+    await page.waitForFunction(() => !document.querySelector('.fold-body').getAnimations().length)
+    assert.equal(await list.locator('.tool').count(), 26)
+    assert.equal(await list.locator('.preview-frame').count(), 0)
+    const gap = await list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+    assert.ok(Math.abs(gap) <= 1, 'The newest tool must be visible: ' + gap)
+    const row = list.locator('.tool').last()
+    await row.getByText('second.ts', { exact: true }).waitFor()
+    await row.locator('button.line').click()
+    await row.locator('.changes:not(.compact)').waitFor()
+    assert.equal(await list.locator('.preview-frame').count(), 1)
+    assert.equal(await row.locator('.changes code').first().textContent(), after)
+    await toggle.click()
+    await list.locator('.changes.compact').waitFor()
+    await toggle.click()
+    await list.locator('.items').waitFor()
+    assert.equal(await list.locator('.preview-frame').count(), 0)
+    await page.waitForFunction(() => !document.querySelector('.fold-body').getAnimations().length)
+    for (const height of [640, 487]) {
+      await page.setViewportSize({ width: 740, height })
+      const group = page.locator('.timeline > section')
+      const layout = await group.evaluate((node) => {
+        const head = node.querySelector('.summary')
+        const body = node.querySelector('.fold-body')
+        const top = head.getBoundingClientRect().top
+        body.scrollTop = body.scrollHeight
+        return {
+          height: node.getBoundingClientRect().height,
+          headerShift: head.getBoundingClientRect().top - top,
+          scroll: body.scrollTop,
+          overscroll: getComputedStyle(body).overscrollBehaviorY,
+        }
+      })
+      assert.ok(Math.abs(layout.height - height / 2) < 1)
+      assert.equal(layout.headerShift, 0)
+      assert.ok(layout.scroll > 0)
+      assert.equal(layout.overscroll, 'auto')
+    }
+    // Give the outer transcript room to scroll in both directions.
+    const body = page.locator('.timeline > section > .fold-body')
+    const beforeWheel = await body.evaluate((el) => {
+      const outer = document.getElementById('app')
+      outer.style.cssText = 'height: 100dvh; overflow-y: auto; display: block'
+      el.closest('.timeline').style.paddingBlock = '100dvh'
+      el.scrollTop = 0
+      el.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' })
+      return outer.scrollTop
+    })
+    assert.ok(beforeWheel > 100)
+    await body.hover({ position: { x: 40, y: 30 } })
+    await page.mouse.wheel(0, -100)
+    await page.waitForFunction((top) => document.getElementById('app').scrollTop < top, beforeWheel)
+    assert.equal(await body.evaluate((el) => el.scrollTop), 0)
+
+    // Complete this turn and open a plain live list alongside the old process.
+    await page.evaluate(async () => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      const reads = ui.app.events[1].message.content.map((item) => ({
+        ...item,
+        id: 'new-' + item.id,
+      }))
+      ui.app.events = [
+        ...ui.app.events.slice(0, 3),
+        { type: 'result', result: 'Done' },
+        { type: 'user', message: { content: 'Read again' } },
+        { type: 'assistant', message: { content: reads } },
+      ]
+    })
+    await page.locator('.preview-frame').waitFor({ state: 'detached' })
+    await page.locator('.process > .summary').waitFor()
+    await page.keyboard.press('Control+o')
+    const live = page.locator('.summary.live + .fold-body')
+    await live.waitFor()
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('.fold-body')].every((el) => !el.getAnimations().length),
+    )
+    assert.equal(await page.locator('.process-body').evaluate((el) => el.scrollTop), 0)
+    await checkToolArrival(live, reducedMotion)
+    const scrolled = await live.evaluate((el) => {
+      const initial = el.scrollTop
+      el.scrollTop = 60
+      return { initial, max: el.scrollHeight - el.clientHeight }
+    })
+    assert.ok(
+      scrolled.initial > 0 && Math.abs(scrolled.max - scrolled.initial) <= 1,
+      JSON.stringify(scrolled),
+    )
+    await page.evaluate(async () => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      const item = { type: 'tool_use', id: 'more', name: 'Read', input: { file_path: 'more.ts' } }
+      ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: [item] } }]
+    })
+    await live.getByText('more.ts', { exact: true }).waitFor({ state: 'attached' })
+    assert.equal(await live.evaluate((el) => el.scrollTop), 60)
+    const header = page.locator('.summary.live')
+    await header.click()
+    await live.waitFor({ state: 'detached' })
+    const reopened = await header.evaluate(async (button) => {
+      button.click()
+      await new Promise(requestAnimationFrame)
+      return button.nextElementSibling.scrollTop
+    })
+    assert.ok(reopened > scrolled.initial, 'Reopening should start at the newest rows on frame one')
+    await header.click()
+    await live.waitFor({ state: 'detached' })
+    await checkImageDisclosure(page, reducedMotion)
+    assert.deepEqual(errors, [])
+    await page.close()
+  }
 } finally {
   await browser?.close()
   await server?.close()
@@ -289,7 +298,8 @@ async function checkToolArrival(live, motion) {
     const previous = [...list.querySelectorAll('.tool')]
     const height = list.offsetHeight
     const call = { type: 'tool_use', id: 'added', name: 'Read', input: { file_path: 'added.ts' } }
-    ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: [call] } }]
+    const thought = { type: 'thinking', thinking: 'Check one more file' }
+    ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: [thought, call] } }]
     const steps = new Set()
     const start = performance.now()
     do {
@@ -329,7 +339,7 @@ async function checkToolArrival(live, motion) {
   await live.locator('.tool').last().locator('.preview-frame').waitFor({ state: 'detached' })
 
   // A reader can return to the bottom with an earlier result still open.
-  // A Write preview also changes height above the list during a handoff.
+  // Incoming writes stay in order and never open their output automatically.
   const gaps = await live.evaluate(async (body) => {
     const { ui } = await import('/src/lib/session.svelte.ts')
     const gap = () => body.scrollHeight - body.clientHeight - body.scrollTop
@@ -350,8 +360,9 @@ async function checkToolArrival(live, motion) {
     earlier.click()
     await settle()
     await add('preview', 'const n = 1\n'.repeat(10))
-    const preview = body.querySelector('.preview-frame .changes')
-    if (!preview) throw Error('Missing write preview')
+    if (body.querySelector('.preview-frame')) throw Error('Write opened its own preview')
+    if (!body.querySelector('.items > :last-child').textContent.includes('preview.ts'))
+      throw Error('Current Write missing from the tool list')
     const handoff = await add('after-write')
     return { closed, resumed, handoff }
   })
@@ -409,7 +420,7 @@ async function checkImageDisclosure(page, motion) {
       else if (action === 'summary') node.querySelector('.summary').click()
       else if (action === 'image') window.deliver()
       else {
-        ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
+        ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: 'Done' } }]
       }
       const start = performance.now()
       do {
@@ -425,7 +436,16 @@ async function checkImageDisclosure(page, motion) {
   }
   await trace(body, 'toggle')
   assert.ok(await body.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1))
-  const detail = body.locator('.items .tool').last()
+  assert.equal(await body.locator('.preview-frame').count(), 0)
+  assert.equal(await body.locator('.items .tool').count(), 26)
+  const snapshot = body.locator('.items .tool').last()
+  await snapshot.locator('button.line').click()
+  await snapshot.locator('img').waitFor()
+  assert.equal(await body.locator('.preview-frame').count(), 1)
+  assert.equal(await body.locator('img').count(), 1)
+  await snapshot.locator('button.line').click()
+  await snapshot.locator('.preview-frame').waitFor({ state: 'detached' })
+  const detail = body.locator('.items .tool').filter({ hasText: 'sample24.png' })
   await detail.locator('button.line').click()
   await page.waitForFunction(() => !!window.deliver)
   await detail.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
@@ -433,14 +453,22 @@ async function checkImageDisclosure(page, motion) {
   // An open detail must not hold the enclosing list in place as it closes.
   await trace(body, 'toggle')
   assert.equal(await header.getAttribute('aria-expanded'), 'false')
+  await body.locator('.compact img').waitFor()
 
-  // Finishing replaces the live rows with a new summary, even without a click.
+  // The reply folds the tools before its receipt. Receiving the final duration
+  // must not collapse a summary the reader has already reopened.
   await trace(body, 'toggle')
-  await trace(page.locator('.timeline'), 'finish')
+  await trace(page.locator('.timeline'), 'report')
   const summary = page.locator('.process > .summary')
-  assert.equal((await summary.innerText()).trim(), 'Worked for 5s')
+  assert.equal(await summary.getAttribute('aria-expanded'), 'false')
   assert.equal(await page.locator('.timeline > section').count(), 1)
   assert.equal(await page.locator('.fold-body').count(), 0)
   await trace(page.locator('.process'), 'summary')
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
+  })
+  await summary.filter({ hasText: 'Worked for 5s' }).waitFor()
+  assert.equal(await summary.getAttribute('aria-expanded'), 'true')
   await trace(page.locator('.process'), 'summary')
 }

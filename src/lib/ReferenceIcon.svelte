@@ -57,22 +57,13 @@
 </span>
 
 <style>
-  /* The same two figure spaces carry the underline beneath the glyph in
-     every surface. Generated spaces stay out of copied message text. */
+  /* Reserve the same icon width as the editor without adding clipboard text. */
   .reference-icon {
     white-space: nowrap;
     pointer-events: none;
   }
-  /* Match the selected text's line box and continue the link underline. */
   .reference-icon[data-slot] {
     display: inline-block;
-    text-decoration: inherit;
-    text-underline-offset: inherit;
-  }
-  /* WebView2 paints selected text decorations in the foreground color.
-     The generated spacing under the SVG is outside that native selection. */
-  .reference-icon:global([data-selected]) {
-    text-decoration-color: currentColor;
   }
   .reference-icon::after {
     content: attr(data-slot);

@@ -7,8 +7,15 @@ import { invoke } from '@tauri-apps/api/core'
 import { basename } from '../claude'
 import ReferenceIcon from '../ReferenceIcon.svelte'
 import { fileGlyph } from '../FileIcon.svelte'
+import { extension, isDirectoryPath } from '../documentTypes'
 import type { Lang } from './feed'
-import { inlineImagePath, localFile, projectImage, proseFiles } from './fileLinks'
+import {
+  fileReference,
+  inlineImagePath,
+  projectImage,
+  proseFiles,
+  type FileReference,
+} from './fileLinks'
 import { proseMotion } from './proseMotion'
 import { repairFences } from './fences'
 
@@ -56,18 +63,11 @@ function math(level: 'block' | 'inline'): TokenizerAndRendererExtension {
   }
 }
 
-function fileButton(path: string) {
+function fileButton({ path, line, suffix = '' }: FileReference) {
   const attr = escape(path)
-  const name = escape(basename(path))
-  return (
-    '<button type="button" class="file-link" data-file-path="' +
-    attr +
-    '" title="' +
-    attr +
-    '">' +
-    name +
-    '</button>'
-  )
+  const at = line ? ` data-file-line="${line}"` : ''
+  const label = escape(basename(path) + suffix)
+  return `<button type="button" class="file-link" data-file-path="${attr}"${at} title="${attr}${escape(suffix)}">${label}</button>`
 }
 
 // Markdown splits "\.config" and "\_notes" into escapes. Rejoin just the
@@ -89,10 +89,9 @@ function preserveSeparators(tokens: Token[]) {
       if (tokens[j].type !== 'escape' && tokens[j].type !== 'text') break
       raw += tokens[j].raw
     }
-    const match = proseFiles(raw).find(({ index, path }) => index < start && index + path.length > start)
+    const match = proseFiles(raw).find(({ index, end }) => index < start && end > start)
     if (!match) continue
-    while (tokens[i] && prev.text.length < match.index + match.path.length)
-      prev.text += tokens.splice(i, 1)[0].raw
+    while (tokens[i] && prev.text.length < match.end) prev.text += tokens.splice(i, 1)[0].raw
   }
 }
 
@@ -118,12 +117,14 @@ export function createParser(zh: boolean) {
         return escape(text)
       },
       image({ href, text }) {
-        const path = !insideLink && localFile(href, true)
-        return path && inlineImagePath(path) ? fileButton(path) : escape(text || (zh ? '图片' : 'Image'))
+        const ref = !insideLink && fileReference(href, true)
+        return ref && inlineImagePath(ref.path)
+          ? fileButton(ref)
+          : escape(text || (zh ? '图片' : 'Image'))
       },
       codespan({ text }) {
-        const path = !insideLink && localFile(text)
-        return path ? fileButton(path) : false
+        const ref = !insideLink && fileReference(text)
+        return ref ? fileButton(ref) : false
       },
       text(token) {
         if (insideLink || token.type !== 'text' || token.tokens || token.escaped) return false
@@ -132,15 +133,15 @@ export function createParser(zh: boolean) {
         const render = (text: string) => plain.text({ ...token, text })
         let html = ''
         let cursor = 0
-        for (const { index, path } of files) {
-          html += render(token.text.slice(cursor, index)) + fileButton(path)
-          cursor = index + path.length
+        for (const ref of files) {
+          html += render(token.text.slice(cursor, ref.index)) + fileButton(ref)
+          cursor = ref.end
         }
         return html + render(token.text.slice(cursor))
       },
       link({ tokens, href }) {
-        const path = localFile(href, true)
-        if (path) return fileButton(path)
+        const ref = fileReference(href, true)
+        if (ref) return fileButton(ref)
         insideLink = true
         try {
           const text = this.parser.parseInline(tokens)
@@ -176,20 +177,27 @@ const parsers = { zh: createParser(true), en: createParser(false) }
 // Keep SVG out of the untrusted Markdown grammar. Capture the editor's
 // static markup once per glyph, never per path or streaming chunk.
 const icons = new Map<ReturnType<typeof fileGlyph>, Node>()
+function referenceIcon(path: string) {
+  const glyph = fileGlyph(path)
+  let icon = icons.get(glyph)
+  if (!icon) {
+    const target = document.createElement('span')
+    const instance = mount(ReferenceIcon, { target, props: { path } })
+    icon = target.firstElementChild!.cloneNode(true)
+    void unmount(instance)
+    icons.set(glyph, icon)
+  }
+  return icon.cloneNode(true)
+}
+
 function decorateLinks(clean: DocumentFragment) {
   for (const link of clean.querySelectorAll<HTMLElement>('button.file-link[data-file-path],a[href]')) {
     const path = link.dataset.filePath ?? link.getAttribute('href')!
-    const glyph = fileGlyph(path)
-    let icon = icons.get(glyph)
-    if (!icon) {
-      const target = document.createElement('span')
-      const instance = mount(ReferenceIcon, { target, props: { path } })
-      icon = target.firstElementChild!.cloneNode(true)
-      void unmount(instance)
-      icons.set(glyph, icon)
-    }
     link.classList.add('file-link')
-    link.prepend(icon.cloneNode(true))
+    const label = document.createElement('span')
+    label.className = 'reference-label'
+    label.append(referenceIcon(path), ...link.childNodes)
+    link.append(label)
   }
 }
 
@@ -240,6 +248,7 @@ function formatMessage(text: string, lang: Lang): DocumentFragment {
         'align',
         'title',
         'data-file-path',
+        'data-file-line',
       ],
       // A drive letter looks like a URI scheme. Only this inert, renderer-owned
       // attribute may contain one. Keep href and other attributes restricted.
@@ -283,14 +292,19 @@ function updateText(node: Text, text: string) {
 
 type Message = { lang: Lang; text: string; streaming?: boolean; cwd?: string }
 
-// The Markdown parser never supplies an img src. Only after the reply has
-// settled and its file link is visible can a bounded project-local read start.
-function inlineImages(node: HTMLElement, { cwd, lang, streaming }: Message) {
+// Only inspect visible links in settled replies. Ambiguous paths need just
+// metadata. Inline images still require a bounded project-local read.
+function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
   if (streaming || !cwd) return
-  const slots = new Map<Element, ChildNode>()
+  const slots = new Map<Element, ChildNode | null>()
   for (const link of node.querySelectorAll<HTMLElement>('button.file-link[data-file-path]')) {
     const path = link.dataset.filePath
-    if (!path || !inlineImagePath(path)) continue
+    if (!path || isDirectoryPath(path) || /^[\\/]/.test(path)) continue
+    if (!extension(path)) {
+      slots.set(link, null)
+      continue
+    }
+    if (!inlineImagePath(path)) continue
     // A zero-size slot keeps asynchronously decoded images in document order,
     // after their paragraph (including any punctuation after the filename).
     const slot = document.createComment('')
@@ -300,6 +314,17 @@ function inlineImages(node: HTMLElement, { cwd, lang, streaming }: Message) {
     slots.set(link, slot)
   }
   if (!slots.size) return
+  async function checkFolders(links: HTMLElement[]) {
+    const paths = [...new Set(links.map((link) => link.dataset.filePath!))]
+    const folders = new Set(await invoke<string[]>('document_directories', { cwd, paths }))
+    for (const link of links) {
+      const path = link.dataset.filePath!
+      if (!slots.has(link) || !node.contains(link) || !folders.has(path)) continue
+      // Keep the selection, label and original clipboard path intact.
+      link.dataset.directory = 'true'
+      link.querySelector('.reference-icon')?.replaceChildren(...referenceIcon(path + '/').childNodes)
+    }
+  }
   async function load(link: HTMLElement, slot: ChildNode) {
     const path = link.dataset.filePath!
     const src = await projectImage(cwd, path)
@@ -320,17 +345,21 @@ function inlineImages(node: HTMLElement, { cwd, lang, streaming }: Message) {
     slots.set(link, preview)
   }
   const observer = new IntersectionObserver((entries) => {
+    const ambiguous: HTMLElement[] = []
     for (const { target, isIntersecting } of entries) {
       const slot = slots.get(target)
-      if (!isIntersecting || !slot || !node.contains(target)) continue
+      if (!isIntersecting || slot === undefined || !node.contains(target)) continue
       observer.unobserve(target)
-      void load(target as HTMLElement, slot).catch(() => slot.remove())
+      if (slot) void load(target as HTMLElement, slot).catch(() => slot.remove())
+      else ambiguous.push(target as HTMLElement)
     }
+    for (let i = 0; i < ambiguous.length; i += 128)
+      void checkFolders(ambiguous.slice(i, i + 128)).catch(() => {})
   })
   for (const link of slots.keys()) observer.observe(link)
   return () => {
     observer.disconnect()
-    slots.forEach((slot) => slot.remove())
+    slots.forEach((slot) => slot?.remove())
     slots.clear()
   }
 }
@@ -489,17 +518,17 @@ export function enhance(node: HTMLElement, options: Message) {
   node.addEventListener('click', activate)
   node.addEventListener('auxclick', activate)
   render(options.streaming)
-  let clearImages = inlineImages(node, options)
+  let clearLinks = observeLinks(node, options)
   return {
     update(next: typeof options) {
       const prior = options
       options = next
-      const unchanged = prior.text === next.text && prior.lang === next.lang
-      if (unchanged && prior.cwd === next.cwd && prior.streaming === next.streaming) return
-      clearImages?.()
+      const unchanged = prior.text === next.text && prior.lang === next.lang && prior.cwd === next.cwd
+      if (unchanged && prior.streaming === next.streaming) return
+      clearLinks?.()
       if (unchanged) {
         if (!next.streaming) motion?.finish()
-        clearImages = inlineImages(node, options)
+        clearLinks = observeLinks(node, options)
         return
       }
       const append =
@@ -511,12 +540,12 @@ export function enhance(node: HTMLElement, options: Message) {
         motion = undefined
       }
       render(append)
-      clearImages = inlineImages(node, options)
+      clearLinks = observeLinks(node, options)
       if (!next.streaming) motion?.finish()
     },
     destroy() {
       disposed = true
-      clearImages?.()
+      clearLinks?.()
       motion?.destroy()
       node.removeEventListener('click', activate)
       node.removeEventListener('auxclick', activate)

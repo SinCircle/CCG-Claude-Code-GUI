@@ -84,11 +84,12 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     const state = { frames: [], stopped: false }
     const sample = () => {
       if (state.stopped) return
-      const node = document.querySelector('.thread .preview-frame')
+      const node = document.querySelector('.thread .fold-body > .preview-frame')
       if (node) {
+        const body = node.parentElement
         state.frames.push({
-          height: node.getBoundingClientRect().height,
-          opacity: Number(getComputedStyle(node).opacity),
+          height: Math.min(node.offsetHeight, body.offsetHeight),
+          opacity: Number(getComputedStyle(node).opacity) * Number(getComputedStyle(body).opacity),
           scale: new DOMMatrix(getComputedStyle(node).transform).d,
         })
       }
@@ -114,13 +115,15 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.ok(await progress.evaluate((el) => el.scrollWidth <= el.clientWidth), 'Truncated write status')
   await screenshot('stream-preview')
   await thread.locator('.summary.live').first().click()
-  await thread.locator('.changes:not(.compact)').waitFor()
+  const write = thread.locator('.items .tool-row').filter({ hasText: 'project-preview.ts' })
+  await write.waitFor()
+  assert.equal(await thread.locator('.preview-frame').count(), 0)
   assert.equal(await file.innerText(), 'project-preview.ts')
   assert.match(await head.locator('.label').innerText(), /Writing\s*project-preview\.ts/)
-  assert.equal(await thread.locator('.tool-row').count(), 0)
-  assert.equal(await thread.locator('[data-tool="Write"]').count(), 1)
-  assert.equal((await thread.innerText()).split('project-preview.ts').length, 2)
+  assert.equal(await write.locator('[data-tool="Write"]').count(), 1)
   await screenshot('stream-preview-open')
+  await head.click()
+  await thread.locator('.changes.compact').waitFor()
   await input.press('Escape')
   await thread.locator('.preview-frame').waitFor({ state: 'detached' })
   const samples = await previewFrames.evaluate((state) => {

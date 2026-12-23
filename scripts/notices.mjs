@@ -82,6 +82,7 @@ for (const [path, pkg] of Object.entries(lock.packages)) {
     'https://www.npmjs.com/package/' + name + '/v/' + pkg.version,
   )
 }
+collect(join(root, 'node_modules/pdfjs-dist/cmaps'), 'Adobe CMap Resources', 'BSD-3-Clause')
 const title = 'CCG | Third-party software notices'
 const result = [
   title,

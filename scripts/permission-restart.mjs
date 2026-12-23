@@ -227,7 +227,7 @@ async function check(page, label, explicit, action, resume = false, cold = false
   console.log(label, { permission: flag('--permission-mode'), resume: flag('--resume'), frames })
   assert.equal(flag('--resume'), resume ? sessionId : null)
   assert.equal(flag('--permission-mode'), explicit === true ? 'auto' : explicit || null)
-  assert.equal(flag('--model'), null)
+  assert.equal(flag('--model'), action && !resume ? model : null)
   assert.equal(flag('--effort'), null)
   return name
 }
@@ -322,7 +322,7 @@ try {
   await prepare()
   await launch('auto', async (page) => {
     await check(page, 'First connection', false, null, false, true)
-    await check(page, 'CLI Auto · new', false, () => page.keyboard.press('Control+n'))
+    await check(page, 'CLI Auto · new', true, () => page.keyboard.press('Control+n'))
     await check(page, 'CLI Auto · history', false, () => history(page), true)
   })
   await launch('auto', async (page) => {

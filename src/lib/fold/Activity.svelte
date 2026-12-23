@@ -7,6 +7,7 @@
   import Progress from '../Progress.svelte'
   import Mark from '../Mark.svelte'
   import type { Action, Group, Lang } from './feed'
+  import type { CommandTarget } from '../jobs'
   import Tool from './Tool.svelte'
   import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
@@ -29,7 +30,7 @@
     oninspect,
   }: {
     group: Group
-    commandTargets?: ReadonlyMap<Action, string>
+    commandTargets?: ReadonlyMap<Action, CommandTarget>
     lang: Lang
     live: boolean
     embedded?: boolean
@@ -101,20 +102,11 @@
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
     return liveCaption(group, previewItem, lang, cwd)
   })
-  // Feed appends calls and patches them in place. Keep their original slots
-  // even when a call moves into or out of the preview.
-  const toolSlots = $derived.by(() => {
-    const slots: number[] = []
-    group.actions.forEach((item, i) => {
-      if (item.role === 'thought') return
-      if (preview) {
-        if (item === destination || item === previewItem) return
-        if (previewItem.toolUseId && item.toolUseId === previewItem.toolUseId) return
-      }
-      slots.push(i)
-    })
-    return slots
-  })
+  // Feed patches actions in their original slots. Keep the transition on the
+  // each block so only newly appended rows animate in an already open list.
+  const toolSlots = $derived(
+    group.actions.flatMap((item, index) => (item.role === 'thought' ? [] : index)),
+  )
   // The group remains live between calls and while expanded. Its children
   // represent individual tools, which stop moving as soon as they finish.
   const glyph = $derived.by(() => {
@@ -197,21 +189,8 @@
         class="fold-body"
         bind:this={body}
         use:localScroll={{ list: items, follow: live && !inspecting }}
-        transition:disclose={preview}
+        transition:disclose
       >
-        <PreviewFrame
-          visible={preview && (open || !!image || !!changes?.lines.length)}
-          identity={callId}
-          expanded={open}
-        >
-          {#if image}
-            <Tool {lang} {cwd} item={previewItem} imagePreview={image} compact={!open} />
-          {:else if changes && !open}
-            <Changes item={previewItem} {lang} compact preview={changes} />
-          {:else}
-            <Tool {lang} {cwd} item={previewItem} preview={changes} />
-          {/if}
-        </PreviewFrame>
         {#if open}
           <div class="items" bind:this={items}>
             {#each toolSlots as slot (slot)}
@@ -222,12 +201,20 @@
                   {cwd}
                   {item}
                   oninspect={inspectTool}
-                  commandId={commandTargets?.get(item)}
+                  command={commandTargets?.get(item)}
                   active={live && item.role === 'tool' && !item.done && !item.error}
                 />
               </div>
             {/each}
           </div>
+        {:else}
+          <PreviewFrame local visible={!!image || !!changes?.lines.length} identity={callId}>
+            {#if image}
+              <Tool {lang} {cwd} item={previewItem} imagePreview={image} />
+            {:else if changes}
+              <Changes item={previewItem} {lang} preview={changes} />
+            {/if}
+          </PreviewFrame>
         {/if}
       </div>
     {/if}

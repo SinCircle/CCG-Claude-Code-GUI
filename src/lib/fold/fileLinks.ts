@@ -22,14 +22,33 @@ function bareFile(name: string) {
 const shell =
   /^(?:[$>]|PS>|cd|ls|cat|type|echo|dir|git|rg|cp|mv|rm|mkdir|rmdir|rd|md|pushd|popd|del|explorer|tree|start|open|node|npm|pnpm|yarn|pip|python[.\d]*|py|bash|sh|cmd|pwsh|powershell|(?:pdf|xe|lua)?latex|latexmk|pandoc|(?:get|set|add|out|read|write|find|select|test|invoke|import|export|new|remove|copy|move|rename|start|stop|clear|convertto|convertfrom)-[a-z]+)\s+/i
 
+// Keep source positions out of paths used by the filesystem, icons and
+// clipboard. A range opens at its first line and retains its full label.
+const position = /(?::([1-9]\d{0,6})(?::\d{1,7})?|#L([1-9]\d{0,6})(?:-L?\d{1,7})?)/
+const trailingPosition = new RegExp(position.source + '$', 'i')
+export type FileReference = { path: string; line?: number; suffix?: string }
+
+export function fileReference(raw: string, link = false): FileReference | undefined {
+  const text = raw.trim()
+  const match = trailingPosition.exec(text)
+  const path = localPath(match ? text.slice(0, match.index) : text, link)
+  if (!path) return
+  if (!match) return { path }
+  if (isDirectoryPath(path)) return
+  return { path, line: Number(match[1] || match[2]), suffix: match[0] }
+}
+
+export function localFile(raw: string, link = false) {
+  return fileReference(raw, link)?.path
+}
+
 // Only accept an entire code span or link destination. Never turn one
 // argument of a command into a button, nor interpret remote shares as local.
-export function localFile(raw: string, link = false) {
-  let path = raw.trim()
+function localPath(path: string, link: boolean) {
   if (link) {
     if (/^file:\/\/\//i.test(path)) path = path.slice(7)
     try {
-      path = decodeURIComponent(path.replace(/#L\d+(?:-L?\d+)?$/i, ''))
+      path = decodeURIComponent(path)
     } catch {
       return
     }
@@ -85,11 +104,11 @@ export async function projectImage(cwd: string | undefined, path: string) {
 // before Chinese punctuation. Bound the scan per candidate on long messages.
 const pathStart = /[a-z]:[\\/]|\.\.?[\\/]|\.?[\w-]+[\\/]|(?<!\p{Script=Han})\p{Script=Han}+[\\/]/u
 // Only include spaces in an unqualified name if the author delimited it.
-const quoted = /(?<=["'“‘《【])[^\\/"'”’》】\r\n]{1,250}\.[a-z][a-z0-9]{0,11}(?=["'”’》】])/
+const quoted = /(?<=["'“‘《【])[^\\/"'”’》】\r\n]{1,250}\.[a-z][a-z0-9]{0,11}/
 const unquoted =
   /(?<![\p{L}\p{M}\p{N}\p{Pd}])[\p{L}\p{N}_-][\p{L}\p{M}\p{N}\p{Pd}._]{0,250}\.[a-z][a-z0-9]{0,11}/u
 const end = /$|\.(?![\w-])|[\s,:;!?'"，。！？：；、“”‘’（）)\]}【】《》]|\((?!\))/
-const bareName = `(${quoted.source}|${unquoted.source})(?=${end.source})`
+const bareName = `(${quoted.source}${position.source}?(?=["'”’》】])|${unquoted.source}${position.source}?(?=${end.source}))`
 const start = new RegExp(String.raw`(?<![\w./\\@#?=&+%-])(?:${pathStart.source}|${bareName})`, 'giu')
 // In unquoted prose, stop at whitespace and sentence boundaries. A code
 // span or explicit link can instead delimit a folder name containing spaces.
@@ -98,21 +117,21 @@ const folder = new RegExp(
   'iu',
 )
 const file = new RegExp(
-  String.raw`^[^<>"|?*\r\n，。！？；、“”‘’]{1,2048}?\.[a-z0-9][a-z0-9_+-]{0,19}(?=${end.source}|\p{Script=Han})`,
+  String.raw`^[^<>"|?*\r\n，。！？；、“”‘’]{1,2048}?\.[a-z0-9][a-z0-9_+-]{0,19}${position.source}?(?=${end.source}|\p{Script=Han})`,
   'iu',
 )
 
 export function proseFiles(text: string) {
-  const matches: { index: number; path: string }[] = []
+  const matches: (FileReference & { index: number; end: number })[] = []
   if (
     /^(?:[a-z]:|\.\.?)[\\/][\w.\\/\p{Script=Han}-]*[\w\p{Script=Han}-]$/iu.test(text) &&
     localFile(text)
   )
-    return [{ index: 0, path: text }]
+    return [{ index: 0, end: text.length, path: text }]
   if (!/[.\\/]/.test(text)) return matches
   for (const candidate of text.matchAll(start)) {
     const index = candidate.index
-    if (matches.length && index < matches.at(-1)!.index + matches.at(-1)!.path.length) continue
+    if (matches.length && index < matches.at(-1)!.end) continue
     const before = text
       .slice(Math.max(0, index - 120), index)
       .split(/\r?\n/)
@@ -124,8 +143,8 @@ export function proseFiles(text: string) {
     if (!raw || (!candidate[1] && !drive.test(raw) && !explicit.test(raw) && /\s/.test(raw))) continue
     if (/^[ \t]+(?:--?\w|&&|[|<>])/.test(text.slice(index + raw.length, index + raw.length + 20)))
       continue
-    const path = localFile(raw)
-    if (path) matches.push({ index, path })
+    const ref = fileReference(raw)
+    if (ref) matches.push({ ...ref, index, end: index + raw.length })
   }
   return matches
 }

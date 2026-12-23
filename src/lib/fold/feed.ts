@@ -1,4 +1,5 @@
 import { eventTime } from './time'
+import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
 import { restoredImageNames } from '../imageNames'
@@ -170,15 +171,16 @@ export class Feed {
 
   // Both the temporary live group and the finished process share the source
   // actions. Resolve only running jobs, without walking archived tool lists.
-  commandLinks(commands: readonly { id: string; toolUseId?: string }[]) {
-    const targets = new Map<Action, string>()
+  commandLinks(commands: readonly CommandTarget[]) {
+    const targets = new Map<Action, CommandTarget>()
     const counts = new Map<number, number>()
     for (const command of commands) {
       const ref = this.calls.get(command.toolUseId || '') ?? this.calls.get(command.id)
       if (!ref) continue
       const action = this.action(ref)
       if (!action) continue
-      targets.set(action, command.id)
+      targets.set(action, command)
+      if (!command.background) continue
       const key = this.rows[ref.row].key
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
@@ -554,8 +556,11 @@ export class Feed {
       this.seen.add(e.uuid)
     }
     const parent = this.standaloneAgent ? '' : e.parent_tool_use_id || ''
+    // Live CLI frames can carry only written_at before the turn receipt.
     this.timestamp =
-      !parent && e.type !== 'system' && e.type !== 'tool_progress' ? eventTime(e.timestamp) : undefined
+      !parent && e.type !== 'system' && e.type !== 'tool_progress'
+        ? eventTime(e.timestamp ?? e.written_at)
+        : undefined
     if (!parent && (turnFailed(e) || e.type === 'ccg_error' || e.type === 'ccg_exit')) {
       this.failure(e)
       return

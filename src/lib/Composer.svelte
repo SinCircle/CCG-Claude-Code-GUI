@@ -154,6 +154,7 @@
   let recalled: Prompt | undefined
   let escapeAt = -Infinity
   function cyclePermission() {
+    if (app.configuring) return
     const order = ['default', 'acceptEdits', 'plan']
     word = ''
     changePermission(order[(order.indexOf(app.permissionLabel) + 1) % order.length])

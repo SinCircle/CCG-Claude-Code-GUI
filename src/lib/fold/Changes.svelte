@@ -1,21 +1,19 @@
 <script lang="ts">
   import { changeLines } from './detail'
   import type { Action, Lang } from './feed'
-  import { previewCount, writePreview } from './preview'
+  import { previewCount, type writePreview } from './preview'
   let {
     item,
     lang,
-    compact = false,
     preview,
   }: {
     item: Action
     lang: Lang
-    compact?: boolean
     preview?: ReturnType<typeof writePreview>
   } = $props()
 
-  const data = $derived(preview ?? (compact ? writePreview(item, '') : undefined))
-  const lines = $derived(data?.lines ?? changeLines(item))
+  const compact = $derived(!!preview)
+  const lines = $derived(preview?.lines ?? changeLines(item))
   let limit = $state(650)
   const shown = $derived(compact ? lines.slice(-7) : lines.slice(0, limit))
   const hidden = $derived(lines.length - shown.length)

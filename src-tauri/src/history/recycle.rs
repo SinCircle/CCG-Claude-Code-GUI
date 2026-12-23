@@ -1,7 +1,8 @@
 use super::{checked_child, cwd_key, is_id, project_dirs, summary};
-use std::io;
+use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 use windows::core::{implement, Ref, Result as WinResult, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::{
     Foundation::E_ABORT,
@@ -20,17 +21,32 @@ use windows_sys::Win32::{
     System::WindowsProgramming::DRIVE_FIXED,
 };
 
-// The UI supplies an identity, never a file path. Unlike locate(), picking
-// the newest transcript when two projects share an ID is unsafe here.
-fn target(root: &Path, id: &str, cwd: &str) -> io::Result<PathBuf> {
+pub(super) enum Selection {
+    Session(String),
+    Project(Vec<String>),
+}
+
+// Resolve the entire confirmed set before asking the Shell to move anything.
+// cwd is only a metadata filter, never a directory to traverse or recycle.
+fn targets(root: &Path, cwd: &str, selection: Selection) -> io::Result<Vec<PathBuf>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid session or history path",
         )
     };
-    if !is_id(id) || cwd.is_empty() || !root.is_absolute() {
+    let (ids, whole_project) = match selection {
+        Selection::Session(id) => (vec![id], false),
+        Selection::Project(ids) => (ids, true),
+    };
+    if ids.is_empty() || cwd.trim().is_empty() || !root.is_absolute() {
         return Err(invalid());
+    }
+    let mut requested = HashMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        if !is_id(id) || requested.insert(id.to_ascii_lowercase(), i).is_some() {
+            return Err(invalid());
+        }
     }
     let drive = root.ancestors().last().ok_or_else(invalid)?;
     if unsafe { GetDriveTypeW(HSTRING::from(drive.as_os_str()).as_ptr()) } != DRIVE_FIXED {
@@ -42,56 +58,73 @@ fn target(root: &Path, id: &str, cwd: &str) -> io::Result<PathBuf> {
         }
     }
     let root = root.canonicalize()?;
-    let filename = format!("{id}.jsonl");
     let expected = cwd_key(cwd);
-    let mut matches = Vec::new();
+    let mut matches = vec![None; ids.len()];
+    let mut buf = Vec::new();
     for dir in project_dirs(&root)? {
         let name = dir
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(invalid)?;
         let dir = checked_child(&root, name, true)?;
-        let path = match checked_child(&dir, &filename, false) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            result => result?,
-        };
-        if summary(&path, id, &mut Vec::new())?.is_some_and(|s| cwd_key(&s.cwd) == expected) {
-            matches.push(path);
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_id(id)) else {
+                continue;
+            };
+            let selected = requested.get(&id.to_ascii_lowercase());
+            if selected.is_none() && (!whole_project || !entry.file_type()?.is_file()) {
+                continue;
+            }
+            let path = checked_child(&dir, name, false)?;
+            if summary(&path, id, &mut buf)?.is_none_or(|s| cwd_key(&s.cwd) != expected) {
+                continue;
+            }
+            let Some(&i) = selected else {
+                return Err(io::Error::other("Claude project sessions changed"));
+            };
+            if matches[i].replace(path).is_some() {
+                return Err(io::Error::other("Multiple matching Claude sessions"));
+            }
         }
     }
-    let path = match matches.as_slice() {
-        [path] => path,
-        [] => {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Claude session not found in this project",
-            ))
-        }
-        _ => return Err(io::Error::other("Multiple matching Claude sessions")),
-    };
     // The Shell parses an ordinary, non-verbatim Windows path. Ensure it
     // names the same file even in the presence of special Win32 names.
-    let plain = Path::new(
-        path.to_str()
-            .and_then(|s| s.strip_prefix(r"\\?\"))
-            .ok_or_else(invalid)?,
-    );
-    if !plain.is_absolute() || plain.canonicalize()? != *path {
-        return Err(invalid());
+    let mut paths = Vec::with_capacity(ids.len());
+    for path in matches {
+        let path = path.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Claude session not found in this project",
+            )
+        })?;
+        let plain = Path::new(
+            path.to_str()
+                .and_then(|s| s.strip_prefix(r"\\?\"))
+                .ok_or_else(invalid)?,
+        );
+        if !plain.is_absolute() || plain.canonicalize()? != path {
+            return Err(invalid());
+        }
+        paths.push(plain.to_owned());
     }
-    Ok(plain.to_owned())
+    Ok(paths)
 }
 
-pub(super) fn session(root: &Path, id: &str, cwd: &str) -> io::Result<()> {
-    let path = target(root, id, cwd)?;
-    recycle_file(&path).map_err(io::Error::other)?;
-    if path.try_exists()? {
-        return Err(io::Error::other("Windows could not recycle the session"));
+pub(super) fn sessions(root: &Path, cwd: &str, selection: Selection) -> io::Result<()> {
+    let paths = targets(root, cwd, selection)?;
+    recycle_files(&paths).map_err(io::Error::other)?;
+    for path in paths {
+        if path.try_exists()? {
+            return Err(io::Error::other("Windows could not recycle the session"));
+        }
     }
     Ok(())
 }
 
-fn recycle_file(path: &Path) -> WinResult<()> {
+fn recycle_files(paths: &[PathBuf]) -> WinResult<()> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -111,9 +144,12 @@ fn recycle_file(path: &Path) -> WinResult<()> {
                 | FOF_NORECURSION
                 | FOF_NO_CONNECTED_ELEMENTS,
         )?;
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
         let guard: IFileOperationProgressSink = RecycleOnly.into();
-        operation.DeleteItem(&item, &guard)?;
+        for path in paths {
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+            operation.DeleteItem(&item, &guard)?;
+        }
         operation.PerformOperations()?;
         if operation.GetAnyOperationsAborted()?.as_bool() {
             return Err(E_ABORT.into());
@@ -165,11 +201,24 @@ impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     const ID: &str = "a1cfe375-b790-4dfa-a632-2b512a38bbac";
+    const SECOND: &str = "c5234ab0-b313-49fa-a5ee-f4bd7f92d45e";
+    const THIRD: &str = "5b897467-8dc9-4abc-ad82-9ca7277fb156";
     const CWD: &str = "D:/Test project";
+
+    fn target(root: &Path, id: &str, cwd: &str) -> io::Result<PathBuf> {
+        Ok(targets(root, cwd, Selection::Session(id.into()))?.remove(0))
+    }
+
+    fn project(root: &Path, ids: &[&str]) -> io::Result<Vec<PathBuf>> {
+        targets(
+            root,
+            CWD,
+            Selection::Project(ids.iter().map(|id| id.to_string()).collect()),
+        )
+    }
 
     struct Temp(PathBuf);
     impl Temp {
@@ -185,13 +234,56 @@ mod tests {
         }
 
         fn transcript(&self, project: &str, cwd: &str) -> PathBuf {
+            self.record(project, cwd, ID)
+        }
+
+        fn record(&self, project: &str, cwd: &str, id: &str) -> PathBuf {
             let dir = self.0.join(project);
             fs::create_dir_all(&dir).unwrap();
-            let path = dir.join(format!("{ID}.jsonl"));
-            let row = serde_json::json!({"type":"user", "sessionId": ID, "cwd": cwd, "message":{"content":"CCG synthetic test"}});
+            let path = dir.join(format!("{id}.jsonl"));
+            let row = serde_json::json!({"type":"user", "sessionId": id, "cwd": cwd, "message":{"content":"CCG synthetic test"}});
             fs::write(&path, row.to_string()).unwrap();
             path
         }
+    }
+
+    #[test]
+    fn project_selection_is_scoped_to_confirmed_top_level_transcripts() {
+        let temp = Temp::new();
+        let first = temp.transcript("shared", CWD);
+        let second = temp.record("elsewhere", r"d:\test project\", SECOND);
+        let other = temp.record("shared", "D:/Test project/child", THIRD);
+        let same_id = temp.transcript("other", "D:/Other");
+        let memory = temp.record("shared/memory", CWD, THIRD);
+        let agent = temp.record(&format!("shared/{ID}/subagents"), CWD, THIRD);
+        let index = temp.0.join("shared/sessions-index.json");
+        fs::write(&index, "untouched").unwrap();
+        assert_eq!(
+            project(&temp.0, &[SECOND, ID]).unwrap(),
+            [second, first.clone()]
+        );
+        assert_eq!(target(&temp.0, ID, CWD).unwrap(), first);
+        assert!([other, same_id, memory, agent, index]
+            .iter()
+            .all(|p| p.is_file()));
+    }
+
+    #[test]
+    fn project_selection_rejects_incomplete_changed_or_ambiguous_sets() {
+        let temp = Temp::new();
+        let first = temp.transcript("project", CWD);
+        let second = temp.record("project", CWD, SECOND);
+        let other = temp.record("other", "D:/Other", THIRD);
+        assert!(project(&temp.0, &[]).is_err());
+        assert!(project(&temp.0, &[ID]).is_err());
+        assert!(project(&temp.0, &[ID, SECOND, THIRD]).is_err());
+        assert!(project(&temp.0, &[ID, SECOND, "../invalid"]).is_err());
+        assert!(project(&temp.0, &[ID, SECOND, &ID.to_ascii_uppercase()]).is_err());
+        let duplicate = temp.transcript("duplicate", CWD);
+        assert!(project(&temp.0, &[ID, SECOND]).is_err());
+        assert!([first, second, other, duplicate]
+            .iter()
+            .all(|p| p.is_file()));
     }
 
     impl Drop for Temp {
@@ -270,7 +362,7 @@ mod tests {
         let child = temp.transcript(&format!("project/{ID}/subagents"), CWD);
         let index = temp.0.join("project/sessions-index.json");
         fs::write(&index, "untouched").unwrap();
-        session(&temp.0, ID, CWD).unwrap();
+        sessions(&temp.0, CWD, Selection::Session(ID.into())).unwrap();
         assert!(!selected.exists());
         assert!(other.is_file() && child.is_file());
         assert_eq!(fs::read_to_string(index).unwrap(), "untouched");

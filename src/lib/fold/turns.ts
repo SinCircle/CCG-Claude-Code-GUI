@@ -10,6 +10,12 @@ export type ProcessRow = {
 }
 export type TimelineRow = Row | ProcessRow
 
+// Feed only emits prose once there is actual text. A reporting reply is
+// still streaming, even though its preceding work can already be folded.
+export function reportingReply(row?: TimelineRow) {
+  if (row?.kind === 'assistant' && !row.error && !row.completion) return row
+}
+
 export function processLabel(ms: number | undefined, lang: Lang, running = 0) {
   const label = elapsedLabel(ms, lang)
   if (!running) return label
@@ -64,7 +70,16 @@ function liveGroup(row: Group) {
 function project(rows: Row[], start: number, end: number, complete: boolean, output: TimelineRow[]) {
   const first = rows[start]
   const last = rows[end - 1]
-  if (!complete || first.kind !== 'user') {
+  // A background wakeup has no new prompt. Its work belongs to the
+  // continuation, with the preceding answer providing a stable identity.
+  const previous = rows[start - 1]
+  const origin =
+    first.kind === 'user'
+      ? first
+      : last.kind === 'assistant' && previous?.kind === 'assistant' && previous.completion
+        ? previous
+        : undefined
+  if (!complete || !origin) {
     const liveTail = complete ? undefined : rows.at(-1)
     for (let i = start; i < end; i++) {
       const row = rows[i]
@@ -83,9 +98,8 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
   let afterSteer = false
   for (let i = start; i < end; i++) {
     const row = rows[i]
-    // Keep all text blocks of the last reply, including separate paragraphs
-    // with the same message ID. Only earlier receipts move into the process.
-    const interim = !!row.completion && (i + 1 < end || row.completion.more)
+    // Only a pending steer makes an earlier reply provisional.
+    const interim = row.completion?.more
     if (row.completion && measured != null) {
       const ms = row.completion.duration
       measured = ms != null && ms >= 0 ? measured + ms : undefined
@@ -113,20 +127,19 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
       boundary = work.length
     }
   }
-  // A finished turn always gets the same elapsed-time summary, even when
-  // all work fits in one group. Keep the entire trailing answer visible.
+  // Give the work one summary, even when all of it fits in one group.
+  // Keep the entire trailing answer visible, including during reporting.
   if (hasActivity && boundary && (boundary < work.length || last.completion)) {
     const details = work.slice(0, boundary)
     const until = details.findLast((row) => row.through != null || row.timestamp != null)
     const endTime = last.through ?? last.timestamp
     const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
-    // A single receipt omits the time between successive background replies.
+    // A single receipt omits work before a steer.
     // With no wall clock, only add receipts if they cover the entire chain.
     const duration = split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed
     output.push({
       kind: 'process',
-      // The originating prompt key cannot collide with a tool's live key.
-      key: -first.key,
+      key: -origin.key,
       rows: details,
       duration: duration > 0 ? duration : undefined,
       timestamp: details.find((row) => row.timestamp != null)?.timestamp,
@@ -156,35 +169,28 @@ export class TurnTimeline {
       this.output.length = this.ranges.pop()!.offset
     }
     let start = this.ranges.at(-1)?.end ?? 0
-    let settled = start
-    let lastText = start
     const emit = (end: number, complete: boolean) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
-      // Cache the entire chain as one range. While a continuation is working
-      // (or if it produced no answer), don't unfold the previous process or
-      // retire the only completed reply just because a notification arrived.
-      if (settled === end) project(rows, start, end, true, this.output)
-      else if (settled > start && (!complete || lastText <= settled)) {
-        project(rows, start, settled, true, this.output)
-        project(rows, settled, end, complete, this.output)
-      } else project(rows, start, end, complete, this.output)
-      start = settled = lastText = end
+      project(rows, start, end, complete, this.output)
+      start = end
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
       // Automatic compaction belongs to the running turn. Manual /compact
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
-      if ((row.kind === 'user' && (!row.steer || settled > start)) || separate) {
+      // A steer can only join an existing user prompt, never a task receipt.
+      if ((row.kind === 'user' && (!row.steer || rows[start].kind !== 'user')) || separate) {
         emit(i, !(row.kind === 'notice' && row.interrupted))
       }
-      if (row.kind === 'assistant') lastText = i + 1
-      if (row.completion && !row.completion.more && (lastText > settled || settled === start))
-        settled = i + 1
-      if (separate) emit(i + 1, true)
+      // Once delivered, a reply remains visible even if another task
+      // wakes Claude and its new answer is only an addendum.
+      if (separate || (row.completion && !row.completion.more)) emit(i + 1, true)
     }
-    emit(rows.length, !busy)
+    // This is a display boundary only. A subsequent tool call can still
+    // continue the live turn, and a receipt supplies the final duration.
+    emit(rows.length, !busy || !!reportingReply(rows.at(-1)))
     return this.output.slice()
   }
 }

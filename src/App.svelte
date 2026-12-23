@@ -93,10 +93,9 @@
   })
   const sideLabel = $derived(app.side ? t('收起侧栏', 'Close panel') : t('侧聊', 'Side chat'))
   function openLink(event: MouseEvent) {
-    const path =
-      event.target instanceof Element &&
-      event.target.closest<HTMLElement>('.file-link[data-file-path]')?.dataset.filePath
-    if (path && !event.defaultPrevented && !app.panel) app.openDocument(path)
+    if (!(event.target instanceof Element) || event.defaultPrevented || app.panel) return
+    const link = event.target.closest<HTMLElement>('.file-link[data-file-path]')?.dataset
+    if (link?.filePath) app.openDocument(link.filePath, Number(link.fileLine) || undefined)
   }
   function toggleSide() {
     app.toggleSide()

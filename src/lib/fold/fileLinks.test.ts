@@ -27,6 +27,36 @@ it('abbreviates standalone inline paths and preserves the original path in the b
   ])
 })
 
+it('keeps line references visible but out of the path passed to the filesystem', () => {
+  const name = '示范课程-课堂讲义与练习（五）.tex'
+  const path = 'C:\\Users\\example\\My Notes\\中文资料\\' + name
+  for (const sample of ['`' + path + ':723`', path + ':723', '[定位](<' + path + ':723>)']) {
+    const text = '见（' + sample + '）。'
+    expect(paths(text), text).toEqual([path])
+    expect(html(text)).toContain('data-file-line="723"')
+    expect(html(text)).toContain('title="' + path + ':723">' + name + ':723</button>）。')
+  }
+  const text = 'src/main.ts:42:3， “My File.md:5” 和 [源码](file:///C:/My%20Notes/foo.tex#L12-L18)。'
+  expect(paths(text)).toEqual(['src/main.ts', 'My File.md', 'C:/My Notes/foo.tex'])
+  expect([...html(text).matchAll(/data-file-line="(\d+)"/g)].map((m) => m[1])).toEqual(['42', '5', '12'])
+  expect(html(text)).toContain('>main.ts:42:3</button>，')
+  expect(html(text)).toContain('>foo.tex#L12-L18</button>。')
+  expect(paths('[构建](./Dockerfile#L3)')).toEqual(['./Dockerfile'])
+})
+
+it('does not treat drive letters, commands, remote paths or arbitrary streams as line positions', () => {
+  expect(html('`C:\\notes\\file.tex`')).not.toContain('data-file-line')
+  for (const source of [
+    '`git add file.ts:12`',
+    '`C:\\notes\\file.tex:stream:2`',
+    '`C:\\notes\\file.tex:0`',
+    '`./notes/:12`',
+    '`\\\\host\\share\\file.tex:2`',
+    '[source](https://example.org/src/file.ts#L12)',
+  ])
+    expect(paths(source), source).toEqual([])
+})
+
 it('keeps full directory targets while displaying only the last folder name', () => {
   const folders = [
     'sample-media\\18_preview_cut\\',

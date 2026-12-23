@@ -14,7 +14,7 @@
   import Copy from './Copy.svelte'
   import Markdown from './Markdown.svelte'
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
-  import { directTools, disclosureKeys, processLabel } from './turns'
+  import { directTools, disclosureKeys, processLabel, reportingReply } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
 
@@ -85,10 +85,9 @@
   // or its next copy-on-write update is incoming prose.
   const initialTail = untrack(() => rows.at(-1))
   // Prefer actual output over a CLI status that can still say requesting.
-  const liveReply = $derived.by(() => {
-    const tail = !embedded && busy && !editing ? displayed.at(-1) : undefined
-    if (tail?.kind === 'assistant' && !tail.error && !tail.completion) return tail
-  })
+  const liveReply = $derived(
+    !embedded && busy && !editing ? reportingReply(displayed.at(-1)) : undefined,
+  )
   // An edit hides the tail. The last visible historical tool is never live.
   const liveGroup = $derived(liveGroupFor(rows, busy && !editing))
   const dividers = $derived(embedded ? undefined : timeDividers(rows, start))
@@ -246,7 +245,7 @@
           <div class="fold-body process-body" class:direct={!!tools} use:localScroll transition:disclose>
             {#if tools}
               {#each tools as item}
-                <Tool {lang} {cwd} {item} {oninspect} commandId={commands?.targets.get(item)} />
+                <Tool {lang} {cwd} {item} {oninspect} command={commands?.targets.get(item)} />
               {/each}
             {:else}
               <div class="process-rows">

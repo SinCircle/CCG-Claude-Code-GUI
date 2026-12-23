@@ -10,7 +10,7 @@ import {
 } from './taskState'
 
 type Call = { name: string; title?: string; command?: string; agentName?: string }
-type Saved = { call?: string; output?: string; state?: Job['state'] }
+type Saved = { call?: string; output?: string; state?: Job['state']; background?: boolean }
 export type Job = {
   id: string
   toolUseId?: string
@@ -23,7 +23,9 @@ export type Job = {
   state: TaskState
   live: boolean
   shell: boolean
+  background: boolean
 }
+export type CommandTarget = Pick<Job, 'id' | 'toolUseId' | 'background'>
 
 // Monitor and Bash can both arrive as local_bash. Classify the resolved job
 // once the originating tool is known, and never count a historical receipt.
@@ -99,6 +101,7 @@ export class JobIndex {
         if (id && (tool === 'Monitor' || tool === 'Bash' || tool === 'PowerShell')) {
           const saved = this.saved.get(id) ?? {}
           saved.call = b.tool_use_id
+          if (result.backgroundTaskId) saved.background = true
           saved.state ??= resultState(b, result)
           this.saved.set(id, saved)
         }
@@ -156,6 +159,9 @@ export class JobIndex {
         title,
         state,
         live: !!task,
+        // The CLI also registers long foreground commands as local_bash.
+        // Both have inspectable output, but only detached jobs outlive the turn.
+        background: task?.is_backgrounded ?? saved?.background ?? false,
         shell:
           monitor ||
           task?.task_type === 'local_bash' ||

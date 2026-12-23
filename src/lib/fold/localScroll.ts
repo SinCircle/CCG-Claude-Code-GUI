@@ -12,8 +12,7 @@ export function localScroll(node: HTMLElement, content?: Content) {
   }
   const observer = new ResizeObserver(() => {
     if (content?.list) {
-      // The browser anchors changes to the preview above the list. Only the
-      // list's own growth contributes to the distance from its previous end.
+      // Only follow incoming rows while the reader is at the end.
       const next = content.list.offsetHeight
       const growth = next - height
       height = next

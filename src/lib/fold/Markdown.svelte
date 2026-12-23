@@ -178,9 +178,13 @@
   }
   .prose :global(code) {
     font: 0.88em/1.55 var(--mono);
-    padding: 0.1em 0.3em;
+  }
+  /* Extend the tint without adding gaps between selectable characters. */
+  .prose :global(code:not(pre code)) {
+    margin-inline: -0.18em;
+    padding: 0.1em 0.18em;
     border-radius: 4px;
-    background: var(--hover);
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
   }
   .prose :global(pre) {
     overflow: auto;

@@ -29,6 +29,7 @@ function mockDesktop({ a, b, folders, useDefaults }) {
     : { model: 'baseline', effort: 'medium' }
   const fixture = (window.fixture = {
     starts: 0,
+    launches: [],
     probes: [],
     drop(type, position, paths) {
       events['tauri://drag-' + type]({ payload: { position, paths } })
@@ -80,7 +81,14 @@ function mockDesktop({ a, b, folders, useDefaults }) {
             effort: args.effort || defaults.effort,
           }
           live.set(generation, { cwd, applied })
-          if (cwd) fixture.starts++
+          if (cwd) {
+            fixture.starts++
+            fixture.launches.push({
+              model: args.model,
+              permission: args.permission,
+              effort: args.effort,
+            })
+          }
           reply(generation, 'ccg-init', { models })
           return 'D:\\Mock\\claude.exe'
         }
@@ -236,6 +244,22 @@ async function run(browser, base, folders, useDefaults) {
       before,
       'Switching changed CLI settings',
     )
+    if (!folders && !useDefaults) {
+      const starts = await page.evaluate(async () => {
+        const { ui } = await import('/src/lib/session.svelte.ts')
+        await ui.app.configure('permission', 'plan')
+        await ui.app.configure('effort', 'max')
+        return window.fixture.starts
+      })
+      await page.keyboard.press('Control+n')
+      await page.waitForFunction((n) => window.fixture.starts > n, starts)
+      await picker.waitFor()
+      assert.deepEqual(await page.evaluate(() => window.fixture.launches.at(-1)), {
+        model: b.model,
+        permission: 'plan',
+        effort: 'max',
+      })
+    }
     assert.deepEqual(errors, [])
   } finally {
     await page.close()

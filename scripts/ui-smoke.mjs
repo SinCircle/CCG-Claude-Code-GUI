@@ -1275,17 +1275,17 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const flowDetails = timeline.locator('.process-body')
   async function expandWorkflowReply() {
     // The live CLI sends separate results. Replay has a task notification
-    // between the same two replies. Both should leave one answer visible.
+    // between the same two replies. Both answers should remain visible.
     await flowReplies.filter({ hasText: flowAnswer }).waitFor({ timeout: 20000 })
     await firstFold.waitFor()
     assert.equal(await summaries.count(), 1)
     assert.deepEqual(await prompts.allTextContents(), [flowPrompt])
-    assert.deepEqual(await flowReplies.allInnerTexts(), [flowAnswer])
-    assert.equal(await timeline.getByText(flowStart, { exact: true }).count(), 0)
+    assert.deepEqual(await flowReplies.allInnerTexts(), [flowStart, flowAnswer])
     await input.press('Control+o')
-    await flowDetails.getByText(flowStart, { exact: true }).waitFor()
+    await flowDetails.waitFor()
+    assert.equal(await flowDetails.getByText(flowStart, { exact: true }).count(), 0)
     assert.equal(await flowDetails.count(), 1)
-    assert.deepEqual(await flowReplies.allInnerTexts(), [flowAnswer])
+    assert.deepEqual(await flowReplies.allInnerTexts(), [flowStart, flowAnswer])
   }
   await send(flowPrompt)
   await toggleActivity.or(allow).first().waitFor({ timeout: 20000 })
@@ -1398,7 +1398,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await input.press('Control+o')
   await flowDetails.waitFor({ state: 'detached' })
   await firstFold.waitFor()
-  assert.deepEqual(await flowReplies.allInnerTexts(), [flowAnswer])
+  assert.deepEqual(await flowReplies.allInnerTexts(), [flowStart, flowAnswer])
   await send('/workflows')
   await workflows.locator('.stats[data-state="completed"]').waitFor()
   assert.deepEqual(await phaseStates(), ['false', 'false'])

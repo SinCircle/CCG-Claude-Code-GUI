@@ -69,7 +69,16 @@ export class StreamProgress {
       if (this.recent.size >= 512) this.recent.delete(this.recent.values().next().value!)
       this.recent.add(event.uuid)
     }
-    if (event.type === 'tool_progress') {
+    // A fresh request after a long tool or compaction gets its own idle
+    // interval. These signals are progress, not generated tokens.
+    if (
+      event.type === 'tool_progress' ||
+      (event.type === 'system' &&
+        (event.subtype === 'status' || event.subtype === 'compact_boundary')) ||
+      (event.type === 'user' &&
+        Array.isArray(event.message?.content) &&
+        event.message.content.some((block: any) => block?.type === 'tool_result'))
+    ) {
       this.lastHeartbeat = now
       return
     }
@@ -138,6 +147,10 @@ export class StreamProgress {
     else if (frame?.type === 'content_block_start') added = estimate(frame.content_block?.text)
     this.partial += added
     if (added > 0) this.lastOutput = now
+  }
+
+  quietSeconds(now: number) {
+    return Math.max(0, Math.floor((now - Math.max(this.lastOutput, this.lastHeartbeat)) / 1000))
   }
 
   snapshot() {

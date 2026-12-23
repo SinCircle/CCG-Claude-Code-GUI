@@ -38,9 +38,16 @@ try {
       const source = { id, title: '上周 [图表] / 结论', cwd: app.cwd, updated: Date.now() }
       window.openedFolders = []
       window.openedFiles = []
+      window.directoryChecks = []
       window.__TAURI_INTERNALS__ = {
         invoke: async (key, params) => {
           if (key === 'list_sessions') return [source]
+          if (key === 'document_directories') {
+            window.directoryChecks.push(params)
+            return ['D:\\Download', './资料']
+          }
+          if (key === 'preview_document' && params.path === 'D:\\Download')
+            return { kind: 'directory', path: params.path, content: '' }
           if (key === 'session_reference' && params.id === id) return 'D:/Project data/' + id + '.jsonl'
           if (key === 'open_directory') return window.openedFolders.push(params)
           if (key === 'open_document') return window.openedFiles.push(params)
@@ -61,6 +68,7 @@ try {
                   '需要核对这段话。\n\n找到了：**Example Studio（现名 Example Media）**的动画。见 `notes.md`。\n\n存到 `' +
                   folder +
                   '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。\n\n' +
+                  '`D:\\Download`、`./资料`、`./README`、`D:\\Download`。\n\n' +
                   '| 文件 | 版本 |\n| --- | --- |\n' +
                   decks.map((path, i) => '| `' + path + '` | ' + i + ' |').join('\n'),
               },
@@ -104,27 +112,25 @@ try {
     assert.equal(await link.innerText(), name)
     assert.equal(await link.textContent(), name)
   }
-  // A selected link has native text and a generated icon slot. WebView2
-  // paints the native underline in the foreground color, even when not hovered.
+  // Selection cannot split a single inline border at the icon/text boundary.
   await page.mouse.move(1, 1)
   for (const link of [
     prose.locator('td .file-link').first(),
     prose.locator('[data-file-path="代数.PDF"]'),
   ]) {
-    const icon = link.locator('.reference-icon')
-    const normal = await icon.evaluate((el) => getComputedStyle(el).textDecorationColor)
+    const underline = () =>
+      link.locator('.reference-label').evaluate((el) => {
+        const style = getComputedStyle(el)
+        return [style.borderBottomStyle, style.borderBottomWidth, style.borderBottomColor]
+      })
+    const normal = await underline()
+    assert.deepEqual(normal.slice(0, 2), ['solid', '1px'])
     await link.evaluate((el) => getSelection().selectAllChildren(el))
     await link.locator('[data-selected]').waitFor()
-    const selected = await icon.evaluate((el) => {
-      const css = getComputedStyle(el)
-      return { underline: css.textDecorationColor, text: css.color }
-    })
-    assert.equal(selected.underline, selected.text)
-    assert.notEqual(selected.underline, normal)
+    assert.deepEqual(await underline(), normal)
     assert.equal(await page.evaluate(() => getSelection().toString()), await link.textContent())
     await page.evaluate(() => getSelection().removeAllRanges())
     await link.locator('[data-selected]').waitFor({ state: 'detached' })
-    assert.equal(await icon.evaluate((el) => getComputedStyle(el).textDecorationColor), normal)
   }
   // Identical labels in a summary table must open their own files, even across projects.
   const slides = prose.locator('td .file-link')
@@ -138,7 +144,7 @@ try {
     await page.evaluate(() => window.openedFiles),
     decks.map((path) => ({ cwd: 'D:/Notes', path })),
   )
-  const directory = page.locator('.thread .prose .file-link:has(.lucide-folder)')
+  const directory = prose.locator('.file-link:has(.lucide-folder)').first()
   assert.equal(await directory.innerText(), folder.split('\\').at(-2))
   assert.equal(await directory.getAttribute('title'), folder)
   await directory.click()
@@ -147,6 +153,24 @@ try {
   await directory.click({ button: 'right' })
   await page.locator('.context-menu [data-action=open-folder]').waitFor()
   assert.equal(await page.locator('.context-menu [data-action=preview-file]').count(), 0)
+  await page.keyboard.press('Escape')
+  await page.locator('.context-menu').waitFor({ state: 'detached' })
+  const folders = prose.locator('[data-directory] .lucide-folder')
+  await folders.nth(2).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.directoryChecks), [
+    { cwd: 'D:/Notes', paths: ['D:\\Download', './资料', './README'] },
+  ])
+  assert.equal(await prose.locator('[data-file-path="./README"] .lucide-file').count(), 1)
+  const download = prose.locator('[data-directory]').first()
+  assert.equal(await download.innerText(), 'Download')
+  assert.equal(await download.getAttribute('data-file-path'), 'D:\\Download')
+  await download.click()
+  assert.deepEqual(await page.evaluate(() => window.openedFolders.at(-1)), {
+    cwd: 'D:/Notes',
+    path: 'D:\\Download',
+  })
+  await download.click({ button: 'right' })
+  await page.locator('.context-menu [data-action=open-folder]').waitFor()
   await page.keyboard.press('Escape')
   const links = await page.evaluate(async () => {
     const { enhance } = await import('/src/lib/fold/markdown.ts')
@@ -254,19 +278,14 @@ try {
   assert.ok(raw.startsWith(before) && raw.includes(id + '.jsonl'))
   const referenceStyle = (locator) =>
     locator.first().evaluate((el) => {
-      const css = getComputedStyle(el)
+      const css = getComputedStyle(el.querySelector('.reference-label'))
       const icon = el.querySelector('.reference-icon svg').getBoundingClientRect()
       const range = document.createRange()
       range.selectNodeContents(el)
       range.setStartAfter(el.querySelector('.reference-icon'))
       const label = range.getBoundingClientRect()
       return {
-        line: [
-          css.textDecorationLine,
-          css.textDecorationSkipInk,
-          css.textDecorationThickness,
-          css.textUnderlineOffset,
-        ],
+        line: [css.borderBottomStyle, css.borderBottomWidth, css.display],
         left: icon.left - el.getBoundingClientRect().left,
         center: (icon.top + icon.bottom - label.top - label.bottom) / 2,
         height: icon.height / parseFloat(css.fontSize),
@@ -288,7 +307,7 @@ try {
   assert.equal(await pdf.locator('.reference-icon svg.ccg-file-pdf').count(), 1)
   assert.equal(await pdf.textContent(), '代数.PDF')
   assert.equal(await last.innerText(), await last.textContent())
-  assert.deepEqual(draftStyle.line.slice(0, 3), ['underline', 'none', 'auto'])
+  assert.deepEqual(draftStyle.line.slice(0, 3), ['solid', '1px', 'inline'])
   assert.ok(
     Math.abs(draftStyle.left) < 1 && Math.abs(draftStyle.center) <= 1,
     JSON.stringify(draftStyle),
@@ -296,6 +315,7 @@ try {
   assert.ok(draftStyle.gap >= 0 && draftStyle.height > 0.8)
   for (const ref of [
     last.locator('.file-link[data-image]'),
+    last.locator('.file-link[data-quote-ref]'),
     pdf,
     prose.locator('[data-file-path="代数.PDF"]'),
   ]) {

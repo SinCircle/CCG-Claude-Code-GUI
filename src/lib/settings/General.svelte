@@ -27,6 +27,7 @@
 </script>
 
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { Monitor, Sun, Moon, AlertTriangle, Download, Check, RotateCw } from 'lucide-svelte'
   import { version } from '../../../package.json'
   import Segmented from '../Segmented.svelte'
@@ -36,7 +37,12 @@
   import { kernel } from '../kernel.svelte'
   import { appUpdate } from '../appUpdate.svelte'
   import { chatWidth, messageSize } from '../appearance.svelte'
-  import { ui, t } from '../session.svelte'
+  import { desktop, ui, t } from '../session.svelte'
+
+  onMount(() => {
+    if (desktop) void appUpdate.check()
+  })
+
   const app = $derived(ui.app)
   const checkCcg = $derived(t('检查 CCG 更新', 'Check for CCG updates'))
   const autoLabel = $derived(t('自动更新 CCG', 'Automatically update CCG'))

@@ -47,9 +47,10 @@ export function rememberImageNames(session: string, uuid: string, names: Names) 
   store([...entries().filter((row) => row.uuid !== uuid), entry])
 }
 
-export function forgetImageNames(session: string) {
+export function forgetImageNames(sessions: ReadonlySet<string>) {
   const rows = entries()
-  if (rows.some((row) => row.session === session)) store(rows.filter((row) => row.session !== session))
+  const kept = rows.filter((row) => !sessions.has(row.session))
+  if (kept.length !== rows.length) store(kept)
 }
 
 export function restoredImageNames(event: any, count: number): Names | undefined {

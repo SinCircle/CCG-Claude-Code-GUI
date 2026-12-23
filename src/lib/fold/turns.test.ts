@@ -27,25 +27,18 @@ const result = (result: string, duration_ms?: number) => ({ type: 'result', resu
 const summary = (rows: TimelineRow[]) =>
   rows.map((r) => (r.kind === 'group' || r.kind === 'process' ? r.kind : r.text))
 
-it('renders live rows in order until a result, then stacks the two steers above one process', () => {
+it('renders live rows in order until reporting, then stacks both steers above one process', () => {
   const f = new Feed()
   const events: any[] = [user('start'), say('looking'), read('a'), user('steer1', true)]
   const live = f.display(events, true)
   expect(summary(live)).toEqual(['start', 'looking', 'group', 'steer1'])
   expect(liveGroupFor(live, true)).toBe(live[2])
   events.push(done('a'), say('found'), read('b'), user('steer2', true), done('b'), say('answer'))
-  expect(summary(f.display(events, true))).toEqual([
-    'start',
-    'looking',
-    'group',
-    'steer1',
-    'found',
-    'group',
-    'steer2',
-    'answer',
-  ])
+  const reporting = f.display(events, true)
+  expect(summary(reporting)).toEqual(['start', 'steer1', 'steer2', 'process', 'answer'])
   events.push(result('answer', 461000))
   const final = f.display(events, false)
+  expect(disclosureKeys(final)).toEqual(disclosureKeys(reporting))
   expect(summary(final)).toEqual(['start', 'steer1', 'steer2', 'process', 'answer'])
   expect(final.slice(0, 3)).toMatchObject([{ uuid: 'start' }, { uuid: 'steer1' }, { uuid: 'steer2' }])
   const work = final[3] as ProcessRow
@@ -149,10 +142,59 @@ it('revises a provisional boundary if a queued-command marker arrives late', () 
   expect(after[1]).toMatchObject({ uuid: 'extra', steer: true })
 })
 
+it('folds at the first nonblank streamed text and keeps disclosure keys through the receipt', () => {
+  const feed = new Feed()
+  const delta = (text: string) => ({
+    type: 'stream_event',
+    written_at: '2026-11-10T11:00:04Z',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+  })
+  const events: any[] = [
+    { ...user('one'), timestamp: '2026-11-10T11:00:00Z' },
+    read('a'),
+    done('a'),
+    {
+      type: 'stream_event',
+      event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    },
+    delta(' '),
+  ]
+  expect(summary(feed.display(events, true))).toEqual(['one', 'group'])
+  events.push(delta('A'))
+  const reporting = feed.display(events, true)
+  expect(summary(reporting)).toEqual(['one', 'process', ' A'])
+  expect(reporting[1]).toMatchObject({ duration: 4000 })
+  expect(reporting[2]).not.toHaveProperty('completion')
+  const opened = disclosureKeys(reporting)
+  events.push(delta('B'))
+  expect(disclosureKeys(feed.display(events, true))).toEqual(opened)
+  events.push(say(' AB'), result(' AB', 6000))
+  const final = feed.display(events, false)
+  expect(summary(final)).toEqual(['one', 'process', ' AB'])
+  expect(disclosureKeys(final)).toEqual(opened)
+  expect(final[1]).toMatchObject({ duration: 6000 })
+})
+
+it('keeps a later tool live if a progress update is followed by more work', () => {
+  const feed = new Feed()
+  const events: any[] = [user('one'), read('a'), done('a'), say('checking')]
+  const reporting = feed.display(events, true)
+  expect(summary(reporting)).toEqual(['one', 'process', 'checking'])
+  events.push(read('b'))
+  const live = feed.display(events, true)
+  expect(summary(live)).toEqual(['one', 'group', 'checking', 'group'])
+  expect(liveGroupFor(live, true)).toBe(live.at(-1))
+  events.push(done('b'), say('answer'))
+  const answer = feed.display(events, true)
+  expect(summary(answer)).toEqual(['one', 'process', 'answer'])
+  expect(answer[1].key).toBe(reporting[1].key)
+  expect(summary((answer[1] as ProcessRow).rows)).toEqual(['group', 'checking', 'group'])
+})
+
 it('uses one disclosure and the full turn duration for a single completed tool group', () => {
   const history = [user('one'), read('a'), done('a'), read('b'), done('b'), say('answer')]
   const feed = new Feed()
-  expect(summary(feed.display(history, true))).toEqual(['one', 'group', 'answer'])
+  expect(summary(feed.display(history, true))).toEqual(['one', 'process', 'answer'])
   const rows = feed.display([...history, result('answer', 12345)], false)
   expect(summary(rows)).toEqual(['one', 'process', 'answer'])
   const process = rows[1] as ProcessRow
@@ -169,11 +211,15 @@ it('keeps running commands on the original tool and turn across progress, foldin
   })
   const started = { type: 'system', subtype: 'task_started', task_id: 'job-a', tool_use_id: 'a' }
   const events = [user('one'), launch('a'), started, done('a'), say('Checking'), launch('b'), done('b')]
-  const jobs = [{ id: 'job-a' }, { id: 'job-b', toolUseId: 'b' }, { id: 'unrelated' }]
+  const jobs = [
+    { id: 'job-a', background: true },
+    { id: 'job-b', toolUseId: 'b', background: true },
+    { id: 'unrelated', background: true },
+  ]
   const live = feed.display(events, true)
   const links = feed.commandLinks(jobs)
-  expect(links.targets.get((live[1] as Group).actions[0])).toBe('job-a')
-  expect(links.targets.get((live[3] as Group).actions[0])).toBe('job-b')
+  expect(links.targets.get((live[1] as Group).actions[0])).toBe(jobs[0])
+  expect(links.targets.get((live[3] as Group).actions[0])).toBe(jobs[1])
   const rows = feed.display(
     [
       ...events,
@@ -188,7 +234,10 @@ it('keeps running commands on the original tool and turn across progress, foldin
   )
   const [first, second] = rows.filter((row) => row.kind === 'process')
   const running = feed.commandLinks(jobs)
-  expect(running.targets.get((first.rows[0] as Group).actions[0])).toBe('job-a')
+  expect(running.targets.get((first.rows[0] as Group).actions[0])).toBe(jobs[0])
+  const mixed = feed.commandLinks([{ ...jobs[0], background: false }, jobs[1]])
+  expect(mixed.targets.get((first.rows[0] as Group).actions[0])?.background).toBe(false)
+  expect(mixed.count(first)).toBe(1)
   expect(processLabel(first.duration, 'en', running.count(first))).toBe(
     'Worked for 5s · 2 background commands running',
   )
@@ -256,13 +305,16 @@ it('folds background reports without crossing interruptions or changing embedded
     'Interrupted',
     'two',
     'process',
+    'ready',
+    'process',
     'update received',
   ])
-  expect(summary((rows[5] as ProcessRow).rows)).toEqual(['watching', 'group', 'ready', 'group'])
+  expect(summary((rows[5] as ProcessRow).rows)).toEqual(['watching', 'group'])
+  expect(summary((rows[7] as ProcessRow).rows)).toEqual(['group'])
   expect(summary(new Feed(true).display(history, false))).toContain('watching')
 })
 
-it('keeps one expandable process for successive autonomous receipts and the whole last answer', () => {
+it('keeps each delivered reply visible when background tasks add results', () => {
   const feed = new Feed()
   const events: any[] = [
     user('continue'),
@@ -276,11 +328,11 @@ it('keeps one expandable process for successive autonomous receipts and the whol
   expect(summary(feed.display(events, true))).toEqual(['continue', 'process', 'started'])
   events.push(say('first report'), result('first report', 5000))
   const first = feed.display(events, false)
-  expect(summary(first)).toEqual(['continue', 'process', 'first report'])
-  expect(first[1]).toMatchObject({ key: previous.key, duration: 17000 })
+  expect(summary(first)).toEqual(['continue', 'process', 'started', 'first report'])
+  expect(first[1]).toMatchObject({ key: previous.key, duration: 12000 })
   events.push(read('check'))
   const live = feed.display(events, true)
-  expect(summary(live)).toEqual(['continue', 'process', 'first report', 'group'])
+  expect(summary(live)).toEqual(['continue', 'process', 'started', 'first report', 'group'])
   expect(liveGroupFor(live, true)).toBe(live.at(-1))
   events.push(
     done('check'),
@@ -291,15 +343,20 @@ it('keeps one expandable process for successive autonomous receipts and the whol
     result('table', 2000),
   )
   const final = feed.display(events, false)
-  expect(summary(final)).toEqual(['continue', 'process', 'answer', 'table'])
-  expect(final[1]).toMatchObject({ key: previous.key, duration: 22000 })
-  expect(summary((final[1] as ProcessRow).rows)).toEqual([
-    'group',
+  expect(summary(final)).toEqual([
+    'continue',
+    'process',
     'started',
     'first report',
-    'group',
+    'process',
     'second report',
+    'answer',
+    'table',
   ])
+  expect(final[1]).toMatchObject({ key: previous.key, duration: 12000 })
+  expect(final[4]).toMatchObject({ duration: 3000 })
+  expect(new Set(final.map((row) => row.key)).size).toBe(final.length)
+  for (const index of [1, 4]) expect(summary((final[index] as ProcessRow).rows)).toEqual(['group'])
   expect(summary(previous.rows)).toEqual(['group'])
   expect(new Feed().display(events, false)).toEqual(final)
 })
@@ -328,16 +385,21 @@ it('replays consecutive reports with hidden reasoning and keeps later user turns
     say('new answer'),
   ]
   const rows = feed.display(events, false)
-  expect(summary(rows)).toEqual(['continue', 'process', 'three', 'details', 'new', 'new answer'])
-  expect(summary((rows[1] as ProcessRow).rows)).toEqual([
-    'group',
+  expect(summary(rows)).toEqual([
+    'continue',
+    'process',
     'waiting',
-    'group',
+    'process',
     'one',
-    'group',
+    'process',
     'two',
-    'group',
+    'process',
+    'three',
+    'details',
+    'new',
+    'new answer',
   ])
+  for (const row of rows) if (row.kind === 'process') expect(summary(row.rows)).toEqual(['group'])
   expect(summary(feed.update(events))).toContain('two')
 })
 
@@ -351,8 +413,8 @@ it('handles Workflow receipts that patch an earlier tool without adding another 
   const events = [...initial, notification('w')]
   expect(summary(feed.display(events, false))).toEqual(['start', 'process', 'started'])
   const answer = feed.display([...events, say('resolved')], false)
-  expect(summary(answer)).toEqual(['start', 'process', 'resolved'])
-  expect(summary((answer[1] as ProcessRow).rows)).toEqual(['group', 'started'])
+  expect(summary(answer)).toEqual(['start', 'process', 'started', 'resolved'])
+  expect(summary((answer[1] as ProcessRow).rows)).toEqual(['group'])
 })
 
 it('groups archived end turns by message ID, never by number of paragraphs', () => {
@@ -364,8 +426,7 @@ it('groups archived end turns by message ID, never by number of paragraphs', () 
     [user('q'), sayId('a', 'intro'), sayId('b', 'text'), sayId('b', 'table')],
     false,
   )
-  expect(summary(rows)).toEqual(['q', 'process', 'text', 'table'])
-  expect(summary((rows[1] as ProcessRow).rows)).toEqual(['intro'])
+  expect(summary(rows)).toEqual(['q', 'intro', 'text', 'table'])
 })
 
 it('preserves a completed reply across late notifications and user interventions', () => {
@@ -452,15 +513,7 @@ it('keeps thinking and automatic compaction inside the same turn, even with a st
     done('file'),
     say('complete'),
   ]
-  expect(summary(f.display(events, true))).toEqual([
-    'begin',
-    'group',
-    'step',
-    'compact_boundary',
-    'focus',
-    'group',
-    'complete',
-  ])
+  expect(summary(f.display(events, true))).toEqual(['begin', 'focus', 'process', 'complete'])
   const rows = f.display(events, false)
   expect(summary(rows)).toEqual(['begin', 'focus', 'process', 'complete'])
   const work = rows[2] as ProcessRow

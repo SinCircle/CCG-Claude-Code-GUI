@@ -15,6 +15,6 @@ Preserve all existing content, order, encoding and line endings. Do not rewrite 
 - Report a diagnosis, a completed stage, a correction, a blocker or a change of plan promptly. After about 60 seconds of active work or eight consecutive tool calls without an update, give a short one before the next call. Combine related updates and skip routine logs.
 - Explain tradeoffs, evidence and implications before decisions affecting scope, data, permissions, cost, compatibility or delivery. Proceed with authorized reversible choices. When the user must decide, recommend a choice, give alternatives and pause only the dependent work.
 - When waiting for background work or subagents, explain what is pending and how completion will be checked. Summarize meaningful developments in the main chat. Skip repetitive waiting messages. Explain evidence and next steps for stalls, failures or timeouts.
-- Finish with results, verification, remaining risks and open decisions. Distinguish completed, unverified and unfinished work. Respect requests for silence or results only.
-- Use single backticks around a path that includes the directory, such as `./slides.pptx` or `D:\Reports\slides.pptx`, never a filename alone.
+- Check this turn’s background tasks and subagents before wrapping up. While key results are pending, report progress only. Then give a self-contained answer with the combined results, verification, risks and open decisions. Respect requests for silence or results only.
+- Wrap verified absolute paths in single backticks, e.g. `D:\Notes\lecture.tex` or `D:\Notes\lecture.tex:23` for a specific line.
 <!-- CCG:END -->

@@ -47,6 +47,8 @@ try {
     '| A | B |',
     '| --- | --- |',
     '| 1 | 2 |',
+    '',
+    '模型 `wan2.2` 的两个文件',
   ].join('\n')
   // Use the mounted app's session so lazy-loaded Markdown and the composer
   // share the production layout, without a Vite entry override or window hook.
@@ -66,6 +68,16 @@ try {
   assert.equal(await tables.count(), 4)
   await tables.nth(2).locator('.katex').waitFor({ state: 'attached' })
   await page.evaluate(() => document.fonts.ready)
+  const gap = await page.locator('.thread .prose p code').evaluate((code) => {
+    const box = (node) => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return range.getBoundingClientRect()
+    }
+    const { left, right } = box(code)
+    return Math.max(left - box(code.previousSibling).right, box(code.nextSibling).left - right)
+  })
+  assert.ok(gap < 1, 'Inline code left a gap in the native selection')
   for (const [width, inset] of [
     [1320, 0],
     [1024, 270],
@@ -131,13 +143,33 @@ try {
   await page.waitForFunction(() => {
     const feed = document.querySelector('.surface .scroll')
     const prompt = feed.querySelector('article.user .prompt')
-    const dock = feed.querySelector('.dock')
+    const dock = feed.closest('.surface').querySelector('.dock')
     return (
       feed.scrollHeight > feed.clientHeight &&
       Math.abs(feed.scrollHeight - feed.clientHeight - feed.scrollTop) <= 1 &&
       prompt.getBoundingClientRect().bottom <= dock.getBoundingClientRect().top
     )
   })
+  // The input stays anchored even when the last row has visual overflow
+  // (for example while a panel or a tool is leaving the timeline).
+  const drift = await page.locator('.surface').evaluate(async (pane) => {
+    const feed = pane.querySelector('.scroll')
+    const box = pane.querySelector('.composer .box')
+    const gap = () => pane.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom
+    const start = gap()
+    const overflow = document.createElement('div')
+    overflow.style.cssText = 'position:absolute;top:100%;height:400px;width:1px'
+    feed.querySelector('.content').append(overflow)
+    let drift = 0
+    for (const fraction of [0, 0.5, 1, 0.85, 1]) {
+      feed.scrollTop = fraction * (feed.scrollHeight - feed.clientHeight)
+      await new Promise(requestAnimationFrame)
+      drift = Math.max(drift, Math.abs(gap() - start))
+    }
+    overflow.remove()
+    return { start, drift }
+  })
+  assert.ok(drift.start >= 8 && drift.start <= 22 && drift.drift <= 1, JSON.stringify(drift))
   assert.deepEqual(errors, [])
 } finally {
   await browser?.close()

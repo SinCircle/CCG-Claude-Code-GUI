@@ -14,12 +14,38 @@ it('selects a grammar only for known filenames, including PowerShell modules and
   for (const suffix of ['PS1', 'psm1', 'psd1']) {
     expect(fileLanguage('C:\\项目\\tools.build.' + suffix)).toBe('powershell')
   }
+  for (const suffix of ['TEX', 'latex', 'ltx', 'sty', 'cls', 'dtx', 'tikz']) {
+    expect(fileLanguage('C:\\课程笔记\\自学手册（五）.' + suffix)).toBe('latex')
+  }
+  expect(fileLanguage('D:/work/build.cmd')).toBe('dos')
   expect(fileLanguage('src/lib/example.tsx')).toBe('typescript')
   expect(fileLanguage('docs/file.md')).toBe('markdown')
   expect(fileLanguage('docs/Makefile')).toBe('makefile')
   expect(fileLanguage('docs/test.html')).toBe('xml')
   expect(fileLanguage('old.ps1/notes.txt')).toBeUndefined()
   expect(fileLanguage('old.ps1/README')).toBeUndefined()
+})
+
+it('highlights TeX macros, math and comments in long notes without interpreting their markup', async () => {
+  const line = '\\section{笔记} $\\alpha^2+\\beta^2$ % <img> 示例\r\n'
+  const source = line.repeat(Math.ceil(165_000 / line.length))
+  const fragment = { textContent: source }
+  sanitize.mockReturnValue(fragment)
+  expect(await highlightCode(source, 'tex')).toBe(fragment)
+  const [html] = sanitize.mock.calls[0]
+  expect(html).toContain('<span class="hljs-keyword">\\section</span>')
+  expect(html).toContain('<span class="hljs-keyword">\\alpha</span>')
+  expect(html).toContain('<span class="hljs-comment">% &lt;img&gt; 示例</span>&#13;\n')
+  expect(await highlightCode(source.repeat(2), 'latex')).toBeUndefined()
+  expect(sanitize).toHaveBeenCalledOnce()
+})
+
+it('shares the batch grammar for Windows command files', async () => {
+  const source = '@echo %USERNAME%'
+  const fragment = { textContent: source }
+  sanitize.mockReturnValue(fragment)
+  expect(await highlightCode(source, 'bat')).toBe(fragment)
+  expect(sanitize.mock.calls[0][0]).toContain('<span class="hljs-variable">%USERNAME%</span>')
 })
 
 it('treats CRLF as one logical break and preserves blank and terminal lines', () => {

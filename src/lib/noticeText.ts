@@ -132,16 +132,9 @@ export function noticeText({ event, lang, title, cwd, prompt, request, answer, e
   }
   if (!body && project !== session) body = project
   if (!body) body = zh ? '打开会话查看详情。' : 'Open the session for details.'
-  // Lead with the work itself: a narrow banner can clip the right edge.
-  // Reserve room for the completion status even on the legacy tray path.
-  const suffix = ' · ' + label
-  const heading =
-    event === 'done' && !error
-      ? topic
-        ? clip(topic, 63 - suffix.length) + suffix
-        : zh
-          ? '会话已完成'
-          : 'Session complete'
-      : clip(label + ' · ' + session, 63)
-  return { title: heading, body: clip(body, zh ? 110 : 170) }
+  // Keep the status visible even when Windows truncates the session name.
+  const prefix = label + ' · '
+  let heading = session === label || session.startsWith(prefix) ? session : prefix + session
+  if (!topic && event === 'done' && !error) heading = zh ? '会话已完成' : 'Session complete'
+  return { title: clip(heading, 63), body: clip(body, zh ? 110 : 170) }
 }

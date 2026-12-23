@@ -8,16 +8,21 @@ use std::{
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
     },
     path::{Path, PathBuf},
     ptr::null,
 };
 use windows_sys::Win32::{
     Storage::FileSystem::{
-        GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     },
     System::{
         Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        SystemServices::{IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_MASK},
         WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE},
     },
     UI::{
@@ -111,6 +116,38 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+// Synced files keep their cloud tag even after becoming fully local. Only
+// accept this tag family, never path redirects or data requiring a download.
+fn check_cloud_tag(tag: u32, attributes: u32) -> Result<()> {
+    if tag & !IO_REPARSE_TAG_CLOUD_MASK != IO_REPARSE_TAG_CLOUD {
+        return Err("invalid_path");
+    }
+    let remote = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & remote != 0 {
+        return Err("cloud_only");
+    }
+    Ok(())
+}
+
+fn check_cloud_file(file: &fs::File) -> Result<()> {
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the file owns the handle and the buffer matches the requested class.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io_error(io::Error::last_os_error()));
+    }
+    check_cloud_tag(info.ReparseTag, info.FileAttributes)
+}
+
 fn local_file(cwd: &str, path: &str) -> Result<(PathBuf, fs::Metadata)> {
     let path = resolve(cwd, path)?;
     let root = path.ancestors().last().ok_or("invalid_path")?;
@@ -126,7 +163,12 @@ fn local_file(cwd: &str, path: &str) -> Result<(PathBuf, fs::Metadata)> {
         current.push(part);
         meta = fs::symlink_metadata(&current).map_err(io_error)?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err("invalid_path");
+            let handle = OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&current)
+                .map_err(io_error)?;
+            check_cloud_file(&handle)?;
         }
     }
     Ok((path, meta))
@@ -201,8 +243,11 @@ fn preview(cwd: &str, value: &str) -> Result<Document> {
         .open(&doc.path)
         .map_err(io_error)?;
     let meta = file.metadata().map_err(io_error)?;
-    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if !meta.is_file() {
         return Err("invalid_path");
+    }
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        check_cloud_file(&file)?;
     }
     let mut bytes = vec![0; meta.len().min(16) as usize];
     file.read_exact(&mut bytes).map_err(io_error)?;
@@ -351,6 +396,23 @@ fn directory_target(cwd: &str, value: &str) -> Result<PathBuf> {
     meta.is_dir().then_some(path).ok_or("invalid_path")
 }
 
+// Visible links without an extension can be either files or directories.
+// Check metadata only, under the same local-path rules as a click.
+#[tauri::command]
+pub async fn document_directories(cwd: String, paths: Vec<String>) -> Result<Vec<String>> {
+    if paths.len() > 128 {
+        return Err("invalid_path");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .filter(|path| directory_target(&cwd, path).is_ok())
+            .collect()
+    })
+    .await
+    .map_err(|_| "read_failed")
+}
+
 #[tauri::command]
 pub async fn open_directory(cwd: String, path: String) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -373,6 +435,34 @@ pub async fn reveal_document(cwd: String, path: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_local_cloud_data_is_allowed_through_reparse_checks() {
+        use windows_sys::Win32::System::SystemServices::{
+            IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+        };
+        for tag in [0x9000001a, 0x9000601a, 0x9000e01a, 0x9000f01a] {
+            assert_eq!(check_cloud_tag(tag, FILE_ATTRIBUTE_REPARSE_POINT), Ok(()));
+            for attr in [
+                FILE_ATTRIBUTE_OFFLINE,
+                FILE_ATTRIBUTE_RECALL_ON_OPEN,
+                FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            ] {
+                assert_eq!(check_cloud_tag(tag, attr), Err("cloud_only"));
+            }
+        }
+        for tag in [
+            0,
+            IO_REPARSE_TAG_MOUNT_POINT,
+            IO_REPARSE_TAG_SYMLINK,
+            0x9000601b,
+        ] {
+            assert_eq!(
+                check_cloud_tag(tag, FILE_ATTRIBUTE_DIRECTORY),
+                Err("invalid_path")
+            );
+        }
+    }
 
     #[test]
     fn opens_documents_but_not_programs_or_shortcuts() {
@@ -409,6 +499,22 @@ mod tests {
             assert_eq!(directory_target(cwd, raw).unwrap(), child);
         }
         assert_eq!(directory_target(cwd, "missing/"), Err("not_found"));
+        fs::write(root.join("README"), b"text").unwrap();
+        let paths = [
+            child.to_str().unwrap(),
+            r".\示例 输出",
+            "README",
+            "missing",
+            r"\\server\share",
+            "NUL",
+        ];
+        let directories = tauri::async_runtime::block_on(document_directories(
+            cwd.to_owned(),
+            paths.iter().map(|s| s.to_string()).collect(),
+        ))
+        .unwrap();
+        assert_eq!(directories, &paths[..2]);
+        fs::remove_file(root.join("README")).unwrap();
         for raw in [r"\\server\share\", r"\\?\C:\", "NUL/", "dir:stream/"] {
             assert_eq!(directory_target(cwd, raw), Err("invalid_path"));
         }
