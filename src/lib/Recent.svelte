@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { showMark } from './motion'
+  import { disclose, showMark } from './motion'
+  import RunIcon from './RunIcon.svelte'
   import { MessageSquare, ChevronRight, FolderOpen } from 'lucide-svelte'
   import { ui, desktop, t } from './session.svelte'
   const app = $derived(ui.app)
@@ -31,14 +32,14 @@
     })
   }
   onMount(() => {
-    if (desktop && !landing && !app.historyLoading) void app.refresh()
+    if (desktop && !landing && !app.historyLoading && !ui.retiring) void app.refresh()
   })
 </script>
 
-<div class="center" class:populated={rows.length > 0}>
+<div class="center">
   {#if !app.booting}<img src={mark} alt="Claude" use:showMark />{/if}
   {#if rows.length}
-    <div class="recent">
+    <div class="recent" out:disclose={!ui.retiring}>
       <div class="row head">
         {t('最近会话', 'Recent chats')}
         <div class="spacer"></div>
@@ -49,18 +50,25 @@
           </button>{/if}
       </div>
       {#each rows as s (s.id)}
+        {@const removing = ui.removing(s.id)}
         <button
           class="recent-item"
           data-session-id={s.id}
+          transition:disclose={!ui.retiring}
+          aria-busy={removing || undefined}
+          inert={removing}
           aria-disabled={app.loading}
           title={s.title + '\n' + s.cwd}
           onclick={() => app.choose(s)}
         >
           <MessageSquare size={15} />
           <span class="ellipsis">{s.title || t('未命名会话', 'Untitled')}</span>
-          {#if global}<small class="ellipsis">{basename(s.cwd)}</small>{/if}<time>
-            {stamp(s.updated)}
-          </time>
+          {#if global}<small class="ellipsis">{basename(s.cwd)}</small>{/if}
+          {#if removing}
+            <RunIcon state="running" label={t('正在移到回收站', 'Moving to Recycle Bin')} />
+          {:else}
+            <time>{stamp(s.updated)}</time>
+          {/if}
         </button>
       {/each}
     </div>
@@ -82,7 +90,11 @@
     flex-direction: column;
     width: min(468px, 88%);
     padding: 20px 0 16px;
-    gap: clamp(28px, 5vh, 48px);
+    --gap: clamp(28px, 5vh, 48px);
+  }
+  /* Include spacing in the section's slide when the last chat leaves. */
+  .center > :not(:first-child) {
+    margin-top: var(--gap);
   }
   img {
     width: 48px;
@@ -143,11 +155,11 @@
     font-variant-numeric: tabular-nums;
   }
   @media (max-height: 620px) {
-    .center.populated {
-      gap: 12px;
+    .center {
+      --gap: 12px;
       padding: 6px 0;
     }
-    .populated img {
+    img {
       width: 40px;
       height: 40px;
     }

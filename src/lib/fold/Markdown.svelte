@@ -199,7 +199,8 @@
     background: none;
   }
   .prose :global(.snippet) {
-    margin: 1em 0;
+    --snippet-inset: 13px;
+    margin: 0.75em 0;
     overflow: hidden;
     border-radius: 12px;
     border: 1px solid var(--line);
@@ -210,16 +211,16 @@
     gap: 8px;
     align-items: center;
     justify-content: space-between;
-    padding: 5px 7px 5px 15px;
+    padding: 2px 5px 2px var(--snippet-inset);
     background: var(--hover);
-    font: 500 12px/1.55 var(--sans);
+    font: var(--meta-font);
     color: var(--muted);
     user-select: none;
   }
   .prose :global(.snippet button) {
     font: inherit;
     color: inherit;
-    padding: 4px 8px;
+    padding: 3px 8px;
     cursor: pointer;
     background: none;
     border: 0;
@@ -235,14 +236,16 @@
     align-items: flex-start;
     padding: 0;
     white-space: pre;
-    font: 13px/21px var(--mono);
+    font: 13px/20px var(--mono);
+  }
+  .prose :global(.snippet pre > *) {
+    padding-block: 8px;
   }
   .prose :global(.code-lines) {
     color: var(--subtle);
     text-align: right;
     flex: none;
-    min-width: 3.2em;
-    padding: 12px 12px 12px 14px;
+    padding-inline: var(--snippet-inset) 7px;
     user-select: none;
     pointer-events: none;
     font-variant-numeric: tabular-nums;
@@ -252,10 +255,15 @@
     min-width: 0;
     flex: 1;
     font: inherit;
-    padding: 12px 14px 12px 3px;
+    padding-inline: 3px var(--snippet-inset);
     overflow-x: auto;
     white-space: pre;
     overflow-wrap: normal;
+  }
+  @media (hover: hover) and (forced-colors: none) {
+    .prose :global(.snippet:not(:hover) code::-webkit-scrollbar-thumb:horizontal) {
+      background-color: transparent;
+    }
   }
   .prose :global(> :first-child),
   .prose :global(:is(li, ul, ol, blockquote) > :first-child) {

@@ -15,7 +15,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open, confirm } from '@tauri-apps/plugin-dialog'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { tick } from 'svelte'
 import { SvelteSet } from 'svelte/reactivity'
+import { afterDisclosure } from './motion'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
 import { ChecklistIndex, currentChecklist } from './checklist'
@@ -94,6 +96,9 @@ const navigation = $state({
 })
 let savedSessions = $state.raw<Session[]>([])
 let recycling = $state.raw<{ ids: Set<string>; targets: Set<Workspace>; project: string }>()
+// Only the render that commits a successful removal should animate pagination
+// changes. A search, a refresh or a cancelled dialog must never do so.
+let retiring = $state(false)
 let historySeq = 0
 let sequence = 0
 let viewKey = 0
@@ -337,7 +342,7 @@ class Workspace {
       this.sideDraft.trim()
     ).slice(0, 72)
   }
-  private get rowId() {
+  get rowId() {
     return this.id || 'draft:' + this.key
   }
   // The first init replaces a draft ID with the CLI session ID. Keep its
@@ -982,16 +987,33 @@ class Workspace {
       for (const tab of targets) if (removed(tab)) tab.acknowledge()
       if (!session && ids.size === count && normalize(navigation.scope) === current.project)
         navigation.scope = ''
-      if (removed(active)) {
-        if (session) await active.enter(cwd)
-        else {
-          active = new Workspace()
-          active.key = ++viewKey
-          active.booting = false
-          void active.connect()
-        }
-      }
       parked = parked.filter((tab) => !removed(tab))
+      // The removed tab is already disconnected. Replace it in the same
+      // render as its row, without parking it or navigating away from history.
+      const next = removed(active) ? new Workspace() : undefined
+      if (next) {
+        next.booting = false
+        next.key = ++viewKey
+        if (session) {
+          next.initChat(cwd, active)
+          next.folderTab = active.folderTab
+        }
+        active = next
+      }
+      retiring = true
+      try {
+        await tick()
+      } finally {
+        retiring = false
+      }
+      // Starting a CLI takes the native window thread. An explicit action
+      // can still connect immediately, or navigate away before the warmup.
+      if (desktop && next) {
+        const generation = next.generation
+        afterDisclosure(() => {
+          if (active === next && generation === next.generation) next.prepare()
+        })
+      }
     }
     if (targets.has(active)) active.ensureConnected()
     if (failure) active.fail(failure)
@@ -1001,6 +1023,24 @@ class Workspace {
     if (!this.isCurrent(s.id)) await this.enter(s.cwd, s)
     else this.ensureConnected()
     if (historyIsDrawer(innerWidth)) this.historyOpen = false
+  }
+  private initChat(cwd: string, previous?: Workspace, model?: ModelSelection) {
+    this.cwd = cwd
+    this.view = 'chat'
+    this.toolbar = previous?.toolbar
+    this.restorePermission(
+      previous?.status === 'ready' || previous?.confirmedModel.model
+        ? previous.permission
+        : previous?.modeOverride,
+    )
+    if (previous) {
+      // An empty effort is an explicit automatic choice.
+      this.model = previous.model || previous.confirmedModel.model
+      this.effort = previous.effort
+    } else {
+      this.restoreModel(model)
+      this.effort = projectEffort(cwd, load) || this.effort
+    }
   }
   async enter(cwd: string, target?: Session | { prompt: string }) {
     const s = target && 'id' in target ? target : undefined
@@ -1029,27 +1069,11 @@ class Workspace {
       if (!resume) {
         opening = next
         next.booting = false
-        next.cwd = cwd
-        next.toolbar = previous?.toolbar
-        next.restorePermission(
-          previous?.status === 'ready' || previous?.confirmedModel.model
-            ? previous.permission
-            : previous?.modeOverride,
-        )
-        if (previous) {
-          // Use CLI identifiers, never translated toolbar labels. An empty
-          // effort is an explicit automatic choice, even if the CLI reports a level.
-          next.model = previous.model || previous.confirmedModel.model
-          next.effort = previous.effort
-        } else {
-          if (!same) next.restoreModel(projectModels.get(project))
-          next.effort = projectEffort(cwd, load) || next.effort
-        }
+        next.initChat(cwd, previous, same ? undefined : projectModels.get(project))
         next.id = next.initialId = s?.id || ''
         next.promptKeys = readSystemPrompts(next.id)
         next.updated = s?.updated ?? Date.now()
         next.title = s?.title || ''
-        next.view = 'chat'
         next.key = ++viewKey
         // Overlap the CLI handshake with history I/O and loading the renderer.
         // The old workspace stays visible until the transcript is ready.
@@ -2274,6 +2298,12 @@ let active = $state.raw(new Workspace())
 const tabs = $derived([active, ...parked])
 const status = $derived(sessionStatus(tabs, navigation.lang))
 export const ui = {
+  get retiring() {
+    return retiring
+  },
+  removing(id: string) {
+    return recycling?.ids.has(id) ?? false
+  },
   get blocksRestart() {
     return kernel.updating || !!recycling || tabs.some((w) => w.blocksRestart)
   },

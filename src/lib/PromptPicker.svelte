@@ -130,7 +130,7 @@
             onclick={() => toggle(file)}
           >
             <FileText size={15} /><span class="ellipsis">{file.name}</span>
-            {#if selected.includes(file.key)}<Check size={14} />{/if}
+            <Check class="check" size={14} />
           </button>
         {:else}
           <p role="status">
@@ -240,8 +240,8 @@
   p {
     color: var(--muted);
   }
-  .option[aria-pressed='true'] {
-    font-weight: 500;
+  .option[aria-pressed='false'] :global(.check) {
+    visibility: hidden;
   }
   .footer {
     margin-top: 4px;

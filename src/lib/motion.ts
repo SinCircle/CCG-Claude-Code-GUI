@@ -109,6 +109,39 @@ export function panelSlide(_node: HTMLElement) {
 // Use the same timing for a disclosure and rows added while it is open.
 const disclosureDuration = 185
 
+export function afterDisclosure(work: () => void) {
+  window.setTimeout(work, instant() ? 0 : disclosureDuration)
+}
+
+// Project order follows the newest remaining chat. Only a deletion can
+// reorder projects while their children are also collapsing. Measure the
+// displacement once, leaving the height changes to the normal disclosure.
+export function trackReorder(list: HTMLElement) {
+  if (instant()) return
+  const before = Array.from(list.querySelectorAll<HTMLElement>('.project-group'), (node) => ({
+    node,
+    top: node.getBoundingClientRect().top,
+  }))
+  return () => {
+    const moves = before
+      .filter(({ node }) => node.isConnected)
+      .map(({ node, top }) => ({
+        node,
+        dy: top - node.getBoundingClientRect().top,
+      }))
+    for (const { node, dy } of moves) {
+      if (Math.abs(dy) < 1) continue
+      node.animate(
+        { translate: ['0 ' + dy + 'px', '0 0'] },
+        {
+          duration: disclosureDuration,
+          easing: 'cubic-bezier(.22,.72,.2,1)',
+        },
+      )
+    }
+  }
+}
+
 export function resizeDisclosure(node: HTMLElement, from: number) {
   if (instant()) return
   const to = node.getBoundingClientRect().height

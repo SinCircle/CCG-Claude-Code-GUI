@@ -16,7 +16,7 @@
   } from 'lucide-svelte'
   import Segmented from './Segmented.svelte'
   import RunIcon from './RunIcon.svelte'
-  import { disclose } from './motion'
+  import { disclose, trackReorder } from './motion'
   import Sidebar from './Sidebar.svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
@@ -57,17 +57,11 @@
     sidebar.focusSearch(select)
   }
   const items = $derived(query.trim() ? search(app.sessions, query) : app.sessions)
-  // Decide at exit against the full index. Filtering, pinning and changing
-  // projects can all remove a row from this view without deleting its chat.
-  const savedIds = $derived(new Set(app.allSessions.map((s) => s.id)))
-  function stillListed(id: string) {
-    return !isSavedSession(id) || savedIds.has(id) || ui.tabs.some((tab) => tab.isCurrent(id))
-  }
-  // A section can disappear even while collapsed. Its last rendered member
-  // distinguishes deletion from a filter change after the new list is empty.
-  function removeSection(node: HTMLElement) {
-    return disclose(node, stillListed(node.dataset.firstChat || ''))
-  }
+  $effect.pre(() => {
+    if (!ui.retiring || !list) return
+    const move = trackReorder(list)
+    if (move) void tick().then(move)
+  })
   const regular = $derived(items.filter((s) => !archivedSessions.has(s.id)))
   const archived = $derived(items.filter((s) => archivedSessions.has(s.id)))
   let now = $state(Date.now())
@@ -77,8 +71,13 @@
     }, 60000)
     return () => clearInterval(timer)
   })
+  // The full index may contain thousands of chats. Resolve live state once
+  // per open tab rather than walking all tabs for every historical row.
+  const kept = $derived(
+    new Set(ui.tabs.filter((w) => w === app || app.sessionState(w.rowId)).map((w) => w.rowId)),
+  )
   function keep(id: string) {
-    return app.isCurrent(id) || !!app.sessionState(id)
+    return kept.has(id)
   }
   function signals(rows: Session[]) {
     const states = rows.map((s) => app.sessionState(s.id))
@@ -149,9 +148,13 @@
   function step(key: string) {
     return key === 'recents' ? 50 : 30
   }
-  function reveal(key: string) {
+  let revealing = $state('')
+  async function reveal(key: string) {
+    revealing = key
     expandedRows[key] = expandedRows[key] ? 0 : step(key)
     cursor = ''
+    await tick()
+    revealing = ''
   }
   // Long lists grow as they are approached, without a second "Show more" row.
   function loadMore(node: HTMLElement, key: string) {
@@ -216,13 +219,16 @@
   </span>
 {/snippet}
 
-{#snippet session(s: Session)}
+{#snippet session(s: Session, overflow = '')}
   {@const state = app.sessionState(s.id)}
+  {@const removing = ui.removing(s.id)}
   <div
     class="session sidebar-row"
     class:active={app.isCurrent(s.id)}
     class:pointed={s.id === cursor}
-    out:disclose={stillListed(s.id)}
+    aria-busy={removing || undefined}
+    inert={removing}
+    transition:disclose={!ui.retiring && !(overflow && revealing === overflow)}
   >
     <button
       class="main"
@@ -233,7 +239,9 @@
       onclick={() => choose(s)}
     >
       <span class="ellipsis">{s.title || t('未命名会话', 'Untitled')}</span>
-      {#if state === 'running'}
+      {#if removing}
+        {@render spinner(t('正在移到回收站', 'Moving to Recycle Bin'))}
+      {:else if state === 'running'}
         {@render spinner(t('会话运行中', 'Session running'))}
       {:else if state}
         <span
@@ -289,13 +297,13 @@
   {/if}
   <button
     class="more"
+    transition:disclose={!ui.retiring}
     data-older={key}
     aria-expanded={!!expandedRows[key]}
     onclick={async (event) => {
       const button = event.currentTarget
-      reveal(key)
+      await reveal(key)
       if (!expandedRows[key]) {
-        await tick()
         button.scrollIntoView({ block: 'nearest' })
       }
     }}
@@ -308,13 +316,11 @@
   </button>
 {/snippet}
 {#snippet pageRows(page: typeof recentPage, key: string)}
-  {#each page.visible as s (app.historyKey(s.id))}{@render session(s)}{/each}
+  <!-- Promotion across the preview boundary must preserve the same DOM row. -->
+  {#each [...page.visible, ...page.extra] as s, i (app.historyKey(s.id))}
+    {@render session(s, i >= page.visible.length ? key : '')}
+  {/each}
   {#if page.count}
-    {#if page.extra.length}
-      <div transition:disclose>
-        {#each page.extra as s (app.historyKey(s.id))}{@render session(s)}{/each}
-      </div>
-    {/if}
     {@render remaining(key, page.count, page.extra.length)}
   {/if}
 {/snippet}
@@ -329,10 +335,13 @@
     {@render spinner(t('有会话运行中', 'Running sessions'))}
   {/if}
 {/snippet}
-{#snippet project(g: ReturnType<typeof folderRows>)}
+{#snippet project(g: ReturnType<typeof folderRows>, overflow: boolean)}
   {@const expanded = !collapsed.has(g.key)}
   {@const status = expanded ? undefined : signals(g.visible)}
-  <div class="project-group" out:disclose|global={g.visible.some((s) => stillListed(s.id))}>
+  <div
+    class="project-group"
+    transition:disclose={!ui.retiring && !(overflow && revealing === 'projects')}
+  >
     <div class="project sidebar-row">
       <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
         <span class="folder-icon">
@@ -397,7 +406,7 @@
   {/if}
   <div class="items" class:flat={mode === 'recents'} bind:this={list} data-count={items.length}>
     {#if dates.pinned.length}
-      <div class="pinned" data-first-chat={dates.pinned[0].id} out:removeSection>
+      <div class="pinned" out:disclose={!ui.retiring}>
         <button
           class="section-heading pinned-heading"
           aria-expanded={pinsOpen}
@@ -414,29 +423,16 @@
         {/if}
       </div>
     {/if}
-    {#if !items.length}
-      <div class="empty" class:wait={app.historyLoading}>
-        {app.historyLoading
-          ? t('正在读取…', 'Loading…')
-          : query
-            ? t('没有匹配的会话', 'No matching chats')
-            : t('暂无会话', 'No chats yet')}
-      </div>
-    {:else if mode === 'recents'}
+    {#if mode === 'recents'}
       {@render pageRows(recentPage, 'recents')}
     {:else}
-      {#each shown.slice(0, projects.visible.length) as g (g.key)}{@render project(g)}{/each}
+      {#each shown as g, i (g.key)}{@render project(g, i >= projects.visible.length)}{/each}
       {#if projects.count}
-        {#if projects.extra.length}
-          <div transition:disclose>
-            {#each shown.slice(projects.visible.length) as g (g.key)}{@render project(g)}{/each}
-          </div>
-        {/if}
         {@render remaining('projects', projects.count, projects.extra.length)}
       {/if}
     {/if}
     {#if archived.length}
-      <div class="archive" data-first-chat={archived[0].id} out:removeSection>
+      <div class="archive" out:disclose={!ui.retiring}>
         <button
           class="section-heading archive-heading"
           aria-expanded={archiveOpen}
@@ -453,6 +449,15 @@
             {@render pageRows(archivePage, archiveGroup)}
           </div>
         {/if}
+      </div>
+    {/if}
+    {#if !items.length}
+      <div class="empty" class:wait={app.historyLoading} in:disclose={!ui.retiring}>
+        {app.historyLoading
+          ? t('正在读取…', 'Loading…')
+          : query
+            ? t('没有匹配的会话', 'No matching chats')
+            : t('暂无会话', 'No chats yet')}
       </div>
     {/if}
   </div>
@@ -525,6 +530,10 @@
   .items {
     --status-width: 24px;
     --status-inset: 9px;
+  }
+  .project-group {
+    /* Headings and titles must stay legible as projects cross. */
+    background: var(--history-bg);
   }
   .pinned:not(:last-child) {
     margin-bottom: 7px;

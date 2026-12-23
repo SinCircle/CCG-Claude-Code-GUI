@@ -8,7 +8,7 @@ const cwd = 'D:\\Mock\\Alpha'
 const other = cwd + '\\Notebook'
 const ids = ['first', 'second', 'hidden', 'pinned', 'archived']
 function mockDesktop({ cwd, other, ids }) {
-  let rows = [...ids, 'kept', 'keep-pin', 'keep-archive'].map((id, i) => ({
+  const rows = [...ids, 'kept', 'keep-pin', 'keep-archive'].map((id, i) => ({
     id,
     cwd: ids.includes(id) ? cwd : other,
     title: ['hidden', 'keep-pin', 'keep-archive'].includes(id) ? id : 'Review ' + id,
@@ -16,7 +16,14 @@ function mockDesktop({ cwd, other, ids }) {
   }))
   localStorage.setItem('cf:pinnedSessions', JSON.stringify(['pinned', 'keep-pin']))
   localStorage.setItem('cf:archivedSessions', JSON.stringify(['archived', 'keep-archive']))
-  const mock = (window.fixture = { confirm: false, dialogs: [], recycled: [] })
+  const mock = (window.fixture = {
+    rows,
+    lists: 0,
+    starts: [],
+    confirm: false,
+    dialogs: [],
+    recycled: [],
+  })
   window.isTauri = true
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
   window.__TAURI_INTERNALS__ = {
@@ -27,19 +34,134 @@ function mockDesktop({ cwd, other, ids }) {
         case 'launch_args':
           return { mode: 'global', cwd: 'D:\\Mock' }
         case 'take_launches':
+        case 'read_session':
           return []
+        case 'cli_trust':
+          return true
+        case 'start_cli':
+          mock.starts.push(args.resume)
+          return
         case 'list_sessions':
-          return rows.slice()
+          mock.lists++
+          return mock.rows.slice()
         case 'plugin:dialog|message':
           mock.dialogs.push(args.message)
           return mock.confirm ? args.buttons?.OkCancelCustom?.[0] || 'Ok' : 'Cancel'
         case 'recycle_project':
           mock.recycled.push(args)
-          rows = rows.filter((s) => !args.ids.includes(s.id))
+          mock.rows = mock.rows.filter((s) => !args.ids.includes(s.id))
+          return
+        case 'recycle_session':
+          await new Promise((resolve, reject) => {
+            mock.finish = (fail) => (fail ? reject(new Error('Transcript in use')) : resolve())
+          }).finally(() => delete mock.finish)
+          mock.rows = mock.rows.filter((s) => s.id !== args.id)
           return
       }
     },
   }
+}
+
+async function checkSessionRemoval(page, sidebar) {
+  // Notebook is newer than all but the first Alpha chat. Removing that one reorders both projects.
+  await page.evaluate(
+    async ({ cwd, other }) => {
+      const now = Date.now()
+      fixture.rows = Array.from({ length: 9 }, (_, i) => ({
+        id: 'a' + i,
+        title: 'Review ' + i,
+        cwd,
+        updated: now - i * 1000,
+      }))
+      fixture.rows.push({ id: 'b', title: 'Kept', cwd: other, updated: now - 500 })
+      await (await import('/src/lib/session.svelte.ts')).ui.app.refresh()
+    },
+    { cwd, other },
+  )
+  const row = (id) => sidebar.locator(`[data-session-id="${id}"]`)
+  const more = sidebar.locator('.more')
+  async function begin(id) {
+    await row(id).click({ button: 'right' })
+    await page.locator('.context-menu [data-action=delete-session]').click()
+    await page.waitForFunction(() => !!fixture.finish)
+    await sidebar.locator(`.session[aria-busy=true] [data-session-id="${id}"]`).waitFor()
+  }
+
+  // Hold the native response to check both pending and rejected recycling without touching disk.
+  await begin('a1')
+  await page.evaluate(() => fixture.finish(true))
+  await page.locator('.toast').filter({ hasText: 'Transcript in use' }).waitFor()
+  assert.equal(await sidebar.locator('.session[aria-busy=true]').count(), 0)
+  assert.ok(await row('a1').isVisible())
+
+  async function remove(id, shifts) {
+    await begin(id)
+    const { frames, lists } = await sidebar.evaluate(async (nav, tracked) => {
+      const nodes = tracked.map((key) => nav.querySelector(`[data-session-id="${key}"]`))
+      const positions = () =>
+        nodes.map((el) => {
+          if (!el.isConnected) throw new Error('Remounted ' + el.dataset.sessionId)
+          return Math.round(el.getBoundingClientRect().top)
+        })
+      const frames = [positions()]
+      const lists = fixture.lists
+      const start = performance.now()
+      fixture.finish()
+      do {
+        await new Promise(requestAnimationFrame)
+        frames.push(positions())
+      } while (performance.now() - start < 360)
+      return { frames, lists: fixture.lists - lists }
+    }, Object.keys(shifts))
+    assert.equal(await row(id).count(), 0)
+    assert.equal(lists, 0, 'Deleting ' + id + ' reloaded session history')
+    for (const [i, key] of Object.keys(shifts).entries()) {
+      const shift = shifts[key]
+      const ys = frames.map((frame) => frame[i] - frames[0][i])
+      const context = `Delete ${id}, track ${key}: ${ys}`
+      assert.equal(ys.at(-1), shift, context)
+      assert.ok(
+        ys.every((y, j) => !j || y <= ys[j - 1]),
+        context,
+      )
+      if (shift)
+        assert.ok(
+          ys.some((y) => y < 0 && y > shift),
+          context,
+        )
+    }
+  }
+
+  const h = (await row('a1').boundingBox()).height
+  await more.click()
+  await row('a8').waitFor()
+  await page.waitForTimeout(250)
+  await remove('a1', { a2: -h, a6: -h, b: -h }) // Expanded, a6 crosses the preview boundary.
+  await more.click()
+  await row('a8').waitFor({ state: 'detached' })
+  await remove('a2', { a3: -h, b: 0 }) // 8 → 7. A hidden chat fills the gap.
+  await remove('a3', { a4: -h, b: -h }) // 7 → 6. Show more disappears.
+  assert.equal(await more.count(), 0)
+  await remove('a0', { b: -7 * h }) // Notebook moves above the Alpha heading and its six chats.
+  await row('a4').click()
+  await sidebar.locator('[data-session-id=a4][aria-current=page]').waitFor()
+  await remove('a4', { a5: -h, b: 0 })
+  assert.deepEqual(await page.evaluate(() => fixture.starts), ['a4', null])
+
+  // Opening another chat during the exit must not start a second, abandoned CLI.
+  await row('a5').click()
+  await sidebar.locator('[data-session-id=a5][aria-current=page]').waitFor()
+  await begin('a5')
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    fixture.starts = []
+    fixture.finish()
+    await new Promise(requestAnimationFrame)
+    await ui.app.choose(ui.app.sessions.find((s) => s.id === 'b'))
+  })
+  await sidebar.locator('[data-session-id=b][aria-current=page]').waitFor()
+  await page.waitForTimeout(250)
+  assert.deepEqual(await page.evaluate(() => fixture.starts), ['b'])
 }
 
 const server = await createServer({
@@ -180,8 +302,9 @@ try {
   })
   assert.deepEqual(landing, ['history', '', '', '', 0])
   assert.equal(await sidebar.locator('.project').count(), 0)
+  await checkSessionRemoval(page, sidebar)
   assert.deepEqual(errors, [])
-  console.log('Project removal, safety guards, filtered chats and collapse motion OK')
+  console.log('Project and session removal, safety guards, pagination and collapse motion OK')
 } finally {
   await browser?.close()
   await server.close()

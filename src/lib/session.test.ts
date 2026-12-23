@@ -304,6 +304,12 @@ it('checks again after confirmation if a background turn starts in the meantime'
 
 it('ignores a stale history scan and opens a clean chat after recycling the active conversation', async () => {
   const app = await chat()
+  vi.stubGlobal('innerWidth', 720)
+  app.historyOpen = true
+  app.folderTab = true
+  app.model = 'opus'
+  app.effort = 'max'
+  const disconnect = vi.spyOn(app, 'disconnect')
   const { ui } = await import('./session.svelte')
   const { setArchived, setPinned, archivedSessions, pinnedSessions } =
     await import('./historyPreferences')
@@ -325,6 +331,12 @@ it('ignores a stale history scan and opens a clean chat after recycling the acti
   expect(invoke).toHaveBeenCalledWith('recycle_session', { id: 'chat', cwd: session.cwd })
   expect(ui.app.id).toBe('')
   expect(ui.app.cwd).toBe(session.cwd)
+  expect(ui.app.historyOpen).toBe(true)
+  expect(ui.app.folderTab).toBe(true)
+  expect(ui.app.model).toBe('opus')
+  expect(ui.app.effort).toBe('max')
+  expect(ui.tabs).toEqual([ui.app])
+  expect(disconnect).toHaveBeenCalledTimes(1)
   expect(ui.app.historyLoading).toBe(false)
   expect(ui.app.sessions).toEqual([])
   expect(archivedSessions.has(session.id)).toBe(false)
