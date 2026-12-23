@@ -190,6 +190,21 @@ it('counts workflows once and replaces the phase snapshot when the real worker I
   expect(index.update([...events, completed, finish], {})[0].state).toBe('completed')
 })
 
+it('keeps elapsed time and counters across partial workflow updates and reconnects', () => {
+  const events = [
+    use,
+    start,
+    receipt,
+    { ...progress, usage: { total_tokens: 842, tool_uses: 4 } },
+    { ...finish, duration_ms: 9820, usage: { tool_uses: 6 } },
+  ]
+  const index = new WorkflowIndex()
+  const [partial] = index.update(events, { task: { ...start, usage: { duration_ms: 9930 } } })
+  expect(partial).toMatchObject({ tokens: 842, tools: 6, duration: 9930 })
+  const [saved] = index.update(events, {})
+  expect(saved).toMatchObject({ state: 'completed', tokens: 842, tools: 6, duration: 9820 })
+})
+
 it('keeps a launch receipt read-only after restore and associates the later notification with its original call', () => {
   const index = new WorkflowIndex()
   expect(index.update([use, receipt], {})).toMatchObject([{ state: 'history', taskId: undefined }])

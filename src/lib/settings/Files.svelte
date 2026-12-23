@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
+  import { open as pickFiles } from '@tauri-apps/plugin-dialog'
   import {
     Plus,
     Pencil,
+    Import,
+    Trash2,
     RefreshCw,
     BookOpen,
     FileText,
@@ -13,7 +16,9 @@
     NotebookText,
   } from 'lucide-svelte'
   import { ui, t } from '../session.svelte'
-  import { surface } from '../motion'
+  import { forgetSystemPrompt } from '../historyPreferences'
+  import { disclose, surface } from '../motion'
+  import Modal from '../Modal.svelte'
   import RunIcon from '../RunIcon.svelte'
   import { fileError, type FileKind, type ClaudeFile, type Preferences } from './files'
   import SearchBox from './SearchBox.svelte'
@@ -22,12 +27,17 @@
   import FileEditor from './FileEditor.svelte'
   import Instructions from './Instructions.svelte'
 
-  let { kind, editing = $bindable(false) }: { kind: FileKind; editing?: boolean } = $props()
+  let {
+    kind,
+    editing = $bindable(false),
+    onsaved,
+  }: { kind: FileKind; editing?: boolean; onsaved: () => void } = $props()
   // Keep the edit target stable while the page is open, even during a reconnect.
   const app = untrack(() => ui.app)
-  const cwd = app.settingsCwd
+  const cwd = untrack(() => (kind === 'prompts' ? '' : app.settingsCwd))
   const projectName = cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
   const skills = $derived(kind === 'skills')
+  const prompts = $derived(kind === 'prompts')
   const memory = $derived(kind === 'memory')
   let policyCwd = $state(untrack(() => (kind === 'skills' ? cwd : '')))
   let projectOverride = $state<boolean | null>()
@@ -42,6 +52,7 @@
   let loading = $state(true)
   let problem = $state('')
   let edit = $state.raw<ClaudeFile | null>()
+  let removing = $state.raw<ClaudeFile>()
   let editor = $state.raw<ReturnType<typeof FileEditor>>()
   let filter = $state('')
   let root: HTMLElement
@@ -126,6 +137,47 @@
       loading = false
     }
   }
+  async function importPrompts() {
+    if (writing || loading) return
+    writing = true
+    try {
+      const paths = await pickFiles({
+        multiple: true,
+        filters: [{ name: t('提示词文件', 'Prompt files'), extensions: ['txt', 'md'] }],
+      })
+      if (!paths?.length) return
+      const failures: string[] = []
+      for (const path of paths) {
+        try {
+          await invoke('import_prompt_file', { path })
+        } catch (e) {
+          failures.push(path.split(/[\\/]/).pop() + ' · ' + fileError(e, true))
+        }
+      }
+      filter = ''
+      await list()
+      if (failures.length) problem = [problem, ...failures].filter(Boolean).join('\n')
+    } catch {
+      problem = t('无法打开文件选择器。', 'Could not open the file picker.')
+    } finally {
+      writing = false
+    }
+  }
+  async function removePrompt() {
+    if (!removing || writing) return
+    writing = true
+    try {
+      await invoke('delete_prompt_file', { key: removing.key })
+      app.promptFileChanged(removing.key, true)
+      forgetSystemPrompt(removing.key)
+      await list()
+    } catch (e) {
+      problem = fileError(e)
+    } finally {
+      writing = false
+      removing = undefined
+    }
+  }
   function refresh() {
     if (!memory || cwd) void list()
     if (skills || memory) void readPolicy(policyCwd)
@@ -139,10 +191,10 @@
   onMount(refresh)
 
   export function blocksRestart() {
-    return writing || memoryTarget !== undefined || !!editor?.blocksRestart()
+    return writing || !!removing || memoryTarget !== undefined || !!editor?.blocksRestart()
   }
   export async function canLeave() {
-    return !writing && (!editor || (await editor.canLeave()))
+    return !writing && !removing && (!editor || (await editor.canLeave()))
   }
   function open(file: ClaudeFile | null) {
     if (writing) return
@@ -155,9 +207,11 @@
   }
   async function back(saved = false) {
     if (!saved && !(await canLeave())) return
+    if (saved && prompts && edit) app.promptFileChanged(edit.key)
     editing = false
     edit = undefined
     if (saved) {
+      onsaved()
       filter = ''
       await list()
     }
@@ -188,13 +242,15 @@
     return t('项目指令', 'Project instructions')
   }
   function note(file: ClaudeFile) {
-    if (skills) return file.description
+    if (skills || prompts) return file.description
     if (memory) return file.name === 'MEMORY.md' ? t('记忆索引', 'Memory index') : ''
     if (file.scope === 'user') return t('所有项目', 'All projects') + ' · ' + file.name
     if (file.scope === 'local') return t('仅本机', 'Only on this device') + ' · ' + file.name
     return t('项目共享', 'Shared with this project') + ' · ' + file.name
   }
   function icon(file: ClaudeFile) {
+    if (skills) return BookOpen
+    if (prompts) return FileText
     if (memory) return file.name === 'MEMORY.md' ? NotebookText : FileText
     if (file.scope === 'user') return UserRound
     return file.scope === 'local' ? LockKeyhole : Folder
@@ -215,19 +271,38 @@
   {@const Icon = icon(file)}
   {@const label =
     (file.exists ? t('编辑 ', 'Edit ') : t('新建 ', 'Create ')) +
-    (file.scope === 'user' && !skills ? title(file) + ' · ' : '') +
+    (file.scope === 'user' && kind === 'instructions' ? title(file) + ' · ' : '') +
     file.name}
-  <div class="settings-row file">
-    <button class="file-open" aria-label={label} title={file.path} onclick={() => open(file)}>
+  <div class="settings-row file" class:skill={skills} transition:disclose={!prompts || !!term}>
+    <button
+      class="file-open"
+      aria-label={label}
+      title={file.description || file.path}
+      onclick={() => open(file)}
+    >
       <Icon size={17} />
       <span class="summary">
         <span class="settings-label">{title(file)}</span>
         {#if note(file)}<span class="settings-note">{note(file)}</span>{/if}
       </span>
-      {#if file.exists}<Pencil size={15} />{:else}<span class="new">
+      {#if file.exists}<span class="file-action"><Pencil size={15} /></span>{:else}<span class="new">
           <Plus size={14} />{t('新建', 'Create')}
         </span>{/if}
     </button>
+    {#if skills}
+      {@render policy(file.name)}
+    {:else if prompts}
+      {@const remove = t('删除 ', 'Delete ') + file.name}
+      <button
+        class="file-action"
+        aria-label={remove}
+        title={remove}
+        disabled={writing || loading}
+        onclick={() => (removing = file)}
+      >
+        <Trash2 size={15} />
+      </button>
+    {/if}
   </div>
 {/snippet}
 
@@ -238,7 +313,7 @@
       <button class="retry" onclick={() => readPolicy(policyCwd)}>{t('重试', 'Retry')}</button>
     </div>
   {/if}
-  {#if problem}<div class="settings-error" role="alert">{problem}</div>{/if}
+  {#if problem}<div class="settings-error file-error" role="alert">{problem}</div>{/if}
 {/snippet}
 
 {#snippet reload()}
@@ -246,7 +321,7 @@
     class="icon"
     title={t('重新加载', 'Reload')}
     aria-label={t('重新加载', 'Reload')}
-    disabled={pending || loading}
+    disabled={writing || pending || loading}
     onclick={refresh}
   >
     {#if loading}<RunIcon state="running" label={t('加载', 'Loading')} />{:else}<RefreshCw
@@ -266,6 +341,45 @@
         back={() => back()}
         saved={() => back(true)}
       />
+    </div>
+  {:else if prompts}
+    <p class="settings-note">
+      {t(
+        '悬停在会话标题上，点击出现的箭头。勾选的文件会按顺序追加到默认系统提示词。',
+        'Hover over the chat title and click the arrow. Selected files are appended to the default system prompt in order.',
+      )}
+    </p>
+    <div class="settings-toolbar prompt-tools">
+      <SearchBox label={t('搜索提示词', 'Search prompts')} bind:value={filter} />
+      {@render reload()}
+      <button
+        class="settings-action secondary"
+        disabled={loading || writing}
+        title={t(
+          '复制 .txt 或 .md 文件，不覆盖同名文件',
+          'Copy .txt or .md files without overwriting existing prompts',
+        )}
+        onclick={importPrompts}
+      >
+        <Import size={15} />{t('导入', 'Import')}
+      </button>
+      <button class="settings-action" disabled={loading || writing} onclick={() => open(null)}>
+        <Plus size={15} />{t('新建提示词', 'New prompt')}
+      </button>
+    </div>
+    {@render error()}
+    <div class:settings-list={filtered.length > 0}>
+      {#each filtered as file (file.key)}
+        {@render row(file)}
+      {:else}
+        {#if !loading && !problem}
+          <p class="settings-empty">
+            {term
+              ? t('未找到匹配的提示词。', 'No matching prompts.')
+              : t('新建提示词，或导入 .txt、.md 文件。', 'Create a prompt or import .txt or .md files.')}
+          </p>
+        {/if}
+      {/each}
     </div>
   {:else if skills}
     <div class="settings-list">
@@ -315,22 +429,7 @@
         </h2>
         <div class="settings-list">
           {#each group as file (file.key)}
-            <div class="settings-row skill">
-              <button
-                class="file-open"
-                aria-label={t('编辑 ', 'Edit ') + file.name}
-                title={file.description || file.path}
-                onclick={() => open(file)}
-              >
-                <BookOpen size={16} />
-                <span class="summary">
-                  <span class="settings-label">{file.name}</span>
-                  {#if file.description}<span class="settings-note">{file.description}</span>{/if}
-                </span>
-                <Pencil size={14} />
-              </button>
-              {@render policy(file.name)}
-            </div>
+            {@render row(file)}
           {/each}
         </div>
       {/if}
@@ -429,7 +528,40 @@
   {/if}
 </div>
 
+{#if removing}
+  <Modal
+    title={t('删除提示词？', 'Delete prompt?')}
+    cancel={() => {
+      if (!writing) removing = undefined
+    }}
+  >
+    <p class="settings-note">
+      {t('将「' + removing.name + '」移至回收站。', 'Move “' + removing.name + '” to the Recycle Bin.')}
+    </p>
+    {#snippet actions()}
+      <button class="secondary" disabled={writing} onclick={() => (removing = undefined)}>
+        {t('取消', 'Cancel')}
+      </button>
+      <button class="primary danger" disabled={writing} onclick={removePrompt}>
+        {t('删除', 'Delete')}
+      </button>
+    {/snippet}
+  </Modal>
+{/if}
+
 <style>
+  div.settings-error.file-error {
+    white-space: pre-line;
+  }
+  @container settings (max-width: 400px) {
+    .prompt-tools {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .prompt-tools :global(.filter) {
+      flex: 1 0 100%;
+    }
+  }
   .hint {
     margin-top: 16px;
   }
@@ -443,25 +575,42 @@
   }
   div.settings-row.file {
     padding-block: 4px;
+    gap: 5px;
   }
-  .file-open {
+  button.file-open {
     flex: 1;
-    display: flex;
-    align-items: center;
-    text-align: left;
-    white-space: normal;
     min-width: 0;
     gap: 12px;
-    margin-inline: -11px;
-    padding: 11px;
-    border-radius: 9px;
+    padding-block: 6px;
+    text-align: left;
+    white-space: normal;
+    background: transparent;
   }
-  .file-open :global(svg),
-  .new {
+  .file-open > :global(svg),
+  .new,
+  .file-action {
     color: var(--muted);
   }
-  .file-open:hover :global(svg) {
+  .file-action {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 31px;
+    height: 31px;
+    border-radius: 8px;
+    transition:
+      opacity 130ms var(--ease-out),
+      color 130ms var(--ease-out),
+      background-color 130ms var(--ease-out);
+  }
+  .file-action:hover {
     color: var(--ink);
+    background: var(--hover);
+  }
+  @media (hover: hover) {
+    .file:not(:hover, :has(:focus-visible)) .file-action {
+      opacity: 0;
+    }
   }
   .summary {
     flex: 1;
@@ -489,27 +638,11 @@
     padding-block: 5px;
     min-height: 50px;
   }
-  .skill .file-open {
-    gap: 10px;
-    padding-block: 9px;
-  }
-  .skill .file-open :global(svg:last-child) {
-    opacity: 0;
-    transition: opacity 140ms var(--ease-out);
-  }
-  .skill .file-open:is(:hover, :focus-visible) :global(svg:last-child) {
-    opacity: 1;
-  }
   @container settings (max-width:440px) {
-    .skill .file-open :global(svg:first-child) {
+    .skill .file-open > :global(svg:first-child) {
       display: none;
     }
-    .settings-row.skill {
-      gap: 6px;
-    }
-    .file-open {
-      margin-inline: -7px;
-      padding-inline: 7px;
+    button.file-open {
       gap: 9px;
     }
   }

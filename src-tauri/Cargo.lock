@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "ccg"
-version = "0.4.49"
+version = "0.4.50"
 dependencies = [
  "base64 0.22.1",
  "portable-pty",
@@ -416,6 +416,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "time",
  "windows",
  "windows-core",

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, ChevronDown } from 'lucide-svelte'
   import { surface } from '../motion'
+  import { anchorMenu } from '../anchorMenu'
   let {
     label,
     value,
@@ -55,37 +56,10 @@
     event.stopPropagation()
   }
 
-  // Use the same top layer as context menus, outside the scrolling settings pane.
   function position(list: HTMLElement) {
-    if (typeof list.showPopover === 'function') {
-      list.popover = 'manual'
-      list.showPopover()
-    }
-    const rect = trigger.getBoundingClientRect()
-    const margin = 7
-    const gap = 4
-    const below = innerHeight - rect.bottom - margin - gap
-    const above = rect.top - margin - gap
-    const flip = list.offsetHeight > below && above > below
-    list.style.maxHeight = (flip ? above : below) + 'px'
-    list.style.top = (flip ? rect.top - gap - list.offsetHeight : rect.bottom + gap) + 'px'
-    list.style.left =
-      Math.max(margin, Math.min(rect.right, innerWidth - margin) - list.offsetWidth) + 'px'
-    list.style.transformOrigin = flip ? 'right bottom' : 'right top'
+    const menu = anchorMenu(list, trigger, close)
     list.children[active]?.scrollIntoView({ block: 'nearest' })
-
-    const outside = (event: Event) => {
-      const target = event.target as Node
-      if (!trigger.contains(target) && !list.contains(target)) close()
-    }
-    const controller = new AbortController()
-    const capture = { capture: true, signal: controller.signal }
-    document.addEventListener('pointerdown', outside, capture)
-    document.addEventListener('focusin', outside, capture)
-    document.addEventListener('scroll', outside, capture)
-    window.addEventListener('blur', close, { signal: controller.signal })
-    window.addEventListener('resize', close, { signal: controller.signal })
-    return { destroy: () => controller.abort() }
+    return menu
   }
 </script>
 

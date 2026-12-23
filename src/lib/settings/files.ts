@@ -1,6 +1,6 @@
 import { t } from '../session.svelte'
 
-export type FileKind = 'skills' | 'instructions' | 'memory'
+export type FileKind = 'skills' | 'instructions' | 'memory' | 'prompts'
 export type ClaudeFile = {
   key: string
   name: string
@@ -15,7 +15,12 @@ export type Preferences = {
   skillOverrides: Record<string, string>
 }
 
-export function fileError(error: unknown) {
+export function fileError(error: unknown, creating = false) {
+  if (creating && error === 'conflict')
+    return t(
+      '同名文件已存在，请换个名称。',
+      'A file with this name already exists. Choose a different name.',
+    )
   switch (String(error)) {
     case 'invalid_name':
     case 'invalid_preference':
@@ -30,6 +35,10 @@ export function fileError(error: unknown) {
       return t('文件超过 4 MB，请用外部编辑器处理。', 'This file exceeds 4 MB. Use an external editor.')
     case 'not_utf8':
       return t('只能编辑 UTF-8 文件。', 'Only UTF-8 files can be edited.')
+    case 'empty_prompt':
+      return t('提示词不能为空。', 'The prompt cannot be empty.')
+    case 'recycle_failed':
+      return t('无法移至回收站。', 'Could not move the file to the Recycle Bin.')
     case 'custom_memory':
     case 'memory_unavailable':
       return t(

@@ -17,20 +17,17 @@
       ? [...app.sideHistory, { question: app.sidePending, response: '' }]
       : app.sideHistory,
   )
-  function arrive(_node: HTMLElement, kind: 'question' | 'answer' | false) {
+  function arrive(_node: HTMLElement, incoming: boolean) {
     if (
-      !kind ||
+      !incoming ||
       document.hidden ||
       matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches
     )
       return { duration: 0 }
-    const answer = kind === 'answer'
     return {
-      duration: answer ? 220 : 170,
+      duration: 220,
       easing: quadOut,
-      css: (t: number, u: number) =>
-        `opacity:${t};translate:0 ${(answer ? 3 : 5) * u}px` +
-        (answer ? `;filter:blur(${1.5 * u}px)` : ''),
+      css: (t: number, u: number) => `opacity:${t};translate:0 ${3 * u}px;filter:blur(${1.5 * u}px)`,
     }
   }
   onMount(() => {
@@ -115,10 +112,10 @@
     {#each exchanges as item, i}
       {@const incoming = i === exchanges.length - 1 && item !== initialTail && app.side === 'question'}
       {@const reporting = item === revealing}
-      <div class="question" in:arrive|global={incoming && 'question'}>{item.question}</div>
+      <div class="question">{item.question}</div>
       <div class="reply">
         {#if item.response}
-          <div class="answer" in:arrive={incoming && 'answer'}>
+          <div class="answer" in:arrive={incoming}>
             <Markdown text={reporting ? prefix : item.response} lang={app.lang} streaming={reporting} />
             <span class="copy"><Copy text={item.response} lang={app.lang} /></span>
           </div>

@@ -10,7 +10,7 @@ async function chat() {
   vi.mocked(invoke).mockResolvedValue(undefined)
   vi.stubGlobal('window', { setTimeout })
   vi.stubGlobal('innerWidth', 1200)
-  vi.stubGlobal('localStorage', { getItem: () => '', setItem: vi.fn() })
+  vi.stubGlobal('localStorage', { getItem: () => '', setItem: vi.fn(), removeItem: vi.fn() })
   vi.stubGlobal('navigator', { language: 'en' })
   const { app } = (await import('./session.svelte')).ui
   app.view = 'chat'
@@ -68,6 +68,67 @@ it('never retries a rejected folder as a file or application', async () => {
     cwd: app.cwd,
     path: 'scripts/run.cmd/',
   })
+})
+
+it('holds system prompt changes through task completion and automatic follow-up turns', async () => {
+  const app = await chat()
+  const job = { task_id: 'job', task_type: 'local_bash', is_backgrounded: true }
+  const result = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+  const request = { type: 'system', subtype: 'status', status: 'requesting' }
+  app.consume(request)
+  app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [job] })
+  app.consume(result)
+  app.setSystemPrompts(['user/one.md', 'user/two.txt'])
+  expect(app.promptDeferred).toBe(true)
+  expect(app.canReloadPrompts).toBe(false)
+  expect(app.canEnterNative).toBe(false)
+  await app.native()
+  expect(app.view).toBe('chat')
+  app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+  expect(app.promptDeferred).toBe(true)
+  expect(app.canEnterNative).toBe(false)
+  app.consume(request)
+  app.consume({ ...result, queued_turn_count: 1 })
+  expect(app.promptDeferred).toBe(true)
+  app.consume(request)
+  app.consume(result)
+  expect(app.promptDeferred).toBe(false)
+  expect(app.canReloadPrompts).toBe(true)
+  expect(app.canEnterNative).toBe(true)
+  app.setSystemPrompts([])
+  expect(app.canReloadPrompts).toBe(false)
+  expect(invoke).not.toHaveBeenCalled()
+})
+
+it('does not let child or replay frames start, retitle or finish the active turn', async () => {
+  const app = await chat()
+  const scopes = [
+    { agent_id: 'worker' },
+    { parent_tool_use_id: 'call' },
+    { isSidechain: true },
+    { isReplay: true },
+  ]
+  for (const scope of scopes) {
+    app.consume({ type: 'stream_event', event: { type: 'message_start' }, ...scope })
+    app.consume({ type: 'system', subtype: 'status', status: 'requesting', ...scope })
+  }
+  expect(app.busy).toBe(false)
+  expect(app.progress.snapshot().started).toBe(0)
+  app.consume({ type: 'system', subtype: 'status', status: 'requesting' })
+  app.consume({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 429 })
+  for (const scope of scopes) {
+    app.consume({ type: 'system', subtype: 'session_title_changed', title: 'worker', ...scope })
+    app.consume({ type: 'system', subtype: 'status', status: 'compacting', ...scope })
+    app.consume({ type: 'stream_event', event: { type: 'content_block_delta' }, ...scope })
+    app.consume({ type: 'result', subtype: 'success', ...scope })
+    expect(app.title).toBe('')
+    expect(app.busy).toBe(true)
+    expect(app.activity).toBe('requesting')
+    expect(app.retry).toContain('429')
+  }
+  app.consume({ type: 'result', subtype: 'success' })
+  expect(app.busy).toBe(false)
+  expect(app.retry).toBe('')
 })
 
 it('keeps a send pending across an overlapping background result until its own receipt', async () => {

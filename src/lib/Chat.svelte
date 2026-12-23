@@ -38,7 +38,7 @@
       })
   })
   import Progress from './Progress.svelte'
-  let feed: HTMLElement, content: HTMLElement, rail: HTMLElement, dock: HTMLElement
+  let feed: HTMLElement, content: HTMLElement, pane: HTMLElement, dock: HTMLElement
   let pinned = $state(true)
   let lastTop = 0
   let fadedTop = $state(false)
@@ -120,7 +120,7 @@
       for (const entry of entries) {
         if (entry.target === dock)
           feed.style.setProperty('--dock-height', entry.borderBoxSize[0].blockSize + 'px')
-        if (entry.target === feed) rail.style.insetInline = feed.clientLeft + 'px'
+        if (entry.target === feed) pane.style.setProperty('--scroll-inset', feed.clientLeft + 'px')
       }
       if (pinned) bottom()
       else edges()
@@ -166,13 +166,16 @@
 
 <div
   class="surface"
+  bind:this={pane}
+  class:fadedTop
   inert={!!app.side && app.sideExpanded}
   style:--width={chatWidth.value + 'px'}
   style:--message-size={messageSize.value + 'px'}
 >
-  <div bind:this={feed} class="scroll" class:pinned class:fadedTop class:fadedBottom onscroll={edges}>
+  <div bind:this={feed} class="scroll" class:pinned class:fadedBottom onscroll={edges}>
     <div class="content" bind:this={content}>
-      {#if app.events.length > 0}
+      <!-- Replacing the first prompt can temporarily leave a started chat empty. -->
+      {#if app.started || app.events.length > 0}
         <div class="thread">
           {#await getTimeline() then component}{@const Timeline = component.default}<Timeline
               cwd={app.cwd}
@@ -223,7 +226,7 @@
       <ActivityBar />
     </div>
   </div>
-  <div class="dock-rail" bind:this={rail}>
+  <div class="dock-rail">
     <div class="dock" bind:this={dock}>
       {#if !pinned}<button
           class="jump secondary"
@@ -292,20 +295,22 @@
   .scroll.pinned {
     overflow-anchor: none;
   }
-  .scroll.fadedTop {
-    --fade: min(44px, 8vh);
-    mask-image: linear-gradient(
-      transparent,
-      #0004 calc(var(--fade) * 0.25),
-      #000c calc(var(--fade) * 0.67),
-      #000 var(--fade)
-    );
+  /* Fade only the leading edge. Masking the entire feed on its first
+     scroll can stall the compositor mid-send. Leave the scrollbar clear. */
+  .surface.fadedTop::before {
+    content: '';
+    position: absolute;
+    inset: 0 var(--scroll-inset, 0px) auto;
+    height: min(44px, 8vh);
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(var(--bg), transparent);
   }
   /* Anchor the controls to the chat pane. Only the transcript scrolls,
      with its scrollbar extending alongside the whole input area. */
   .dock-rail {
     position: absolute;
-    inset-inline: 0;
+    inset-inline: var(--scroll-inset, 0px);
     bottom: 0;
     z-index: 2;
     background: var(--bg);

@@ -24,6 +24,19 @@ it('walks small batches one by one and catches up on bursts without overshooting
   expect(calls).toBe(3)
 })
 
+it('signals a fresh turn even while the previous counter is still moving', () => {
+  const counter = new TokenMotion()
+  const resets: boolean[] = []
+  const stop = counter.subscribe((reset) => resets.push(reset))
+  counter.set(500, 0)
+  expect(counter.sample(10).moving).toBe(true)
+  counter.reset()
+  expect(counter.sample(11)).toEqual({ value: 0, moving: false })
+  counter.set(1, 12)
+  stop()
+  expect(resets).toEqual([false, true, false])
+})
+
 const stream = (type: string, fields = {}) => ({ type: 'stream_event', event: { type, ...fields } })
 const start = (id: string) => stream('message_start', { message: { id, usage: { output_tokens: 1 } } })
 const delta = (delta: object) => stream('content_block_delta', { delta })
@@ -40,20 +53,57 @@ const thinking = (estimated_tokens: number, estimated_tokens_delta: number) => (
 })
 
 describe('StreamProgress', () => {
+  it('keeps the same clock fields between ticks and across minute boundaries', () => {
+    const p = new StreamProgress()
+    for (const offset of [0, 1, 300, 499, 500, 999, 1000, 1750, 45000]) {
+      p.reset(1000)
+      const last = 1000 + offset
+      p.heartbeat(last)
+      for (const ms of [9999, 10000, 10100, 10600, 17600, 59999, 60000, 61000]) {
+        const duration = Math.floor((offset + ms) / 1000)
+        expect(p.timing(last + ms)).toEqual({
+          elapsed: ms >= 10000 && offset < 1000 ? 0 : duration,
+          quiet: Math.floor(ms / 1000),
+        })
+        expect(p.timing(last + ms, true)).toEqual({ elapsed: duration, quiet: 0 })
+      }
+    }
+  })
+
+  it('corrects each answered steer without dropping earlier output or duplicating receipts', () => {
+    const p = new StreamProgress()
+    p.reset(100)
+    let total = 0
+    for (const tokens of [1200, 100, 220]) {
+      p.consume(start('msg' + tokens), 101)
+      p.consume(usage(tokens + 5), 102)
+      const receipt = { type: 'result', uuid: 'r' + tokens, usage: { output_tokens: tokens } }
+      p.consume(receipt, 103)
+      p.consume(receipt, 104)
+      total += tokens
+      expect(p.snapshot()).toMatchObject({ tokens: total, estimated: false })
+    }
+    p.reset(200)
+    p.consume(delta({ type: 'text_delta', text: 'abcd' }), 201)
+    p.consume({ type: 'result' }, 202)
+    p.consume({ type: 'result', usage: { output_tokens: 7 } }, 203)
+    expect(p.snapshot()).toMatchObject({ tokens: 8, estimated: true })
+  })
+
   it('starts a fresh idle interval after compaction and foreground tools without adding tokens', () => {
     const p = new StreamProgress()
     p.reset(1000)
     p.consume(assistant('one', 50), 2000)
-    expect(p.quietSeconds(12000)).toBe(10)
+    expect(p.timing(12000).quiet).toBe(10)
     const status = { type: 'system', subtype: 'status' }
     p.consume({ ...status, status: 'compacting' }, 13000)
     p.consume({ ...status, status: null }, 80000)
-    expect(p.quietSeconds(80000)).toBe(0)
+    expect(p.timing(80000).quiet).toBe(0)
     p.consume({ type: 'system', subtype: 'compact_boundary' }, 82000)
-    expect(p.quietSeconds(91999)).toBe(9)
+    expect(p.timing(91999).quiet).toBe(9)
     p.consume({ type: 'user', message: { content: [{ type: 'tool_result' }] } }, 180000)
-    expect(p.quietSeconds(180001)).toBe(0)
-    expect(p.quietSeconds(190000)).toBe(10)
+    expect(p.timing(180001).quiet).toBe(0)
+    expect(p.timing(190000).quiet).toBe(10)
     expect(p.snapshot()).toMatchObject({ started: 1000, lastOutput: 2000, tokens: 50 })
   })
 

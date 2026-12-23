@@ -148,6 +148,17 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(String::from_utf8(bytes).map_err(|_| "not_utf8")?))
 }
 
+pub(super) fn recycle(path: &Path) -> Result<(), String> {
+    let path = local(path)?;
+    let root = path.ancestors().last().ok_or(INVALID)?;
+    if unsafe { GetDriveTypeW(HSTRING::from(root.as_os_str()).as_ptr()) } != DRIVE_FIXED {
+        return Err("recycle_failed".into());
+    }
+    let _lock = lock_dirs(path.parent().ok_or(INVALID)?, false)?.ok_or("not_found")?;
+    let _file = open(&path)?.ok_or("not_found")?;
+    crate::history::recycle_files(&[path]).map_err(|_| "recycle_failed".into())
+}
+
 pub(crate) fn write(path: &Path, original: Option<&str>, content: &str) -> Result<(), String> {
     static WRITES: Mutex<()> = Mutex::new(());
     let _guard = WRITES.lock().map_err(|_| "write_failed")?;

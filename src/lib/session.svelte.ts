@@ -1,6 +1,13 @@
 import { kernel } from './kernel.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
-import { archivedSessions, isSavedSession, setArchived, setPinned } from './historyPreferences'
+import {
+  archivedSessions,
+  isSavedSession,
+  readSystemPrompts,
+  saveSystemPrompts,
+  setArchived,
+  setPinned,
+} from './historyPreferences'
 import { promptLabel } from './mentions'
 import { forgetImageNames, imageNames, rememberImageNames } from './imageNames'
 import { documentAction, type Preview } from './documentTypes'
@@ -16,7 +23,7 @@ import { runningWorkflows, updateTasks } from './agents'
 import { sessionActivity } from './activity'
 import { activeJobSection, JobIndex } from './jobs'
 import { contextUsage } from './context'
-import { StreamProgress } from './streamProgress'
+import { mainTurnEvent, StreamProgress } from './streamProgress'
 import { retryCause, retryReason } from './retry'
 import { failureDetail, failureLabel, turnFailed } from './turnFailure'
 import {
@@ -45,6 +52,7 @@ import {
 } from './claude'
 
 export const desktop = isTauri()
+export const historyIsDrawer = (width: number) => width < 800
 export const t = (zh: string, en: string) => (navigation.lang === 'zh' ? zh : en)
 export function documentError(reason: unknown) {
   switch (reason) {
@@ -385,6 +393,7 @@ class Workspace {
   })
   loading = $state(false)
   panel = $state<Panel>('')
+  settingsPage: 'general' | 'prompts' = 'general'
   error = $state('')
   setupHint = $state(false)
   key = $state(0)
@@ -417,6 +426,7 @@ class Workspace {
   jobs = $derived(this.jobIndex.update(this.events, this.tasks))
   private taskJobs = $derived(Object.keys(this.tasks).length ? this.jobs : [])
   runningCommands = $derived(this.taskJobs.filter((job) => activeJobSection(job) === 'commands'))
+  foregroundCommand = $derived(this.runningCommands.some((command) => !command.background))
   background = $derived.by(() =>
     sessionActivity(
       this.tasks,
@@ -550,7 +560,7 @@ class Workspace {
     if (value) {
       this.unread.delete(value)
       if (!this.sideTabs.includes(value)) this.sideTabs.push(value)
-      if (innerWidth < 1160) this.historyOpen = false
+      if (this === active && historyIsDrawer(innerWidth)) this.historyOpen = false
     } else {
       this.sideExpanded = false
       this.unread.clear()
@@ -588,8 +598,67 @@ class Workspace {
   private outgoing = new Map<string, Prompt>()
   // A new chat can receive its CLI session ID after the first successful send.
   private pendingImageNames = new Map<string, (string | undefined)[]>()
+  promptKeys = $state.raw<string[]>([])
+  private connectedPrompts = $state.raw<string[] | null>([])
+  private awaitingFollowUp = $state(false)
+  setSystemPrompts(keys: string[]) {
+    this.promptKeys = keys
+    if (this.started && !this.fork) saveSystemPrompts(this.id, keys)
+  }
+  promptFileChanged(key: string, removed = false) {
+    for (const tab of [this, ...parked]) {
+      if (!tab.promptKeys.includes(key)) continue
+      if (removed) tab.setSystemPrompts(tab.promptKeys.filter((k) => k !== key))
+      else tab.connectedPrompts = null
+    }
+  }
+  // Claude Code reads the system prompt only at initialization. Never interrupt
+  // an active turn, approval, side question or background task to replace it.
+  get promptPending() {
+    const current = this.connectedPrompts
+    return (
+      this.status !== 'off' &&
+      (!current ||
+        current.length !== this.promptKeys.length ||
+        current.some((k, i) => k !== this.promptKeys[i]))
+    )
+  }
+  get promptDeferred() {
+    return this.promptPending && (this.running || this.awaitingFollowUp)
+  }
+  private get idleConnection() {
+    return (
+      !this.hasActivity() &&
+      !this.loading &&
+      !this.removing &&
+      !this.rewindPending &&
+      !this.stopping &&
+      !this.configuring &&
+      !this.waiting.length
+    )
+  }
+  get canReloadPrompts() {
+    return this.promptPending && !this.panel && this.idleConnection
+  }
+  get canEnterNative() {
+    return (
+      this.view === 'chat' &&
+      this.idleConnection &&
+      !this.awaitingFollowUp &&
+      !this.settingUp &&
+      !this.editing &&
+      !this.fork
+    )
+  }
+  async reloadPrompts() {
+    if (this !== active || !this.canReloadPrompts) return
+    if (!this.started && !this.fork) this.id = ''
+    await this.disconnect()
+    if (this === active) this.ensureConnected()
+  }
   private identifySession(id?: string) {
     if (!id) return
+    if (id !== this.id && this.promptKeys.length) saveSystemPrompts(id, this.promptKeys)
     this.id = id
     for (const [uuid, names] of this.pendingImageNames) rememberImageNames(id, uuid, names)
     this.pendingImageNames.clear()
@@ -616,7 +685,13 @@ class Workspace {
   }
 
   fail = (e: unknown) => {
-    this.error = String((e as any)?.message || e)
+    this.error =
+      e === 'prompt_unavailable'
+        ? t(
+            '无法读取所选系统提示词。请在标题菜单中取消选择，或在设置中检查文件。',
+            'Cannot load the selected system prompts. Clear the selection in the title menu or check the files in Settings.',
+          )
+        : String((e as any)?.message || e)
   }
   async boot() {
     if (!desktop) {
@@ -681,7 +756,7 @@ class Workspace {
   }
   async openLaunch(launch: Launch, startup = false) {
     const saved = startup ? load('historyVisible') : ''
-    if (launch.mode === 'new' && saved === '1' && innerWidth >= 800) this.history()
+    if (launch.mode === 'new' && saved === '1' && !historyIsDrawer(innerWidth)) this.history()
     if (launch.mode === 'new') {
       const key = normalize(launch.cwd)
       const tab = [this, ...parked].find((w) => w.view === 'chat' && normalize(w.cwd) === key)
@@ -901,6 +976,7 @@ class Workspace {
       for (const id of ids) {
         setArchived(id, false)
         setPinned(id, false)
+        saveSystemPrompts(id, [])
       }
       const removed = (tab: Workspace) => ids.has(tab.id) || (ids.size === count && targets.has(tab))
       for (const tab of targets) if (removed(tab)) tab.acknowledge()
@@ -924,7 +1000,7 @@ class Workspace {
     if (this.loading) return
     if (!this.isCurrent(s.id)) await this.enter(s.cwd, s)
     else this.ensureConnected()
-    if (innerWidth < 800 || (active.side && innerWidth < 1160)) this.historyOpen = false
+    if (historyIsDrawer(innerWidth)) this.historyOpen = false
   }
   async enter(cwd: string, target?: Session | { prompt: string }) {
     const s = target && 'id' in target ? target : undefined
@@ -970,6 +1046,7 @@ class Workspace {
           next.effort = projectEffort(cwd, load) || next.effort
         }
         next.id = next.initialId = s?.id || ''
+        next.promptKeys = readSystemPrompts(next.id)
         next.updated = s?.updated ?? Date.now()
         next.title = s?.title || ''
         next.view = 'chat'
@@ -1020,7 +1097,7 @@ class Workspace {
       // has not yet delivered the native focus event after tray activation.
       next.acknowledge()
       if (this.scope && normalize(this.scope) !== normalize(cwd)) this.scope = ''
-      if (innerWidth < 800 || (next.side && innerWidth < 1160)) this.historyOpen = false
+      if (historyIsDrawer(innerWidth)) this.historyOpen = false
       // Submit only on the freshly created workspace. The ordinary send
       // path waits for trust and keeps the draft if connection is declined.
       if (prompt) void next.submit()
@@ -1165,6 +1242,7 @@ class Workspace {
     this.contextBusy = false
     this.mcpBusy = false
     this.tasks = {}
+    this.awaitingFollowUp = false
     if (this.sidePending) {
       this.sideDraft ||= this.sidePending
       this.publishDraft()
@@ -1279,7 +1357,9 @@ class Workspace {
         }
         return
       }
+      this.connectedPrompts = this.promptKeys
       await invoke('start_cli', {
+        promptKeys: this.promptKeys,
         cwd: this.cwd,
         generation,
         resume: this.forkSource || this.id || null,
@@ -1531,6 +1611,7 @@ class Workspace {
       return
     }
     this.sideDraft = text
+    if (this.canReloadPrompts) void this.reloadPrompts()
     void this.connect(() => void this.runSide(text))
   }
   private async runSide(question: string) {
@@ -1582,6 +1663,7 @@ class Workspace {
     if (this.removing) return
     const prompt = $state.snapshot(this.draft)
     if (!prompt.text.trim() && !prompt.files.length) return
+    if (this.canReloadPrompts) void this.reloadPrompts()
     if (this.editing) {
       const edit = this.editing
       if (this.connectingSend || this.configuring || this.rewindPending) return
@@ -1757,20 +1839,21 @@ class Workspace {
     }
   }
   consume(m: any) {
-    if (m.type === 'result' && m.parent_tool_use_id) return
+    const main = mainTurnEvent(m)
+    if (m.type === 'result' && !main) return
     const requesting = m.type === 'system' && m.subtype === 'status' && m.status === 'requesting'
-    if (!this.busy && !m.parent_tool_use_id && (requesting || m.type === 'stream_event')) {
+    if (!this.busy && main && (requesting || m.type === 'stream_event')) {
       // An autonomous turn supersedes a previous completion, including
       // one still awaiting the native foreground check.
       if (!this.waitingForInput && this.notice !== 'action') this.acknowledge()
       this.progress.reset(Date.now())
       this.busy = true
     }
-    if (this.retryEvent && !m.parent_tool_use_id && turnFailed(m))
+    if (this.retryEvent && main && turnFailed(m))
       m = { ...m, ccgRetryCause: retryCause(this.retryEvent, this.lang) }
     if (
       this.retryEvent &&
-      !m.parent_tool_use_id &&
+      main &&
       (m.type === 'result' ||
         (m.type === 'assistant' && !turnFailed(m)) ||
         m.event?.type === 'content_block_delta' ||
@@ -1888,7 +1971,7 @@ class Workspace {
       return
     }
     if (m.type === 'system') {
-      if (m.subtype === 'session_title_changed' && !m.parent_tool_use_id) {
+      if (m.subtype === 'session_title_changed' && main) {
         if ((!m.session_id || m.session_id === this.id) && typeof m.title === 'string')
           this.applyTitle(m.title)
         return
@@ -1897,30 +1980,34 @@ class Workspace {
         if (m.request_id === this.sideId && m.status === 'api_retry') this.sideRetryEvent = m
         return
       }
-      if (m.subtype === 'compact_boundary') {
+      if (main && m.subtype === 'compact_boundary') {
         this.context = null
         void this.refreshContext()
       }
-      if (m.subtype === 'init' && !m.parent_tool_use_id) {
+      if (m.subtype === 'init' && main) {
         this.meta = m
         this.actualModel = m.model || this.actualModel
         if ('effort' in m) this.actualEffort = m.effort || ''
         if (m.model && !this.confirmedModel.model) this.recordModel()
         this.identifySession(m.session_id)
-        if (!m.parent_tool_use_id) void this.nameFirstTurn()
+        void this.nameFirstTurn()
         this.fork = false
         this.forkSource = this.resumeAt = ''
         this.mcp = m.mcp_servers || []
       }
-      if (m.permissionMode && !m.parent_tool_use_id) this.permission = m.permissionMode
-      if (m.subtype === 'status' && !m.parent_tool_use_id) this.activity = m.status || ''
+      if (m.permissionMode && main) this.permission = m.permissionMode
+      if (m.subtype === 'status' && main) this.activity = m.status || ''
 
-      if (m.subtype === 'api_retry' && !m.parent_tool_use_id) this.retryEvent = m
+      if (m.subtype === 'api_retry' && main) this.retryEvent = m
       // Classify a Monitor/Workflow against its tool call in the same paint,
       // even when the stream buffer has not reached its 30 ms deadline yet.
       if (m.subtype === 'task_started' || m.subtype === 'background_tasks_changed') this.flush()
       const previous = this.tasks
-      this.tasks = updateTasks(previous, m)
+      const next = updateTasks(previous, m)
+      const foreground = next !== previous && this.busy && this.foregroundCommand
+      this.tasks = next
+      // A task receipt may precede its tool_result, or be the only receipt.
+      if (foreground && !this.foregroundCommand) this.progress.heartbeat(Date.now())
       if (this.tasks !== previous && this.sideTabs.length > 1) {
         for (const id of taskUpdates(previous, this.tasks, this.jobs)) this.notifyTab(id)
       }
@@ -1963,6 +2050,9 @@ class Workspace {
       if (wasBusy) this.progress.consume(m, Date.now())
       this.identifySession(m.session_id)
       this.usage = m
+      // Removing the last background row can precede Claude's automatic
+      // follow-up. Wait for its result or an explicit new request.
+      this.awaitingFollowUp = this.hasTasks() || m.queued_turn_count > 0
       void this.syncSettings()
       void this.refreshContext()
       this.activity = ''
@@ -2102,17 +2192,20 @@ class Workspace {
     this.usage = {}
     this.context = null
     this.summary = null
-    this.key = ++viewKey
     this.panel = ''
     if (!replacement) {
+      // An inline edit already previews the retained history. Keep its
+      // workspace, focused composer and side panel mounted through the send.
+      this.key = ++viewKey
       if (earlier) this.prepare()
       else void this.refreshContext()
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus(),
+      )
     }
-    requestAnimationFrame(() =>
-      document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus(),
-    )
   }
-  show(p: Panel | 'tasks' | 'status' | 'mcp') {
+  show(p: Panel | 'tasks' | 'status' | 'mcp', page: 'general' | 'prompts' = 'general') {
+    if (p === 'settings') this.settingsPage = page
     if (p === 'rewind') return this.openRewind()
     if (p === 'status' && !this.info) void kernel.refresh()
     if (p === 'tasks' || p === 'status') {
@@ -2147,7 +2240,7 @@ class Workspace {
   }
   async native() {
     this.panel = ''
-    if (this.busy || this.status === 'starting' || this.fork) return
+    if (!this.canEnterNative) return
     await this.disconnect()
     this.side = ''
     this.nativeId = this.id || newId()
@@ -2158,7 +2251,7 @@ class Workspace {
     try {
       const events = await invoke<any[]>('read_session', { id: this.nativeId })
       if (events.length) {
-        this.id = this.nativeId
+        this.identifySession(this.nativeId)
         this.events = events
         this.checkpoints = this.checkpointList(events)
         this.key = ++viewKey

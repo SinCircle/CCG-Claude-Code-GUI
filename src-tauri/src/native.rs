@@ -43,6 +43,7 @@ struct Pty {
     _child: Box<dyn Child + Send + Sync>,
     write: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
+    _prompt: Option<tempfile::TempPath>,
 }
 #[derive(Default)]
 pub struct Native(Mutex<Option<Pty>>);
@@ -62,12 +63,14 @@ fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn native_start(
     app: tauri::AppHandle,
     state: State<'_, Native>,
     cwd: String,
     id: String,
     resume: bool,
+    prompt_keys: Option<Vec<String>>,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
@@ -90,6 +93,18 @@ pub fn native_start(
     cmd.env("TERM", "xterm-256color");
     cmd.arg(if resume { "--resume" } else { "--session-id" });
     cmd.arg(&id);
+    let mut prompt = None;
+    if let Some(text) = crate::settings::system_prompt(prompt_keys.as_deref().unwrap_or_default())?
+    {
+        // Keep prompt contents out of the command line and the file alive until PTY teardown.
+        let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        cmd.arg("--system-prompt-snapshot");
+        cmd.arg("off");
+        cmd.arg("--append-system-prompt-file");
+        cmd.arg(file.path());
+        prompt = Some(file.into_temp_path());
+    }
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let write = pair.master.take_writer().map_err(|e| e.to_string())?;
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
@@ -102,6 +117,7 @@ pub fn native_start(
         _child: child,
         write,
         master: pair.master,
+        _prompt: prompt,
     });
     thread::spawn(move || {
         use base64::{engine::general_purpose::STANDARD, Engine};

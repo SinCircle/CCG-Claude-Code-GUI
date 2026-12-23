@@ -452,6 +452,22 @@ it('resets state on a changed transcript and skips whitespace-only boundaries', 
   expect(f.update([])).toHaveLength(0)
 })
 
+it('keeps only shared row keys across rewinds and undoes late tool results', () => {
+  const feed = new Feed()
+  const history = [assistant(text('before'), use('a'))]
+  const first = feed.update([...history, result('a'), assistant(text('old'))])
+  const retained = feed.update(history)
+  expect(retained.map((row) => row.key)).toEqual(first.slice(0, 2).map((row) => row.key))
+  expect((retained[1] as Group).actions[0].output).toBeUndefined()
+  expect((first[1] as Group).actions[0].output).toBe('ok')
+
+  const edited = feed.update([...history, assistant(text('edited'))])
+  expect(edited[2].key).not.toBe(first[2].key)
+  const again = feed.update([...history, assistant(text('again'))])
+  expect(again[0].key).toBe(first[0].key)
+  expect(again[2].key).not.toBe(edited[2].key)
+})
+
 it('previews line changes before the complete tool input arrives', () => {
   const rows = new Feed().update([
     start(use('w', 'Edit')),

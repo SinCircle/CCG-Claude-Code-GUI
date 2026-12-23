@@ -72,8 +72,8 @@
   let dragX = 0
   let dragWidth = 0
   function resize(value: number) {
-    const left = document.querySelector('.history')?.clientWidth ?? 0
-    width = Math.round(Math.max(340, Math.min(value, innerWidth - left - 460)))
+    const workspace = panel?.parentElement
+    if (workspace) width = Math.round(Math.max(340, Math.min(value, workspace.clientWidth - 460)))
   }
   function remember() {
     resizing = false
@@ -294,7 +294,7 @@
     align-items: center;
     height: 28px;
     flex: 1 1 238px;
-    min-width: 30px;
+    min-width: 24px;
     border-radius: 8px;
     color: var(--muted);
     container: tab / inline-size;
@@ -423,22 +423,23 @@
       padding-inline: 5px;
       gap: 2px;
     }
-    .tab {
-      min-width: 26px;
-    }
     .tab.active {
       min-width: 110px;
     }
   }
-  @media (max-width: 870px) {
+  @container workspace (width <= 800px) {
+    .resize {
+      display: none;
+    }
+  }
+  /* Fit the panel to the space left by the project list. Below 400px of
+     chat plus 340px of panel, float over the chat inside this workspace. */
+  @container workspace (width < 740px) {
     aside {
       position: absolute;
       inset: 0 0 0 auto;
       box-shadow: -10px 5px 28px #0000000c;
-      --side-size: min(max(90vw, 340px), 100vw, 428px);
-    }
-    .resize {
-      display: none;
+      --side-size: min(max(90%, 340px), 100%, 428px);
     }
   }
   aside.expanded {

@@ -185,7 +185,7 @@
               : heading.text) || (writing ? undefined : name)}
       >
         <span class="arrow"><ChevronDown size={13} /></span>
-        <span class="icon"><ToolIcon name={glyph} {active} /></span>
+        <span class="icon"><ToolIcon name={glyph} active={active || !!command} /></span>
         {#if !writing}<span class="name">{name}</span>{/if}
         <span
           class="detail"

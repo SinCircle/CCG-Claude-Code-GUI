@@ -117,11 +117,31 @@ export function agentEventParent(event: any): string | undefined {
 const metric = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined)
 const stamp = (value: unknown) => metric(value) ?? eventTime(value)
 
+// Notifications and patches can report just one counter. Replay the same
+// partial updates as the live index, without starting a clock for old rows.
+export function taskUsage(event: any, prior?: AgentView['usage']) {
+  const patch = event?.patch
+  const duration =
+    metric(patch?.usage?.duration_ms) ??
+    metric(patch?.duration_ms) ??
+    metric(event?.usage?.duration_ms) ??
+    metric(event?.duration_ms)
+  const tokens = metric(patch?.usage?.total_tokens) ?? metric(event?.usage?.total_tokens)
+  const tools = metric(patch?.usage?.tool_uses) ?? metric(event?.usage?.tool_uses)
+  if (duration == null && tokens == null && tools == null) return prior
+  const usage = { ...prior }
+  if (duration != null) usage.duration_ms = duration
+  if (tokens != null) usage.total_tokens = tokens
+  if (tools != null) usage.tool_uses = tools
+  return usage
+}
+
 // Reports are cumulative and can be partial. Only a new run starts fresh.
 // While running, started is the clock origin adjusted for any paused time.
 function mergeTask(prior: any, event: any, now: number) {
-  const patch = event.patch
-  const task = { ...prior, ...event, ...patch }
+  // A patch contributes to this snapshot only. Do not let it override future reports.
+  const { patch, ...fields } = event
+  const task = { ...prior, ...fields, ...patch }
   if (isAgent(task)) {
     // Progress reports may replace description with the current step.
     task.ccgAgentTitle = agentLabel(prior?.ccgAgentTitle, task.task_description, task.description)
@@ -133,12 +153,9 @@ function mergeTask(prior: any, event: any, now: number) {
     task.status = state
     task.subtype = 'task_notification'
   }
-  const usage = { ...prior?.usage, ...event.usage, ...patch?.usage }
-  const reported =
-    metric(patch?.usage?.duration_ms) ??
-    metric(patch?.duration_ms) ??
-    metric(event.usage?.duration_ms) ??
-    metric(event.duration_ms)
+  const update = taskUsage(event)
+  const usage = { ...prior?.usage, ...update }
+  const reported = update?.duration_ms
   const previous = metric(prior?.usage?.duration_ms) ?? metric(prior?.duration_ms)
   const start =
     stamp(event.started) ??
@@ -312,6 +329,7 @@ export function agentRows(
       if (row) {
         byId.set(event.task_id, row)
         row.status = savedTaskState(event) ?? row.status
+        row.usage = taskUsage(event, row.usage)
       }
       continue
     }
@@ -369,7 +387,8 @@ export function agentRows(
         row.id = agentResultId(event, block) || row.id
         if (row.id) byId.set(row.id, row)
         if (result?.taskId) byId.set(result.taskId, row)
-        row.usage = receiptUsage(result, block) ?? row.usage
+        const receipt = receiptUsage(result, block)
+        if (receipt) row.usage = { ...row.usage, ...receipt }
         row.output = block.content
         row.background ||=
           result?.isAsync || result?.status === 'async_launched' || agentReceipt(block.content)
@@ -413,11 +432,7 @@ export function agentRows(
     row.prompt ||= task.prompt
     row.started = task.started
     row.background = task.is_backgrounded ?? row.background
-    row.usage = {
-      ...row.usage,
-      ...task.usage,
-      duration_ms: task.usage?.duration_ms ?? task.duration_ms ?? row.usage?.duration_ms,
-    }
+    row.usage = taskUsage(task, row.usage)
     row.status = taskState(task, row.status)
     byId.set(task.task_id, row)
   }

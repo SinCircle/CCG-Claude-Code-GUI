@@ -33,6 +33,26 @@ const started = {
 
 afterEach(() => vi.restoreAllMocks())
 
+it('retains partial task metrics after the live CLI is disconnected', () => {
+  const events = [
+    agent('call'),
+    started,
+    { type: 'system', subtype: 'task_progress', task_id: 'task', usage: { total_tokens: 812 } },
+    { type: 'system', subtype: 'task_updated', task_id: 'task', patch: { usage: { tool_uses: 2 } } },
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'task',
+      status: 'completed',
+      duration_ms: 3500,
+    },
+  ]
+  const [row] = agentRows(events, {}, [], false)
+  expect(row.usage).toEqual({ total_tokens: 812, tool_uses: 2, duration_ms: 3500 })
+  expect(row.status).toBe('completed')
+  expect(row.started).toBeUndefined()
+})
+
 it('preserves incremental counters and excludes paused time without counting repeated snapshots twice', () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000)
   const progress = { subtype: 'task_progress', task_id: 'task' }
@@ -47,6 +67,8 @@ it('preserves incremental counters and excludes paused time without counting rep
   })
   expect(tasks.task.usage).toEqual({ total_tokens: 912, tool_uses: 3, duration_ms: 1800 })
   expect(initial.task.usage).toEqual({ total_tokens: 812, tool_uses: 2 })
+  tasks = updateTasks(tasks, { ...progress, duration_ms: 1900 })
+  expect(agentRows([], tasks, [], true)[0].usage?.duration_ms).toBe(1900)
   tasks = updateTasks(tasks, { ...update, patch: { status: 'paused' } })
   expect(tasks.task.usage.duration_ms).toBe(2000)
   clock.mockReturnValue(19_000)

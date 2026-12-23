@@ -5,9 +5,9 @@ export class TokenMotion {
   private target = 0
   private since = 0
   private duration = 0
-  private listeners = new Set<() => void>()
+  private listeners = new Set<(reset: boolean) => void>()
 
-  subscribe(fn: () => void) {
+  subscribe(fn: (reset: boolean) => void) {
     this.listeners.add(fn)
     return () => {
       this.listeners.delete(fn)
@@ -16,7 +16,7 @@ export class TokenMotion {
 
   reset() {
     this.from = this.target = this.duration = 0
-    for (const fn of this.listeners) fn()
+    for (const fn of this.listeners) fn(true)
   }
 
   set(target: number, now: number) {
@@ -28,7 +28,7 @@ export class TokenMotion {
     // Small batches advance one integer per step. Catch up in under half
     // a second on large packets instead of accumulating a backlog.
     this.duration = Math.min(440, 32 + 24 * Math.min(12, distance) + Math.sqrt(distance) * 3)
-    for (const fn of this.listeners) fn()
+    for (const fn of this.listeners) fn(false)
   }
 
   private position(now: number) {

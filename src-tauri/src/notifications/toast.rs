@@ -379,9 +379,18 @@ mod tests {
         }
     }
 
+    // Match the app's single UI apartment. Tearing down WinRT between
+    // assertions can invalidate cached activation factories in this process.
     #[test]
-    fn shutdown_retires_pending_toasts_and_blocks_late_delivery() {
+    fn in_memory_toast_lifecycle() {
         let _runtime = Apartment::new().unwrap();
+        toast_contains_only_literal_text_and_a_per_session_tag();
+        only_custom_playback_silences_the_shell();
+        out_of_order_clicks_and_failures_resolve_each_delivery_once();
+        shutdown_retires_pending_toasts_and_blocks_late_delivery();
+    }
+
+    fn shutdown_retires_pending_toasts_and_blocks_late_delivery() {
         remember(item(1, "pending"));
         shutdown();
         shutdown();
@@ -392,9 +401,7 @@ mod tests {
         ));
     }
 
-    #[test]
     fn toast_contains_only_literal_text_and_a_per_session_tag() {
-        let _runtime = Apartment::new().unwrap();
         let toast = item(1, "private-session").toast;
         let doc = toast.Content().unwrap();
         let texts = doc.GetElementsByTagName(h!("text")).unwrap();
@@ -420,9 +427,7 @@ mod tests {
         assert_eq!(toast.Group().unwrap(), group());
     }
 
-    #[test]
     fn only_custom_playback_silences_the_shell() {
-        let _runtime = Apartment::new().unwrap();
         let original = item(1, "audio");
         let system = original.toast.Content().unwrap();
         assert_eq!(
@@ -449,9 +454,7 @@ mod tests {
         assert!(!custom.GetXml().unwrap().to_string().contains("src="));
     }
 
-    #[test]
     fn out_of_order_clicks_and_failures_resolve_each_delivery_once() {
-        let _runtime = Apartment::new().unwrap();
         assert!(remember(item(1, "first")).is_none());
         assert!(remember(item(2, "second")).is_none());
         assert_eq!(remember(item(3, "first")).unwrap().id, 1);

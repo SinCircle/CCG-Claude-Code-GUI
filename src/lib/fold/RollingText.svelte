@@ -39,7 +39,7 @@
     white-space: nowrap;
   }
   .roll-window.empty {
-    margin-inline-end: -7px;
+    margin-inline-end: var(--roll-empty-margin, -7px);
   }
   .roll-in,
   .roll-in > .ellipsis {

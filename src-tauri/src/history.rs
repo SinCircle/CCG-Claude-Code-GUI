@@ -10,6 +10,7 @@ use std::time::{Instant, UNIX_EPOCH};
 
 mod recycle;
 mod workflow;
+pub(crate) use recycle::recycle_files;
 pub(crate) use workflow::valid_run_id as valid_workflow_run;
 
 // An unrecognized status is distinct from an omitted one. Never pass

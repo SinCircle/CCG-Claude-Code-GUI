@@ -85,7 +85,7 @@
     const attention = states.includes('review') || states.includes('check')
     const running = states.includes('running')
     const unread = attention || states.includes('done')
-    return { attention, running, unread, count: Number(running) + Number(unread) }
+    return { attention, running, unread }
   }
   const dates = $derived(historyRows(regular, now, keep, !!query.trim(), pinnedSessions))
   const pinsOpen = $derived(!collapsed.has(pinGroup))
@@ -320,20 +320,20 @@
 {/snippet}
 {#snippet groupState(status: ReturnType<typeof signals>)}
   {@const attention = status.attention}
-  {#if status.running}
-    {@render spinner(t('有会话运行中', 'Running sessions'))}
-  {/if}
   {#if status.unread}
     <span class="state" class:attention role="img" aria-label={attention ? labels.review : labels.done}>
       {#if attention}<CircleAlert size={15} />{:else}<span class="unread-dot"></span>{/if}
     </span>
   {/if}
+  {#if status.running}
+    {@render spinner(t('有会话运行中', 'Running sessions'))}
+  {/if}
 {/snippet}
 {#snippet project(g: ReturnType<typeof folderRows>)}
   {@const expanded = !collapsed.has(g.key)}
-  {@const status = signals(g.visible)}
+  {@const status = expanded ? undefined : signals(g.visible)}
   <div class="project-group" out:disclose|global={g.visible.some((s) => stillListed(s.id))}>
-    <div class="project sidebar-row" style:--markers={status.count}>
+    <div class="project sidebar-row">
       <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
         <span class="folder-icon">
           <Folder size={15} />
@@ -341,10 +341,10 @@
         </span>
         <span class="ellipsis">{basename(g.cwd) || t('其他', 'Other')}</span>
         <!-- historyPage keeps active sessions in visible, even past the preview limit. -->
-        {#if !expanded}{@render groupState(status)}{/if}
+        {#if status}{@render groupState(status)}{/if}
       </button>
-      <button class="create" title={t('新会话', 'New chat')} onclick={() => app.enter(g.cwd)}>
-        <SquarePen size={14} />
+      <button class="create row-action" title={t('新会话', 'New chat')} onclick={() => app.enter(g.cwd)}>
+        {#if !status?.running}<SquarePen size={14} />{/if}
       </button>
     </div>
     {#if expanded}
@@ -516,8 +516,7 @@
     margin-left: auto;
     max-width: 50%;
   }
-  .heading button,
-  .create {
+  .heading button {
     height: 24px;
     min-width: 24px;
     color: var(--muted);
@@ -545,7 +544,8 @@
     font-weight: 500;
     color: var(--muted);
   }
-  .session {
+  .session,
+  .project {
     position: relative;
   }
   .row-action {
@@ -557,12 +557,13 @@
     opacity: 0;
     pointer-events: none;
   }
-  .session:hover .row-action,
+  .sidebar-row:hover .row-action,
   .row-action:focus-visible {
     opacity: 1;
     pointer-events: auto;
   }
-  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) time {
+  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) time,
+  .project:is(:hover, :has(.create:focus-visible)) .state:last-child:not(.running) {
     opacity: 0;
   }
   .session:has(.state) .row-action {
@@ -572,11 +573,6 @@
     margin-right: var(--status-width);
   }
   .project {
-    --marker-gap: 9px;
-    --status-space: calc(
-      var(--markers) * var(--status-width) + max(0, var(--markers) - 1) * var(--marker-gap)
-    );
-    position: relative;
     gap: 0;
     padding-right: var(--status-inset);
   }
@@ -592,7 +588,10 @@
     color: var(--muted);
   }
   .folder .ellipsis {
-    margin-inline: 9px calc(var(--status-width) + 5px);
+    margin-inline: 9px 5px;
+  }
+  .folder .ellipsis:last-child {
+    margin-right: calc(var(--status-width) + 5px);
   }
   .folder:hover {
     background: none;
@@ -628,28 +627,13 @@
   .folder:is(:hover, :focus-visible) .chevron {
     opacity: 1;
   }
-  /* Reserve the same slots on either side of a disclosure. Status belongs
-     to the right column, the new-chat hit target stays immediately before it. */
-  .folder[aria-expanded='true'] {
-    padding-right: var(--status-space);
-  }
   .create {
-    position: absolute;
-    right: calc(var(--status-inset) + var(--status-space));
-    width: var(--status-width);
-    opacity: 0;
-    pointer-events: none;
     transition:
       opacity 120ms var(--ease-out),
       background-color 130ms var(--ease-out);
   }
   .folder .state + .state {
-    margin-left: var(--marker-gap);
-  }
-  .project:hover .create,
-  .create:focus-visible {
-    opacity: 1;
-    pointer-events: auto;
+    margin-left: 9px;
   }
   .main,
   .more {

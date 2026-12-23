@@ -50,6 +50,7 @@
       await invoke('native_start', {
         cwd: app.cwd,
         id: app.nativeId,
+        promptKeys: app.promptKeys,
         resume: !!app.id,
         cols: term.cols,
         rows: term.rows,

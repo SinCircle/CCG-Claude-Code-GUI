@@ -1,17 +1,21 @@
-//! Local Markdown files managed from Settings.
+//! Local text files managed from Settings.
 pub(crate) mod files;
 mod memory;
 #[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};
-use std::{io::Read, path::PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Instructions,
     Memory,
+    Prompts,
     Skills,
 }
 
@@ -39,6 +43,7 @@ const INSTRUCTIONS: [&str; 4] = [
     "local/CLAUDE.local.md",
 ];
 const INDEX: &str = "project/MEMORY.md";
+const PROMPTS: &str = r"ccg\prompts";
 
 fn component(name: &str) -> bool {
     !name.is_empty()
@@ -52,7 +57,7 @@ fn component(name: &str) -> bool {
 impl Roots {
     fn current(cwd: &str, kind: Kind) -> Result<Self, String> {
         let config = files::config_dir()?;
-        let project = (!cwd.is_empty())
+        let project = (kind != Kind::Prompts && !cwd.is_empty())
             .then(|| files::project_dir(cwd))
             .transpose()?;
         let memory = match (&project, kind) {
@@ -91,6 +96,15 @@ impl Roots {
                     "project",
                     self.memory.as_ref().ok_or("invalid_path")?.join(name),
                 )
+            }
+            Kind::Prompts
+                if scope == "user"
+                    && component(name)
+                    && name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md")
+                    }) =>
+            {
+                ("user", self.config.join(PROMPTS).join(name))
             }
             Kind::Skills if component(name) => {
                 let (scope, dir) = match scope {
@@ -152,6 +166,7 @@ impl Roots {
                     items.insert(0, self.item(kind, INDEX)?);
                 }
             }
+            Kind::Prompts => collect("user", self.config.join(PROMPTS))?,
             Kind::Skills => {
                 collect("user", self.config.join("skills"))?;
                 if let Some(dir) = &self.project {
@@ -195,6 +210,9 @@ impl Roots {
         }
         let old = raw.as_deref().unwrap_or_default();
         let mut encoded = editor_text(content);
+        if kind == Kind::Prompts && encoded.trim().is_empty() {
+            return Err("empty_prompt".into());
+        }
         if old.contains("\r\n") {
             encoded = encoded.replace('\n', "\r\n");
         } else if old.contains('\r') && !old.contains('\n') {
@@ -205,6 +223,65 @@ impl Roots {
         }
         files::write(&item.path, raw.as_deref(), &encoded)
     }
+
+    fn import_prompt(&self, source: &Path) -> Result<(), String> {
+        let name = source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid_name")?;
+        let dest = self.target(Kind::Prompts, &format!("user/{name}"))?;
+        files::write(&dest.path, None, &read_prompt(source)?)
+    }
+
+    fn join_prompts(&self, keys: &[String]) -> Result<String, String> {
+        let mut prompt = String::new();
+        for key in keys {
+            let file = self.target(Kind::Prompts, key)?;
+            let text = editor_text(&read_prompt(&file.path)?);
+            let text = text.trim_matches('\n');
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            if prompt.len() + text.len() > files::MAX_BYTES {
+                return Err("too_large".into());
+            }
+            prompt.push_str(text);
+        }
+        Ok(prompt)
+    }
+}
+
+pub(crate) fn system_prompt(keys: &[String]) -> Result<Option<String>, String> {
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    Roots::current("", Kind::Prompts)
+        .and_then(|roots| roots.join_prompts(keys))
+        .map(Some)
+        .map_err(|_| "prompt_unavailable".into())
+}
+
+fn read_prompt(path: &Path) -> Result<String, String> {
+    let raw = files::read(path)?.ok_or("not_found")?;
+    if raw.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Err("empty_prompt".into());
+    }
+    Ok(raw)
+}
+
+#[tauri::command(async)]
+pub fn import_prompt_file(path: PathBuf) -> Result<(), String> {
+    Roots::current("", Kind::Prompts)?.import_prompt(&path)
+}
+
+#[tauri::command]
+pub async fn delete_prompt_file(key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let item = Roots::current("", Kind::Prompts)?.target(Kind::Prompts, &key)?;
+        files::recycle(&item.path)
+    })
+    .await
+    .map_err(|_| "recycle_failed")?
 }
 
 fn editor_text(raw: &str) -> String {

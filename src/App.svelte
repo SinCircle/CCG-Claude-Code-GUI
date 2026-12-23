@@ -18,17 +18,18 @@
     ChevronLeft,
     Terminal as TerminalIcon,
     Copy,
-    AlertCircle,
     PanelRight,
   } from 'lucide-svelte'
-  import { ui, t, desktop } from './lib/session.svelte'
+  import { ui, t, desktop, historyIsDrawer } from './lib/session.svelte'
   import { kernel } from './lib/kernel.svelte'
   const app = $derived(ui.app)
   import { basename, normalize } from './lib/claude'
   import History from './lib/History.svelte'
   import Recent from './lib/Recent.svelte'
   import Dialog from './lib/Dialog.svelte'
+  import PromptPicker from './lib/PromptPicker.svelte'
   import Modal from './lib/Modal.svelte'
+  import Toast from './lib/Toast.svelte'
   import Settings from './lib/settings/Settings.svelte'
   let settingsPage = $state.raw<ReturnType<typeof Settings>>()
   const settings = $derived(app.panel === 'settings')
@@ -61,7 +62,7 @@
   const win = desktop ? getCurrentWindow() : null
   let width = $state(innerWidth)
   const history = $derived(app.view !== 'native' && app.historyOpen)
-  const overlay = $derived(width < 800 || (!!app.side && width < 1160))
+  const overlay = $derived(historyIsDrawer(width))
   const drawer = $derived(history && overlay)
   let sidebar = $state.raw<ReturnType<typeof History>>()
   let settingsOrigin: HTMLElement | null = null
@@ -318,8 +319,17 @@
         </button>
       </div>
       {#if caption}
-        <div class="caption ellipsis" title={sessionTitle || project || caption} data-tauri-drag-region>
-          {caption}
+        <div class="chat-title" data-tauri-drag-region>
+          <div
+            class="caption ellipsis"
+            title={sessionTitle || project || caption}
+            data-tauri-drag-region
+          >
+            {caption}
+          </div>
+          {#if app.view === 'chat'}
+            {#key app}<PromptPicker />{/key}
+          {/if}
         </div>
       {/if}
     {/if}
@@ -337,7 +347,7 @@
       </button>
       <button
         class="icon"
-        disabled={app.busy || !!app.editing || !!app.sidePending || app.status === 'starting'}
+        disabled={!app.canEnterNative}
         title={t('原生 Claude Code', 'Native Claude Code')}
         onclick={() => app.show('native')}
       >
@@ -424,23 +434,17 @@
 <ContextMenu />
 <ImageViewer />
 {#if app.error && !app.panel}
-  <div class="toast" role="alert" transition:surface={'toast'}>
-    <AlertCircle size={18} />
-    <div>{app.error}</div>
-    <button class="icon" aria-label={t('关闭', 'Close')} onclick={() => (app.error = '')}>
-      <X size={16} />
-    </button>
-  </div>
+  <Toast kind="error" message={app.error} close={() => (app.error = '')} />
 {:else if app.setupHint && kernel.missing && !kernel.updating && !app.panel}
-  <div class="toast setup" role="status" transition:surface={'toast'}>
-    <div>{t('未检测到 Claude Code', 'Claude Code not found')}</div>
+  <Toast
+    kind="setup"
+    message={t('未检测到 Claude Code', 'Claude Code not found')}
+    close={() => (app.setupHint = false)}
+  >
     <button class="setup-link" onclick={() => app.show('settings')}>
       {t('前往设置', 'Open settings')}
     </button>
-    <button class="icon" aria-label={t('关闭', 'Close')} onclick={() => (app.setupHint = false)}>
-      <X size={16} />
-    </button>
-  </div>
+  </Toast>
 {/if}
 
 <style>
@@ -598,7 +602,11 @@
     position: relative;
   }
   .workspace {
-    display: contents;
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    container: workspace / inline-size;
   }
   .back {
     font-size: 13px;
@@ -609,6 +617,12 @@
     flex: 1;
     min-width: 14px;
     align-self: stretch;
+  }
+  .chat-title {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    min-width: 0;
   }
   .caption {
     padding-inline: 4px;
@@ -642,34 +656,6 @@
   .sys .close:hover {
     background: #ce3028;
     color: white;
-  }
-  .toast {
-    position: fixed;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    z-index: 120;
-    top: 54px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: max-content;
-    max-width: min(680px, 94vw);
-    padding: 9px 10px 9px 15px;
-    border: 1px solid var(--line);
-    border-radius: 13px;
-    background: var(--panel);
-    color: var(--red);
-    box-shadow: var(--menu-shadow);
-    font-size: 13px;
-  }
-  .toast div {
-    overflow-wrap: anywhere;
-    max-height: 30vh;
-    overflow: auto;
-    white-space: pre-line;
-  }
-  .toast.setup {
-    color: var(--muted);
   }
   .setup-link {
     padding: 5px 8px;

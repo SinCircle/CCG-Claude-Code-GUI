@@ -1,9 +1,20 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { MediaQuery } from 'svelte/reactivity'
-  import { Settings2, Keyboard, Server, BookOpen, FileText, Brain, Info, X } from 'lucide-svelte'
+  import {
+    Settings2,
+    Keyboard,
+    Server,
+    BookOpen,
+    FileText,
+    TextQuote,
+    Brain,
+    Info,
+    X,
+  } from 'lucide-svelte'
   import { t, ui } from '../session.svelte'
   import { surface } from '../motion'
+  import Toast from '../Toast.svelte'
   import Sidebar from '../Sidebar.svelte'
   import General from './General.svelte'
   import About from './About.svelte'
@@ -45,6 +56,12 @@
       terms: '技能 命令 skills slash SKILL.md',
     },
     {
+      id: 'prompts',
+      icon: TextQuote,
+      title: t('系统提示词', 'System prompts'),
+      terms: '额外提示词 附加 预设 导入 文本文件 extra prompts presets system prompts txt md',
+    },
+    {
       id: 'instructions',
       icon: FileText,
       title: 'CLAUDE.md',
@@ -59,11 +76,21 @@
     },
   ] as const)
   type Page = (typeof pages)[number]['id']
-  let current = $state<Page>('general')
+  let current = $state<Page>(untrack(() => app.settingsPage))
   let query = $state('')
   let area: HTMLElement
   let sidebar: ReturnType<typeof Sidebar>
   let editing = $state(false)
+  let saved = $state(false)
+  $effect(() => {
+    if (!saved) return
+    if (editing) {
+      saved = false
+      return
+    }
+    const timer = window.setTimeout(() => (saved = false), 1600)
+    return () => clearTimeout(timer)
+  })
   let files = $state.raw<ReturnType<typeof Files>>()
   const selected = $derived(pages.find((p) => p.id === current)!)
   const compact = new MediaQuery('(max-width: 699px)')
@@ -92,7 +119,7 @@
       return
     }
     if (files && !(await files.canLeave())) return
-    editing = false
+    editing = saved = false
     current = page
     query = ''
     area.scrollTop = 0
@@ -114,6 +141,9 @@
   }
 </script>
 
+{#if saved}
+  <Toast kind="success" message={t('已保存', 'Saved')} />
+{/if}
 <div class="settings" transition:surface|global={'dialog'}>
   <Sidebar
     bind:this={sidebar}
@@ -164,7 +194,7 @@
         {:else if current === 'mcp'}
           <Mcp />
         {:else}
-          <Files kind={current} bind:this={files} bind:editing />
+          <Files kind={current} bind:this={files} bind:editing onsaved={() => (saved = true)} />
         {/if}
       </section>
     {/key}
@@ -305,11 +335,11 @@
   .settings :global(.settings-toolbar h2) {
     margin-block: 0;
   }
-  .settings :global(.settings-toolbar .settings-action) {
+  .settings :global(.settings-toolbar .settings-action:not(.secondary)) {
     background: var(--ink);
     color: var(--bg);
   }
-  .settings :global(.settings-toolbar .settings-action:hover:not(:disabled)) {
+  .settings :global(.settings-toolbar .settings-action:not(.secondary):hover:not(:disabled)) {
     background: color-mix(in srgb, var(--ink) 85%, var(--bg));
   }
   .settings :global(.settings-empty) {

@@ -114,17 +114,21 @@ fn targets(root: &Path, cwd: &str, selection: Selection) -> io::Result<Vec<PathB
 }
 
 pub(super) fn sessions(root: &Path, cwd: &str, selection: Selection) -> io::Result<()> {
-    let paths = targets(root, cwd, selection)?;
-    recycle_files(&paths).map_err(io::Error::other)?;
+    recycle_files(&targets(root, cwd, selection)?)
+}
+
+// Callers validate the paths inside their own storage boundary first.
+pub(crate) fn recycle_files(paths: &[PathBuf]) -> io::Result<()> {
+    move_to_bin(paths).map_err(io::Error::other)?;
     for path in paths {
         if path.try_exists()? {
-            return Err(io::Error::other("Windows could not recycle the session"));
+            return Err(io::Error::other("Windows could not recycle the file"));
         }
     }
     Ok(())
 }
 
-fn recycle_files(paths: &[PathBuf]) -> WinResult<()> {
+fn move_to_bin(paths: &[PathBuf]) -> WinResult<()> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {

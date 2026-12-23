@@ -145,6 +145,7 @@ export class Feed {
   private keys = 0
   private touched = new Set<number>()
   private count = 0
+  private source: readonly unknown[] = []
   private first: unknown
   private last: unknown
   private seen = new Set<string>()
@@ -194,10 +195,13 @@ export class Feed {
   }
 
   private read(events: readonly any[]) {
+    this.touched.clear()
     if (
       this.count &&
       (events.length < this.count || events[0] !== this.first || events[this.count - 1] !== this.last)
     ) {
+      const previous = this.rows
+      const limit = Math.min(events.length, this.count)
       this.rows = []
       this.changed = 0
       this.count = 0
@@ -207,9 +211,17 @@ export class Feed {
       this.streams.clear()
       this.lastReply = ''
       this.turnEnded = false
+      // A rewind can undo late updates to earlier tools. Replay the shared
+      // events to rebuild their state, but keep their DOM and disclosures.
+      if (events !== this.source) {
+        while (this.count < limit && events[this.count] === this.source[this.count]) {
+          this.accept(events[this.count++])
+        }
+        for (let i = 0; i < this.rows.length; i++) this.rows[i].key = previous[i].key
+      }
     }
-    this.touched.clear()
     for (; this.count < events.length; this.count++) this.accept(events[this.count])
+    this.source = events
     this.first = events[0]
     this.last = events[events.length - 1]
   }

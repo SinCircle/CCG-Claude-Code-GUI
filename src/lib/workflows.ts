@@ -1,4 +1,4 @@
-import { isWorkflow } from './agents'
+import { isWorkflow, taskUsage } from './agents'
 import {
   reportedState,
   resultState,
@@ -30,7 +30,7 @@ type RecordData = {
   receipt?: any
   state?: TaskState
   progress?: any[]
-  usage?: any
+  usage?: ReturnType<typeof taskUsage>
 }
 export type WorkflowView = {
   key: string
@@ -172,7 +172,7 @@ function project(row: RecordData, live?: any): WorkflowView {
       duration: number(p.durationMs),
     })
   }
-  const usage = live?.usage ?? row.usage
+  const usage = taskUsage(live, row.usage)
   return {
     key: row.key,
     runId: text(r?.runId),
@@ -209,7 +209,7 @@ export class WorkflowIndex {
         this.byTask.set(e.task_id, row)
       }
       if (Array.isArray(e.workflow_progress)) row.progress = e.workflow_progress
-      if (e.usage) row.usage = e.usage
+      row.usage = taskUsage(e, row.usage)
       row.state = savedTaskState(e) ?? row.state
       return
     }

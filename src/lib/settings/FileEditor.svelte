@@ -23,11 +23,41 @@
     saved: () => void
   } = $props()
   const skill = $derived(kind === 'skills')
-  const section = $derived(
-    skill ? t('技能', 'Skills') : kind === 'memory' ? t('记忆', 'Memory') : 'CLAUDE.md',
-  )
+  const prompt = $derived(kind === 'prompts')
+  const form = $derived.by(() => {
+    switch (kind) {
+      case 'prompts':
+        return {
+          section: t('系统提示词', 'System prompts'),
+          title: t('新建提示词', 'New prompt'),
+          name: t('提示词名称', 'Prompt name'),
+          hint: t('默认保存为 .txt，也可以使用 .md 扩展名。', 'Saved as .txt unless you specify .md.'),
+        }
+      case 'skills':
+        return {
+          section: t('技能', 'Skills'),
+          title: t('新建技能', 'New skill'),
+          name: t('技能名称', 'Skill name'),
+          hint: t('名称仅限小写字母、数字和短横线。', 'Use lowercase letters, digits and hyphens.'),
+        }
+      case 'memory':
+        return {
+          section: t('记忆', 'Memory'),
+          title: t('新建记忆', 'New note'),
+          name: t('文件名.md', 'File name.md'),
+          hint: t(
+            '保存为项目记忆目录下的 Markdown 文件。',
+            'Saved as Markdown in this project’s memory directory.',
+          ),
+        }
+      case 'instructions':
+        return { section: 'CLAUDE.md', title: 'CLAUDE.md' }
+    }
+  })
+  const heading = $derived(file?.name ?? form.title)
   const project = $derived(cwd.split(/[\\/]/).filter(Boolean).pop() || cwd)
   const context = $derived.by(() => {
+    if (prompt) return ''
     if (kind === 'memory') return project
     if (!file && cwd) return ''
     if (!file || file.scope === 'user') return t('个人', 'Personal')
@@ -36,15 +66,18 @@
   const initial = untrack(() => (kind === 'skills' && !file ? '---\ndescription: \n---\n\n' : ''))
   let name = $state('')
   let scope = $state(untrack(() => (cwd ? 'project' : 'user')))
-  const filename = $derived(
-    skill || !name.trim() ? name.trim() : name.trim().replace(/\.md$/i, '') + '.md',
-  )
+  const filename = $derived.by(() => {
+    const base = name.trim()
+    if (skill || !base) return base
+    if (prompt) return /\.(txt|md)$/i.test(base) ? base : base + '.txt'
+    return base.replace(/\.md$/i, '') + '.md'
+  })
   const key = $derived(file?.key ?? scope + '/' + filename)
   const valid = $derived(
     !!file ||
       (skill
         ? /^[a-z0-9-]{1,64}$/.test(filename)
-        : filename.length > 3 && !/[\\/:*?"<>|]/.test(filename)),
+        : filename.length > 3 && !filename.startsWith('.') && !/[\\/:*?"<>|]/.test(filename)),
   )
   let original = $state<string | null>(null)
   let content = $state(initial)
@@ -63,7 +96,7 @@
       !saving &&
       valid &&
       dirty &&
-      (original !== null || (!!content.trim() && content !== initial)),
+      ((!prompt && original !== null) || (!!content.trim() && content !== initial)),
   )
   onMount(async () => {
     const origin = document.activeElement
@@ -107,22 +140,15 @@
       await invoke('save_claude_file', { cwd, kind, key, original, content })
       saved()
     } catch (e) {
-      error = fileError(e)
-      editor?.focus({ preventScroll: true })
+      error = fileError(e, !file)
     } finally {
       saving = false
     }
+    if (error) {
+      await tick()
+      ;(field ?? editor)?.focus({ preventScroll: true })
+    }
   }
-  const createLabel = $derived(skill ? t('新建技能', 'New skill') : t('新建记忆', 'New note'))
-  const heading = $derived(file?.name ?? createLabel)
-  const nameHint = $derived(
-    skill
-      ? t('名称仅限小写字母、数字和短横线。', 'Use lowercase letters, digits and hyphens.')
-      : t(
-          '保存为项目记忆目录下的 Markdown 文件。',
-          'Saved as Markdown in this project’s memory directory.',
-        ),
-  )
 </script>
 
 <svelte:window
@@ -148,7 +174,7 @@
       onclick={back}
       disabled={saving}
     >
-      <ArrowLeft size={15} />{section}
+      <ArrowLeft size={15} />{form.section}
     </button>
     {#if context}
       <span class="slash" aria-hidden="true">/</span>
@@ -178,7 +204,7 @@
         aria-label={t('名称', 'Name')}
         aria-describedby="name-hint"
         aria-invalid={!!name && !valid}
-        placeholder={skill ? t('技能名称', 'Skill name') : t('文件名.md', 'File name.md')}
+        placeholder={form.name}
         bind:this={field}
         disabled={saving}
         bind:value={name}
@@ -208,7 +234,7 @@
       {#if !skill && name && !valid}
         {t('请使用有效的文件名。', 'Enter a valid file name.')}
       {:else}
-        {nameHint}
+        {form.hint}
       {/if}
       {#if skill}
         {t('在 description 中说明使用场景。', 'Describe when to use it in the description field.')}
@@ -231,7 +257,9 @@
           bind:value={content}
           readonly={saving}
           spellcheck="false"
-          placeholder={t('输入 Markdown 内容…', 'Write in Markdown…')}></textarea>
+          placeholder={prompt
+            ? t('输入系统提示词…', 'Enter a system prompt…')
+            : t('输入 Markdown 内容…', 'Write in Markdown…')}></textarea>
       {/if}
     </div>
   {/if}
@@ -239,7 +267,7 @@
 
 {#if asking}
   <Modal title={t('放弃未保存的修改？', 'Discard unsaved changes?')} cancel={() => answer(false)}>
-    <div class="settings-note">{file?.name || filename || createLabel}</div>
+    <div class="settings-note">{file?.name || filename || form.title}</div>
     {#snippet actions()}
       <button class="secondary" onclick={() => answer(false)}>{t('继续编辑', 'Keep editing')}</button>
       <button class="primary danger" onclick={() => answer(true)}>

@@ -11,6 +11,9 @@ function desktop({ project, config }) {
   const events = {}
   const callbacks = []
   const test = (window.fixture = { copies: [], starts: [], turns: [], files: [], prepared: [] })
+  const prompts = new Map()
+  test.receive = (message) =>
+    events['cli-event']({ payload: { generation: test.starts.at(-1).generation, message } })
   Object.defineProperty(navigator, 'clipboard', {
     value: {
       async writeText(text) {
@@ -32,7 +35,35 @@ function desktop({ project, config }) {
     metadata: { currentWindow: { label: 'main' } },
     transformCallback: (fn) => callbacks.push(fn) - 1,
     async invoke(command, args = {}) {
+      if (args.kind === 'prompts') {
+        if (args.cwd !== '') throw Error('Presets must not depend on a project')
+        if (command === 'list_claude_files')
+          return Array.from(prompts.keys(), (key) => ({
+            key,
+            name: key.slice(5),
+            path: config + '\\ccg\\prompts\\' + key.slice(5),
+            scope: 'user',
+            exists: true,
+          }))
+        if (command === 'read_claude_file') return prompts.get(args.key)
+        if (command === 'save_claude_file') {
+          if (args.original !== (prompts.get(args.key) ?? null)) throw 'conflict'
+          prompts.set(args.key, args.content)
+          return
+        }
+      }
       switch (command) {
+        case 'plugin:dialog|open':
+          return test.imports
+        case 'import_prompt_file': {
+          const key = 'user/' + args.path.split('\\').pop()
+          if (prompts.has(key)) throw 'conflict'
+          prompts.set(key, 'Imported')
+          return
+        }
+        case 'delete_prompt_file':
+          prompts.delete(args.key)
+          return
         case 'plugin:event|listen':
           events[args.event] = callbacks[args.handler]
           return args.handler
@@ -40,6 +71,7 @@ function desktop({ project, config }) {
           return true
         case 'launch_args':
           return { mode: 'new', cwd: project }
+        case 'read_session':
         case 'take_launches':
         case 'list_sessions':
           return []
@@ -104,9 +136,7 @@ try {
   const draft = 'Keep this draft in the original project'
   const editor = page.locator('.composer textarea')
   await editor.fill(draft)
-  await page.keyboard.press('Control+,')
   const settings = page.locator('.settings')
-  await settings.locator('[data-page="instructions"]').click()
   const dialog = settings.locator('dialog[open]')
   const action = (name) => dialog.getByRole('button', { name, exact: true })
   const open = async () => {
@@ -131,17 +161,262 @@ try {
     assert.ok(block, 'Missing CCG rules block')
     return block[1]
   }
-  const screenshot = async (name) => {
+  const screenshot = async (name, surface = dialog) => {
     if (!process.env.CCG_SCREENSHOTS) return
-    await dialog.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
+    await surface.evaluate((el) =>
+      Promise.allSettled(
+        el
+          .getAnimations({ subtree: true })
+          .filter((a) => a.effect.getTiming().iterations !== Infinity)
+          .map((a) => a.finished),
+      ),
+    )
     await page.screenshot({ path: process.env.CCG_SCREENSHOTS + '/' + name + '.png' })
   }
+
+  // Apply presets to this chat via its title. Ordinary new chat never inherits them.
+  const pen = page.locator('.new-chat')
+  const trigger = page.locator('.prompt-trigger')
+  const picker = page.locator('.picker[role="dialog"]')
+  async function checkTrigger(count) {
+    const read = () =>
+      trigger.evaluate(async (el) => {
+        await Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished))
+        const style = getComputedStyle(el)
+        return {
+          label: el.innerText.trim(),
+          color: style.color,
+          background: style.backgroundColor,
+          arrow: getComputedStyle(el.querySelector('svg')).opacity,
+          width: el.getBoundingClientRect().width,
+        }
+      })
+    await editor.click()
+    const idle = await read()
+    assert.equal(idle.label, count ? 'ex' + count : '')
+    assert.equal(idle.background, 'rgba(0, 0, 0, 0)')
+    assert.equal(idle.arrow, '0')
+    await page.locator('header .caption').hover()
+    assert.equal((await read()).arrow, '1')
+    // The draggable gap between the caption and button must not interrupt hover.
+    const box = await trigger.boundingBox()
+    await page.mouse.move(box.x - 1, box.y + box.height / 2)
+    assert.equal((await read()).arrow, '1')
+    await trigger.hover()
+    const hover = await read()
+    assert.notEqual(hover.color, idle.color)
+    assert.notEqual(hover.background, idle.background)
+    assert.equal(hover.arrow, '1')
+    assert.equal(hover.width, idle.width)
+    await editor.hover()
+    assert.deepEqual(await read(), idle)
+  }
+  async function checkRoll(from, to) {
+    const frame = await trigger.evaluate(async (el) => {
+      const incoming = el.querySelector('.roll-in')
+      const outgoing = el.querySelector('.roll-out')
+      const animations = el.getAnimations({ subtree: true })
+      const frame = {
+        from: outgoing?.dataset.label,
+        to: incoming.textContent,
+        rolling: !!incoming.getAnimations().length,
+      }
+      await Promise.allSettled(animations.map((a) => a.finished))
+      return frame
+    })
+    assert.deepEqual(frame, { from, to, rolling: true })
+  }
+  await pen.click({ button: 'right' })
+  await page.locator('[data-action="new"]').waitFor()
+  assert.equal(await page.locator('[data-action="new-with-prompt"]').count(), 0)
+  await page.keyboard.press('Escape')
+  async function choosePrompt() {
+    await trigger.click()
+    await picker.waitFor()
+  }
+  const button = (name) => settings.getByRole('button', { name, exact: true })
+  const name = '代码 审查.txt'
+  const edit = button('Edit ' + name)
+  const remove = button('Delete ' + name)
+  const pencil = edit.locator('.file-action')
+  const saved = page.locator('.toast[role="status"]').filter({ hasText: /^\s*Saved\s*$/ })
+  async function checkFileActions() {
+    const row = edit.locator('..')
+    const read = () =>
+      row.evaluate(async (el) => {
+        await Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished))
+        const clear = (node) => getComputedStyle(node).backgroundColor === 'rgba(0, 0, 0, 0)'
+        const actions = [...el.querySelectorAll('.file-action')]
+        return {
+          clear: clear(el.querySelector('.file-open')),
+          active: actions.map((node) => !clear(node)),
+          opacity: actions.map((node) => Number(getComputedStyle(node).opacity)),
+          sizes: actions.map((node) => [node.offsetWidth, node.offsetHeight]),
+          width: el.querySelector('.summary').offsetWidth,
+        }
+      })
+    await settings.locator('h1').hover()
+    const idle = await read()
+    assert.deepEqual(idle.opacity, [0, 0])
+    assert.deepEqual(idle.sizes[0], idle.sizes[1])
+    for (const [index, item] of [pencil, remove].entries()) {
+      await item.hover()
+      const hover = await read()
+      assert.ok(hover.clear)
+      assert.deepEqual(hover.active, [index === 0, index === 1])
+      assert.deepEqual(hover.opacity, [1, 1])
+      assert.equal(hover.width, idle.width)
+    }
+  }
+  const back = button('Back to list')
+  await checkTrigger(0)
+  await choosePrompt()
+  await picker.getByText('Manage prompts').click()
+  await button('New prompt').click()
+  await settings.getByRole('textbox', { name: 'Name', exact: true }).fill('代码 审查')
+  await settings.locator('textarea').fill('Review with tests')
+  await button('Save').click()
+  await saved.waitFor()
+  await edit.waitFor()
+  assert.ok(
+    await saved.evaluate(
+      (el) =>
+        el.getBoundingClientRect().bottom <=
+        document.querySelector('header').getBoundingClientRect().bottom,
+    ),
+  )
+  await checkFileActions()
+  await saved.waitFor({ state: 'detached', timeout: 4000 })
+  await edit.click()
+  assert.equal(await settings.locator('textarea').inputValue(), 'Review with tests')
+  await settings.locator('textarea').fill('Prioritize correctness')
+  await button('Save').click()
+  await page.evaluate((name) => {
+    window.fixture.imports = [name, 'Notes.md', 'Style.txt', 'A.txt', 'B.txt', 'C.txt', 'D.txt'].map(
+      (file) => 'C:\\Imports\\' + file,
+    )
+  }, name)
+  await button('Import').click()
+  await settings.getByText(/already exists/).waitFor()
+  await edit.click()
+  assert.equal(await settings.locator('textarea').inputValue(), 'Prioritize correctness')
+  await back.click()
+  await button('Delete D.txt').click()
+  await action('Cancel').click()
+  await closed()
+  await button('Delete D.txt').click()
+  await action('Delete').click()
+  await closed()
+  await button('Delete D.txt').waitFor({ state: 'detached' })
+  await screenshot('prompt-settings', settings)
+  await page.setViewportSize({ width: 440, height: 650 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.locator('html.dark').waitFor()
+  await checkFileActions()
+  await screenshot('prompt-settings-narrow', settings)
+  assert.ok(await settings.locator('.prompt-tools').evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await page.keyboard.press('Escape')
+  await settings.waitFor({ state: 'detached' })
+  assert.equal(await editor.inputValue(), draft)
+  await choosePrompt()
+  const search = picker.getByRole('textbox', { name: 'Search prompts' })
+  await search.waitFor()
+  await screenshot('prompt-picker', picker)
+  await search.fill('notes')
+  await search.press('Escape')
+  assert.equal(await search.inputValue(), '')
+  await search.fill('审查')
+  assert.deepEqual(await picker.locator('.prompts button span').allTextContents(), [name])
+  await search.press('Enter')
+  await checkRoll('', 'ex1')
+  await search.press('Escape')
+  await picker.getByText('Notes.md').click()
+  await checkRoll('ex1', 'ex2')
+  await screenshot('prompt-selected', picker)
+  assert.equal((await fixture()).starts.length, 1)
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => window.fixture.starts.length === 2)
+  const selected = ['user/' + name, 'user/Notes.md']
+  assert.deepEqual((await fixture()).starts.at(-1).promptKeys, selected)
+  assert.equal((await fixture()).starts.at(-1).cwd, project)
+  assert.equal(await trigger.getAttribute('title'), 'System prompts · ' + name + ' · Notes.md')
+  await checkTrigger(2)
+  assert.equal(await editor.inputValue(), draft)
+  assert.deepEqual((await fixture()).turns, [])
+  await screenshot('prompt-chat', trigger)
+  await editor.press('Enter')
+  await page.waitForFunction(() => window.fixture.turns.length === 1)
+  const sent = (await fixture()).turns[0].message
+  assert.deepEqual(sent.message.content, [{ type: 'text', text: draft }])
+  await page.evaluate(() =>
+    window.fixture.receive({ type: 'system', subtype: 'init', session_id: 'same-chat' }),
+  )
+  await choosePrompt()
+  await picker.getByText(name).click()
+  await picker.getByText('Applies when idle').waitFor()
+  await editor.click()
+  await picker.waitFor({ state: 'detached' })
+  assert.equal((await fixture()).starts.length, 2)
+  await page.evaluate((uuid) => {
+    const { receive } = window.fixture
+    const snapshot = { type: 'system', subtype: 'background_tasks_changed' }
+    receive({ ...snapshot, tasks: [{ task_id: 'bg', task_type: 'local_bash', is_backgrounded: true }] })
+    receive({
+      type: 'result',
+      subtype: 'success',
+      session_id: 'same-chat',
+      result: 'Started',
+      user_message_uuids: [uuid],
+    })
+    receive({ ...snapshot, tasks: [] })
+  }, sent.uuid)
+  // No disconnect between the background receipt and Claude's follow-up.
+  assert.equal((await fixture()).starts.length, 2)
+  await page.evaluate(() => {
+    const { receive } = window.fixture
+    receive({ type: 'system', subtype: 'status', status: 'requesting' })
+    receive({ type: 'result', subtype: 'success', session_id: 'same-chat', result: 'Done' })
+  })
+  await page.waitForFunction(() => window.fixture.starts.length === 3)
+  const resumed = (await fixture()).starts.at(-1)
+  assert.equal(resumed.resume, 'same-chat')
+  assert.deepEqual(resumed.promptKeys, ['user/Notes.md'])
+  assert.equal((await fixture()).turns.length, 1)
+  await pen.click()
+  await page.waitForFunction(() => window.fixture.starts.length === 4)
+  assert.deepEqual((await fixture()).starts.at(-1).promptKeys, [])
+  assert.deepEqual((await fixture()).files, [])
+  await page.evaluate(async (cwd) => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    await ui.app.enter(cwd, { id: 'same-chat', cwd, title: 'Test', updated: Date.now() })
+  }, project)
+  await page.waitForFunction(() => window.fixture.starts.length === 5)
+  assert.deepEqual((await fixture()).starts.at(-1).promptKeys, ['user/Notes.md'])
+  assert.equal(await trigger.locator('.roll-out').count(), 0)
+  await page.setViewportSize({ width: 1060, height: 760 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.locator('html.dark').waitFor({ state: 'detached' })
+  await checkTrigger(1)
+  await choosePrompt()
+  await screenshot('prompt-light', picker)
+  await picker.getByText('Clear all').click()
+  await checkRoll('ex1', '')
+  await editor.click()
+  await page.waitForFunction(() => window.fixture.starts.length === 6)
+  assert.deepEqual((await fixture()).starts.at(-1).promptKeys, [])
+  assert.equal((await fixture()).starts.at(-1).resume, 'same-chat')
+  assert.equal((await fixture()).turns.length, 1)
+  console.log('System prompt presets, order, draft, idle reconnect, resume, clear and isolation passed')
+  await page.reload()
+  await editor.fill(draft)
+  await page.keyboard.press('Control+,')
+  await settings.locator('[data-page="instructions"]').click()
 
   // The shared dialog must still protect manual edits in the file editor.
   await settings.getByRole('button', { name: /Create Personal instructions/ }).click()
   const manual = settings.getByRole('textbox', { name: 'CLAUDE.md' })
   await manual.fill('Unsaved rules')
-  const back = settings.getByRole('button', { name: 'Back to list' })
   await back.click()
   await action('Keep editing').click()
   await closed()

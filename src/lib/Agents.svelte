@@ -425,6 +425,7 @@
               <Timeline
                 embedded
                 events={activity}
+                runningCommands={app.runningCommands}
                 lang={app.lang}
                 cwd={app.cwd}
                 busy={row.status === 'running'}

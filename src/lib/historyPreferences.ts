@@ -45,6 +45,47 @@ function sessionIds(key: string) {
 export const { ids: pinnedSessions, set: setPinned } = sessionIds('cf:pinnedSessions')
 export const { ids: archivedSessions, set: setArchived } = sessionIds('cf:archivedSessions')
 
+// Only store preset keys. Each CLI connection reads the current files on disk.
+const promptPrefix = 'cf:systemPrompts:'
+
+export function readSystemPrompts(id: string): string[] {
+  if (!isSavedSession(id)) return []
+  try {
+    const keys: unknown = JSON.parse(localStorage.getItem(promptPrefix + id) || '[]')
+    if (Array.isArray(keys) && keys.every((k) => typeof k === 'string' && k.startsWith('user/')))
+      return [...new Set<string>(keys)]
+  } catch {
+    // A damaged preference must not block access to the chat.
+  }
+  return []
+}
+
+export function saveSystemPrompts(id: string, keys: string[]) {
+  if (!isSavedSession(id)) return
+  const key = promptPrefix + id
+  try {
+    if (keys.length) localStorage.setItem(key, JSON.stringify(keys))
+    else localStorage.removeItem(key)
+  } catch (error) {
+    console.warn('Could not persist system prompts', error)
+  }
+}
+
+// Closed chats must not pick up a different file imported under the same name.
+export function forgetSystemPrompt(key: string) {
+  try {
+    for (const entry of Object.keys(localStorage)) {
+      if (!entry.startsWith(promptPrefix)) continue
+      const id = entry.slice(promptPrefix.length)
+      const keys = readSystemPrompts(id)
+      const kept = keys.filter((item) => item !== key)
+      if (kept.length !== keys.length) saveSystemPrompts(id, kept)
+    }
+  } catch (error) {
+    console.warn('Could not clear system prompt preferences', error)
+  }
+}
+
 export function readHistory(raw: string | null) {
   let mode: HistoryMode = 'projects'
   // Older preferences predate the archive. Start it closed without folding any projects.

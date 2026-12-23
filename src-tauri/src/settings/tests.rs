@@ -178,12 +178,107 @@ fn only_whitelisted_identities_can_access_files() {
         "project/AUX.md",
         "local/SKILL.md",
     ] {
-        for kind in [Kind::Instructions, Kind::Memory, Kind::Skills] {
+        for kind in [
+            Kind::Instructions,
+            Kind::Memory,
+            Kind::Skills,
+            Kind::Prompts,
+        ] {
             assert!(roots.save(kind, key, None, "oops").is_err(), "{key}");
         }
     }
     assert!(!roots.config.exists());
     assert!(!roots.memory.unwrap().exists());
+}
+
+#[test]
+fn prompt_presets_are_personal_files_and_do_not_touch_claude_md() {
+    let temp = Temp::new();
+    let mut roots = temp.roots();
+    roots.project = None;
+    let kind = Kind::Prompts;
+    assert!(roots.list(kind).unwrap().is_empty());
+    assert!(!roots.config.exists());
+    let key = "user/代码 审查 & 样例.txt";
+    roots.save(kind, key, None, "first").unwrap();
+    roots
+        .save(kind, key, Some("first"), "private text")
+        .unwrap();
+    roots.save(kind, "user/简洁.MD", None, "second").unwrap();
+    let dir = roots.config.join("ccg").join("prompts");
+    fs::write(dir.join("ignore.json"), "{}").unwrap();
+    let items = roots.list(kind).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.exists && i.scope == "user"));
+    assert!(!serde_json::to_string(&items)
+        .unwrap()
+        .contains("private text"));
+    assert_eq!(roots.load(kind, key).unwrap(), "private text");
+    assert!(!roots.config.join("CLAUDE.md").exists());
+    for invalid in [
+        "project/test.md",
+        "user/../outside.txt",
+        "user/secret.json",
+        "user/nul.txt",
+    ] {
+        assert!(roots.target(kind, invalid).is_err());
+    }
+    fs::remove_file(dir.join("代码 审查 & 样例.txt")).unwrap();
+    assert_eq!(roots.load(kind, key).unwrap_err(), "not_found");
+}
+
+#[test]
+fn system_prompts_load_in_order_and_require_every_file() {
+    assert_eq!(system_prompt(&[]).unwrap(), None);
+    assert_eq!(
+        system_prompt(&["user/../invalid.md".into()]).unwrap_err(),
+        "prompt_unavailable"
+    );
+    let temp = Temp::new();
+    let roots = temp.roots();
+    let dir = roots.config.join(PROMPTS);
+    fs::create_dir_all(&dir).unwrap();
+    let keys = ["user/b.md".into(), "user/a.txt".into()];
+    fs::write(dir.join("b.md"), "\u{feff}一\r\n二\r\n").unwrap();
+    let file = dir.join("a.txt");
+    assert_eq!(roots.join_prompts(&keys).unwrap_err(), "not_found");
+    fs::write(&file, " \r\n").unwrap();
+    assert_eq!(roots.join_prompts(&keys).unwrap_err(), "empty_prompt");
+    fs::write(&file, "  indented").unwrap();
+    assert_eq!(roots.join_prompts(&keys).unwrap(), "一\n二\n\n  indented");
+    fs::write(&file, "x".repeat(files::MAX_BYTES - "一\n二".len())).unwrap();
+    assert_eq!(roots.join_prompts(&keys).unwrap_err(), "too_large");
+}
+
+#[test]
+fn imported_prompts_are_independent_nonempty_utf8_copies_without_overwrites() {
+    let temp = Temp::new();
+    let roots = temp.roots();
+    let source = temp.0.join("Notes.TXT");
+    let key = "user/Notes.TXT";
+    let content = "\u{feff}一\r\n二\r\n";
+    fs::write(&source, content).unwrap();
+    roots.import_prompt(&source).unwrap();
+    fs::write(&source, "changed").unwrap();
+    assert_eq!(roots.import_prompt(&source).unwrap_err(), "conflict");
+    let path = roots.target(Kind::Prompts, key).unwrap().path;
+    assert_eq!(fs::read_to_string(&path).unwrap(), content);
+    assert_eq!(roots.load(Kind::Prompts, key).unwrap(), "一\n二\n");
+    let other = temp.0.join("Other.md");
+    fs::write(&other, "\u{feff}\t\n").unwrap();
+    assert_eq!(roots.import_prompt(&other).unwrap_err(), "empty_prompt");
+    fs::write(&other, [0xff]).unwrap();
+    assert_eq!(roots.import_prompt(&other).unwrap_err(), "not_utf8");
+    assert!(roots
+        .save(Kind::Prompts, "user/empty.txt", None, " ")
+        .is_err());
+    let alias = temp.0.join("alias.txt");
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(roots.import_prompt(&alias).is_err());
+    assert!(roots.load(Kind::Prompts, key).is_err());
+    assert!(files::recycle(&path).is_err());
+    assert!(path.exists());
+    assert!(roots.list(Kind::Prompts).unwrap().is_empty());
 }
 
 #[test]

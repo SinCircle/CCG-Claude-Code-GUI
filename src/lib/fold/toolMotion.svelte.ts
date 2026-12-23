@@ -61,13 +61,18 @@ export function toolMotion(slot: HTMLElement, read: () => Caption | undefined) {
       clearSize()
       return
     }
-    const roll = prior.id !== next.id && (!rise || Number(rise.currentTime) >= 110)
+    const roll = prior.id !== next.id && (!rise || !next.label || Number(rise.currentTime) >= 110)
     const start = roll && rise ? getComputedStyle(incoming) : undefined
     const transform = start?.transform || 'translateY(0)'
     const opacity = start?.opacity || '1'
     clearSize()
     const target = slot.getBoundingClientRect().width
-    if ((width > 0 || !prior.label) && target > 0 && Math.abs(width - target) > 0.5) {
+    // Empty labels enter and leave at zero width. Hidden nonempty ones have no layout to animate.
+    if ((prior.label && !width) || (next.label && !target)) {
+      clearRoll()
+      return
+    }
+    if (Math.abs(width - target) > 0.5) {
       // Soften the moving edge only while there is text to uncover.
       const full = '100% 100%, calc(100% + 10px) 100%'
       const edge = '100% 100%, 100% 100%'
@@ -80,7 +85,7 @@ export function toolMotion(slot: HTMLElement, read: () => Caption | undefined) {
         if (event.target === resize) clearSize()
       }
     }
-    if (!roll || !prior.label || !width || !target) return
+    if (!roll) return
     clearRoll()
     // Generated content keeps the outgoing caption out of selection,
     // the accessible name and the button's textContent.

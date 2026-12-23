@@ -182,7 +182,7 @@ fn control(session: &Session, events: &Receiver<Value>, request: Value) -> Value
 
 fn start(command: Command) -> (Session, Receiver<Value>) {
     let (tx, events) = mpsc::channel();
-    let session = launch(command, Arc::new(()), move |msg| {
+    let session = launch(command, Arc::new(()), None, move |msg| {
         let _ = tx.send(msg);
     })
     .unwrap();
@@ -463,7 +463,7 @@ fn concurrent_generations_are_isolated_and_reaped() {
 
     let bridge = Bridge::default();
     let (tx, events) = mpsc::channel::<CliEvent>();
-    let spawn = |generation, label: &str| {
+    let spawn = |generation, label: &str, prompt: Option<&str>| {
         let mut command = Command::new(env::current_exe().unwrap());
         command
             .args([
@@ -473,9 +473,14 @@ fn concurrent_generations_are_isolated_and_reaped() {
             ])
             .env(LABEL, label);
         let tx = tx.clone();
-        bridge.start(generation, command, move |event| {
-            let _ = tx.send(event);
-        })
+        bridge.start(
+            generation,
+            command,
+            prompt.map(str::to_owned),
+            move |event| {
+                let _ = tx.send(event);
+            },
+        )
     };
     let receive = |generation, kind: &str| loop {
         let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -486,11 +491,18 @@ fn concurrent_generations_are_isolated_and_reaped() {
         assert_eq!(event.message["type"], kind);
         break event.message;
     };
-    let start_worker = |generation, label: &str| {
-        spawn(generation, label).unwrap();
+    let start_worker = |generation, label: &str, prompt: Option<&str>| {
+        spawn(generation, label, prompt).unwrap();
         let init = receive(generation, "echo");
         assert_eq!(init["worker"], label);
         assert_eq!(init["input"]["request_id"], "ccg-init");
+        let request = match prompt {
+            Some(text) => {
+                json!({"subtype": "initialize", "appendSystemPrompt": text, "systemPromptSnapshot": false})
+            }
+            None => json!({"subtype": "initialize"}),
+        };
+        assert_eq!(init["input"]["request"], request);
     };
     let echo = |generation, label: &str, input: &str| {
         bridge.send(generation, json!(input)).unwrap();
@@ -499,9 +511,9 @@ fn concurrent_generations_are_isolated_and_reaped() {
         assert_eq!(event["input"], input);
     };
 
-    start_worker(1, "first");
-    start_worker(2, "second");
-    assert!(spawn(1, "duplicate").is_err());
+    start_worker(1, "first", Some("一\n\n二"));
+    start_worker(2, "second", None);
+    assert!(spawn(1, "duplicate", None).is_err());
     assert!(bridge.send(999, Value::Null).is_err());
     bridge.stop_one(999);
     echo(2, "second", "background");
@@ -510,13 +522,13 @@ fn concurrent_generations_are_isolated_and_reaped() {
     bridge.stop_one(1);
     bridge.stop_one(1);
     assert!(bridge.send(1, Value::Null).is_err());
-    start_worker(1, "new");
+    start_worker(1, "new", None);
     echo(2, "second", "still active");
     bridge.send(2, json!("quit")).unwrap();
     assert!(receive(2, "ccg_exit")["error"].is_null());
     assert!(bridge.send(2, Value::Null).is_err());
     echo(1, "new", "survived");
-    start_worker(3, "third");
+    start_worker(3, "third", Some("third only"));
     bridge.stop();
     assert!(bridge.0.lock().unwrap().is_empty());
     assert!(bridge.send(1, Value::Null).is_err());

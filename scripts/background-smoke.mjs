@@ -236,20 +236,26 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   // The folder replaces all hidden activity with a single, synchronized spinner.
   const folder = history.locator('.project .folder[title=' + JSON.stringify(cwd) + ']')
   const projectSpin = folder.locator('.state.running .spin')
+  const create = folder.locator('..').locator('.create')
   const runningRight = await stateX(parked)
+  assert.equal(await create.evaluate((el) => el.getBoundingClientRect().right), runningRight)
   assert.equal(await projectSpin.count(), 0)
   await folder.click()
   await parked.waitFor({ state: 'detached' })
   await projectSpin.waitFor()
   assert.equal(await stateX(folder), runningRight)
   assert.equal(await history.locator('.state.running').count(), 1)
+  await create.hover()
   assert.ok(
     await projectSpin.evaluate((el) => {
       const action = el.closest('.project').querySelector('.create')
+      const { x, y, width, height } = action.getBoundingClientRect()
       return (
         el.getAnimations()[0]?.startTime === 0 &&
-        getComputedStyle(action).opacity === '1' &&
-        action.getBoundingClientRect().right <= el.closest('.state').getBoundingClientRect().left
+        el.checkVisibility({ opacityProperty: true }) &&
+        !action.querySelector('svg') &&
+        document.elementFromPoint(x + width / 2, y + height / 2) === action &&
+        x + width === el.closest('.state').getBoundingClientRect().right
       )
     }),
   )

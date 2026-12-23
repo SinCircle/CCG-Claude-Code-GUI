@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   archiveGroup,
   archivedSessions,
+  forgetSystemPrompt,
   pinGroup,
   pinnedSessions,
   readHistory,
   readSessionIds,
+  readSystemPrompts,
   rememberHistory,
+  saveSystemPrompts,
   setArchived,
   setPinned,
 } from './historyPreferences'
@@ -14,6 +17,32 @@ import { historyPage, historyRows } from './historyRows'
 import { search } from './claude'
 
 describe('history sidebar', () => {
+  it('detaches a deleted preset from closed chats without disturbing other preferences', () => {
+    const store: Record<string, string> = { 'cf:systemPrompts:bad': '{', 'cf:theme': 'dark' }
+    vi.stubGlobal(
+      'localStorage',
+      Object.assign(store, {
+        getItem: (k: string) => store[k],
+        setItem: (k: string, value: string) => (store[k] = value),
+        removeItem: (k: string) => delete store[k],
+      }),
+    )
+    try {
+      const key = 'user/审查.md'
+      saveSystemPrompts('one', [key])
+      saveSystemPrompts('two', ['user/Z.txt', key, 'user/A.txt'])
+      saveSystemPrompts('three', ['user/审查.md.txt'])
+      forgetSystemPrompt(key)
+      expect(store['cf:systemPrompts:one']).toBeUndefined()
+      expect(readSystemPrompts('two')).toEqual(['user/Z.txt', 'user/A.txt'])
+      expect(readSystemPrompts('three')).toEqual(['user/审查.md.txt'])
+      expect(store['cf:systemPrompts:bad']).toBe('{')
+      expect(store['cf:theme']).toBe('dark')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('folds idle chats and whole projects only after three full days', () => {
     const now = Date.UTC(2026, 11, 19)
     const cutoff = now - 72 * 3600000

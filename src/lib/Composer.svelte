@@ -955,7 +955,7 @@
     </div>
   {/if}
   {#if !app.started}
-    <div class="shelf-slot" out:disclose>
+    <div class="shelf-slot" out:surface={'hint'}>
       <div class="shelf">
         <button
           data-menu="project"
@@ -1101,9 +1101,10 @@
   .shelf-slot {
     display: flow-root;
   }
-  .shelf-slot:global([inert]) .shelf {
-    opacity: 0;
-    transition: opacity 145ms var(--ease-out);
+  /* Release the shelf's layout space as the first message takes its place. */
+  .shelf-slot:global([inert]) {
+    position: absolute;
+    inset: auto 0 100%;
   }
   .shelf {
     display: flex;

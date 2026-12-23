@@ -49,6 +49,7 @@ impl Bridge {
         &self,
         generation: u32,
         command: Command,
+        prompt: Option<String>,
         emit: impl Fn(CliEvent) + Clone + Send + 'static,
     ) -> Result<(), String> {
         let mut sessions = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -59,7 +60,7 @@ impl Bridge {
         let identity = Arc::new(());
         // Register before any worker can route its first message, including
         // an immediate startup failure. Do not own the registry from a worker.
-        let session = launch(command, identity.clone(), move |message| {
+        let session = launch(command, identity.clone(), prompt, move |message| {
             let Some(registry) = registry.upgrade() else {
                 return;
             };
@@ -273,7 +274,7 @@ pub fn start_landing_cli(
     std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
     let command = landing_command(&cwd)?;
     let path = PathBuf::from(command.get_program());
-    state.start(generation, command, move |event| {
+    state.start(generation, command, None, move |event| {
         let _ = app.emit("cli-event", event);
     })?;
     Ok(path)
@@ -291,6 +292,7 @@ pub fn start_cli(
     model: Option<String>,
     permission: Option<String>,
     effort: Option<String>,
+    prompt_keys: Option<Vec<String>>,
     generation: u32,
 ) -> Result<(), String> {
     let mut command = cli_command(
@@ -306,7 +308,8 @@ pub fn start_cli(
         resume_at.as_deref(),
         fork.unwrap_or(false),
     )?;
-    state.start(generation, command, move |event| {
+    let prompt = crate::settings::system_prompt(prompt_keys.as_deref().unwrap_or_default())?;
+    state.start(generation, command, prompt, move |event| {
         let _ = app.emit("cli-event", event);
     })
 }
@@ -324,6 +327,7 @@ pub fn stop_cli(state: State<'_, Bridge>, generation: u32) {
 fn launch(
     mut command: Command,
     identity: Arc<()>,
+    prompt: Option<String>,
     emit: impl Fn(Value) + Clone + Send + 'static,
 ) -> io::Result<Session> {
     let startup = compat::Startup::capture(&command);
@@ -342,14 +346,17 @@ fn launch(
         job: job.clone(),
         identity,
     };
-    session
-        .tx
-        .send(json!({
-            "type": "control_request",
-            "request_id": "ccg-init",
-            "request": {"subtype": "initialize"}
-        }))
-        .expect("the receiver is still local");
+    let mut init = json!({
+        "type": "control_request",
+        "request_id": "ccg-init",
+        "request": {"subtype": "initialize"}
+    });
+    if let Some(text) = prompt {
+        // A resumed session's cached system prompt can hide the new instructions.
+        init["request"]["systemPromptSnapshot"] = Value::Bool(false);
+        init["request"]["appendSystemPrompt"] = Value::String(text);
+    }
+    session.tx.send(init).expect("the receiver is still local");
 
     // A long image or a blocked CLI must not block Tauri's UI thread.
     let send_error = emit.clone();

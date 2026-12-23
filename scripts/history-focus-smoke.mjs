@@ -66,15 +66,37 @@ await desktopSmoke(async ({ page }) => {
   assert.ok(await focused(search))
   await area.focus()
   assert.ok(await focused(area))
-  await press('Control+h')
 
-  // Cover both editors even when side chat is expanded.
+  // Opening the panel must leave docked history visible and interactive,
+  // including when the panel expands over the rest of the workspace.
   await resize(1024)
   await press('Control+b')
   await side.fill('侧聊草稿')
+  const checkPanels = async () => {
+    await page.locator('.layout:not(.overlay) .history').waitFor()
+    await page.waitForFunction(() => {
+      const nav = document.querySelector('.history').getBoundingClientRect()
+      const pane = document.querySelector('aside')
+      const right = pane.getBoundingClientRect()
+      const chat = document.querySelector('.surface').getBoundingClientRect()
+      return (
+        Math.abs(right.right - innerWidth) < 1 &&
+        Math.abs(nav.right - chat.left) < 1 &&
+        Math.abs(right.left - (pane.classList.contains('expanded') ? nav.right : chat.right)) < 1 &&
+        !pane.closest('[inert]')
+      )
+    })
+    await search.focus()
+    assert.ok(await focused(search))
+    await side.focus()
+    assert.ok(await focused(side))
+  }
+  await checkPanels()
   await page.locator('aside .expand-panel').click()
-  await side.focus()
-  await press('Control+h')
+  await checkPanels()
+
+  // Only a narrow-window drawer covers both editors.
+  await resize(799)
   await page.locator('.history .searchbox input:focus').waitFor()
   await side.evaluate((el) => el.focus())
   assert.ok(await focused(search))

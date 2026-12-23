@@ -38,10 +38,11 @@ npm run desktop
 - `node scripts/copy-smoke.mjs` 在无头 Edge 中使用内存剪贴板检查图片、PDF 画布、选文、命令、长输出和报错信息的右键复制。
 - `node scripts/table-layout-smoke.mjs` 检查不同窗口宽度下的表格、消息与输入框对齐，以及输入框增高后的滚动位置。
 - `node scripts/segments-smoke.mjs` 逐帧检查分段控件的滑动、最终对齐与减少动画设置。
+- `node scripts/send-smoke.mjs` 在无头 Edge 中检查主聊和侧聊的消息气泡是否直接显示，覆盖编辑重发、带图发送、首次滚动、慢回执与失败恢复。
 - `node scripts/side-chat-motion-smoke.mjs` 验证侧聊新回答的分段呈现及历史回答的直接显示。
 - `node scripts/project-model-smoke.mjs` 验证模型与推理强度的独立选择、Max 回退处理，以及跨项目切换、历史会话和空闲重连时的生效值。
 - `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。
-- `node scripts/instructions-smoke.mjs` 在无头 Edge 中模拟剪贴板和会话，检查提示词、目录信任、失败重试及草稿保留。
+- `node scripts/instructions-smoke.mjs` 在无头 Edge 中模拟剪贴板、文件和会话，检查系统提示词管理、标题菜单多选、空闲时重连、会话隔离、CCG 适配指令、目录信任、失败重试及草稿保留。
 - `node scripts/app-update-smoke.mjs` 在无头 Edge 中模拟窗口焦点、更新接口和时钟，检查任务栏标题、下载进度、后台会话、草稿、空闲计时与重启选择。
 - `.\scripts\msvc.cmd cargo test --manifest-path src-tauri/Cargo.toml app_update::tests::verify_github_release -- --ignored` 下载公开的稳定版到内存，验证发布信息和文件摘要，不安装或运行。
 

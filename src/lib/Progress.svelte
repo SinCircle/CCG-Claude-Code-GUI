@@ -3,6 +3,7 @@
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   import { count } from './claude'
+  import { idleSeconds } from './streamProgress'
   let { standalone = false }: { standalone?: boolean } = $props()
   let now = $state(Date.now())
   let tokens = $state(0)
@@ -16,8 +17,15 @@
       tokens = current.value
       if (current.moving) frame = requestAnimationFrame(render)
     }
-    const unsubscribe = counter.subscribe(() => {
-      if (!frame) frame = requestAnimationFrame(render)
+    const unsubscribe = counter.subscribe((reset) => {
+      // A queued turn can start in the middle of the previous count animation.
+      if (reset) {
+        cancelAnimationFrame(frame)
+        frame = 0
+        tokens = 0
+      } else if (frame) return
+      else frame = requestAnimationFrame(render)
+      now = Date.now()
     })
     render()
     return () => {
@@ -29,27 +37,30 @@
     void now
     return app.progress.snapshot()
   })
-  const duration = $derived(Math.max(0, Math.floor((now - sample.started) / 1000)))
-  // Compaction and foreground commands can legitimately produce no stream
-  // frames until they return. Detached work does not block the next reply.
-  const quiet = $derived(
-    app.activity === 'compacting' || app.runningCommands.some((command) => !command.background)
-      ? 0
-      : app.progress.quietSeconds(now),
+  const { elapsed: duration, quiet } = $derived(
+    app.progress.timing(
+      now,
+      app.activity === 'compacting' || app.foregroundCommand || !!app.retry || app.stopping,
+    ),
   )
   const total = $derived(tokens ? count(tokens) + ' tokens' : '')
   const elapsed = $derived(
-    duration >= 1 && !(quiet >= 10 && quiet === duration)
+    duration >= 1
       ? (duration >= 60 ? Math.floor(duration / 60) + 'm ' : '') + (duration % 60) + 's'
       : '',
   )
-  const idle = $derived(quiet >= 10 ? t(quiet + ' 秒无新输出', 'No output for ' + quiet + 's') : '')
+  const idle = $derived(
+    quiet >= idleSeconds ? t(quiet + ' 秒无新输出', 'No output for ' + quiet + 's') : '',
+  )
   const label = $derived([total, elapsed, idle].filter(Boolean).join(' · '))
   onMount(() => {
-    const timer = window.setInterval(() => {
-      now = Date.now()
-    }, 500)
-    return () => clearInterval(timer)
+    const refresh = () => (now = Date.now())
+    const timer = window.setInterval(refresh, 500)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   })
 </script>
 
@@ -61,13 +72,12 @@
       : label}
     aria-live="off"
   >
-    {#if total}<span>{standalone ? '' : '· '}{total}</span>{/if}
-    {#if elapsed}<span class:optional={!!idle}>{standalone && !total ? '' : '· '}{elapsed}</span>{/if}
+    {#if !standalone}·{/if}
+    {#if total}<span>{total}{elapsed || idle ? ' ·' : ''}</span>{/if}
+    {#if elapsed}<span class:optional={!!idle}>{elapsed}{idle ? ' ·' : ''}</span>{/if}
     {#if idle}
-      <span class="full">{standalone && !total && !elapsed ? '' : '· '}{idle}</span>
-      <span class="short">
-        {standalone && !total && !elapsed ? '' : '· '}{t(quiet + '秒无输出', quiet + 's idle')}
-      </span>
+      <span class="full">{idle}</span>
+      <span class="short">{t(quiet + '秒无输出', quiet + 's idle')}</span>
     {/if}
   </span>
 {/if}

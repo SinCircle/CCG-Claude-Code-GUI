@@ -194,6 +194,8 @@ fn main() {
             settings::prepare_instruction_directory,
             settings::read_claude_file,
             settings::save_claude_file,
+            settings::import_prompt_file,
+            settings::delete_prompt_file,
             history::project_files,
             bridge::start_cli,
             bridge::start_landing_cli,

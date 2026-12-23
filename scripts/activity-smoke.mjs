@@ -447,6 +447,22 @@ try {
   const inspect = thread.locator('.tool-row .inspect[aria-label="View background command"]')
   await inspect.first().waitFor()
   assert.equal(await inspect.count(), 2)
+  async function checkShellMotion(bash, powershell) {
+    const moving = await thread
+      .locator('.tool-row svg.tool-icon')
+      .evaluateAll((icons) =>
+        Object.fromEntries(
+          icons.map((icon) => [
+            icon.dataset.tool,
+            icon
+              .getAnimations({ subtree: true })
+              .some((a) => a.playState === 'running' && a.effect.getTiming().iterations === Infinity),
+          ]),
+        ),
+      )
+    assert.deepEqual(moving, { Bash: bash, PowerShell: powershell })
+  }
+  await checkShellMotion(true, true)
   await inspect.first().click()
   const output = page.locator('#view-tasks [data-job="job-Bash"] .job-output')
   assert.equal(await output.innerText(), 'Output for job-Bash')
@@ -460,10 +476,19 @@ try {
   await worked.waitFor()
   await thread.locator('.fold-body').waitFor({ state: 'detached' })
   assert.equal(await worked.innerText(), 'Worked for 5s · 2 background commands running')
+  await worked.click()
+  await thread
+    .locator('.process-body')
+    .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+  await checkShellMotion(true, true)
   await shellCount(1)
+  await checkShellMotion(true, false)
   assert.equal(await worked.innerText(), 'Worked for 5s · 1 background command running')
   await shellCount(0)
+  await checkShellMotion(false, false)
   assert.equal(await worked.innerText(), 'Worked for 5s')
+  await worked.click()
+  await thread.locator('.fold-body').waitFor({ state: 'detached' })
 
   // The CLI also tracks foreground PowerShell commands as local_bash.
   // Advance the wall clock only, leaving real paint and progress timers running.
@@ -516,16 +541,15 @@ try {
     await page.locator('#view-tasks [data-job="scan"] .job-output').innerText(),
     'Output for scan',
   )
-  await send(
-    { type: 'system', subtype: 'task_notification', ...command, status: 'completed' },
-    {
-      type: 'user',
-      message: { content: [{ type: 'tool_result', tool_use_id: command.tool_use_id, content: 'Done' }] },
-    },
-  )
+  await send({ type: 'system', subtype: 'task_notification', ...command, status: 'completed' })
   await foreground.waitFor({ state: 'detached' })
+  await checkProgress(66)
+  await send({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: command.tool_use_id, content: 'Done' }] },
+  })
   await checkProgress(74)
-  await checkProgress(75, true)
+  await checkProgress(76, true)
   await send(status('compacting'))
   await tools.filter({ hasText: 'Compacting…' }).waitFor()
   await checkProgress(140)
@@ -533,6 +557,35 @@ try {
   await tools.filter({ hasText: 'Compacting…' }).waitFor({ state: 'hidden' })
   await checkProgress(149)
   await checkProgress(150, true)
+
+  // The request heartbeat normally comes a fraction of a second after Send.
+  // Sample both sides of each rounded second without waiting for a real network stall.
+  await send({ type: 'result', subtype: 'success', result: 'Done' })
+  await at(160)
+  await send({ type: 'user', message: { content: 'Another question' } }, status('requesting'))
+  await at(160.3)
+  await send(status('requesting'))
+  const row = thread.locator('.status .progress')
+  const widths = []
+  for (const ms of [17100, 17600, 18100, 18600]) {
+    await at(160 + ms / 1000)
+    // Let one real timer tick at the fixed time, even for unchanged idle seconds.
+    await page.waitForTimeout(560)
+    const seconds = Math.floor((ms - 300) / 1000)
+    assert.equal(await row.getAttribute('title'), 'No output for ' + seconds + 's')
+    widths.push(await row.evaluate((el) => el.offsetWidth))
+  }
+  assert.equal(new Set(widths).size, 1, 'Elapsed time flickered between adjacent idle ticks')
+  await page.setViewportSize({ width: 440, height: 740 })
+  await send(status('tool_running'))
+  await at(190)
+  // The stage label is debounced independently of the progress timer.
+  await thread.locator('.status > .ellipsis').waitFor({ state: 'detached', timeout: 3000 })
+  await row.filter({ hasText: '11s idle' }).waitFor({ timeout: 3000 })
+  assert.equal((await row.innerText()).trim(), '11s idle')
+  await send({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 429 })
+  await thread.locator('.status').filter({ hasText: 'Retrying' }).waitFor()
+  assert.equal(await row.getAttribute('title'), '30s')
   assert.deepEqual(errors, [])
   console.log('Activity transitions, narrow layout, command states and idle timing passed')
 } finally {

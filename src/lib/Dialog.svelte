@@ -218,7 +218,7 @@
         <div class="end">
           <button class="soft" onclick={close}>{t('取消', 'Cancel')}</button><button
             class="primary"
-            disabled={app.fork || app.busy}
+            disabled={!app.canEnterNative}
             onclick={() => app.native()}
           >
             {t('进入原生模式', 'Open native mode')}
