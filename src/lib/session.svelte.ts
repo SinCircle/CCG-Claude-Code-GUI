@@ -365,7 +365,7 @@ class Workspace {
     const w = [this, ...parked].find((w) => w.rowId === id)
     if (!w) return ''
     if (w.waitingForInput) return 'review'
-    if (w.notice === 'action' || w.error) return 'check'
+    if (w.notice === 'action' || w.sessionError) return 'check'
     if (w.running) return 'running'
     if (w.notice === 'done') return 'done'
     if (w.historyDraft) return 'draft'
@@ -399,7 +399,15 @@ class Workspace {
   loading = $state(false)
   panel = $state<Panel>('')
   settingsPage: 'general' | 'prompts' = 'general'
-  error = $state('')
+  private sessionError = $state('')
+  private fileHint = $state('')
+  get error() {
+    return this.sessionError || this.fileHint
+  }
+  set error(message: string) {
+    this.sessionError = message
+    this.fileHint = ''
+  }
   setupHint = $state(false)
   key = $state(0)
   generation = 0
@@ -501,6 +509,11 @@ class Workspace {
     delete this.selection.initial
     return preview
   }
+  private documentFailure(reason: unknown, message = documentError(reason)) {
+    // A stale file link needs feedback, but doesn't require attention in history.
+    if (reason === 'not_found') this.fileHint = message
+    else this.fail(message)
+  }
   async openDocument(path: string, line?: number) {
     const initial = documentAction(path)
     if (initial === 'directory') return this.openDirectory(path)
@@ -519,7 +532,7 @@ class Workspace {
     } catch (reason) {
       if (seq !== this.documentSeq || this !== active) return
       if (reason === 'read_failed' || reason === 'access_denied') return this.revealDocument(path)
-      this.fail(documentError(reason))
+      this.documentFailure(reason)
     }
   }
   private async openDirectory(path: string) {
@@ -535,9 +548,12 @@ class Workspace {
     const seq = ++this.documentSeq
     try {
       await invoke('reveal_document', { path, cwd: this.cwd })
-    } catch {
+    } catch (reason) {
       if (seq !== this.documentSeq || this !== active) return
-      this.fail(t('无法定位文件，请确认路径仍然有效。', 'Could not locate this file. Check the path.'))
+      this.documentFailure(
+        reason,
+        t('无法定位文件，请确认路径仍然有效。', 'Could not locate this file. Check the path.'),
+      )
     }
   }
   async openExternal(path: string) {
@@ -547,7 +563,7 @@ class Workspace {
     } catch (reason) {
       if (seq !== this.documentSeq || this !== active) return
       if (reason === 'open_failed') return this.revealDocument(path)
-      this.fail(documentError(reason))
+      this.documentFailure(reason)
     }
   }
   sideTabs = $state<SideTab[]>([])

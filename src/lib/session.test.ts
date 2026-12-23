@@ -46,6 +46,43 @@ it('opens folder links directly in Explorer and preserves normal document action
   expect(app.side).toBe('')
 })
 
+it('shows missing file feedback without replacing the chat status', async () => {
+  const app = await chat()
+  vi.mocked(invoke).mockRejectedValue('not_found')
+  await app.openDocument('missing.md')
+  expect(app.error).toBe('File not found. Check the path.')
+  expect(app.sessionState(app.id)).toBe('')
+  app.error = ''
+  expect(app.error).toBe('')
+
+  app.busy = true
+  await app.openDocument('missing.mp4')
+  expect(app.error).toBe('File not found. Check the path.')
+  expect(app.sessionState(app.id)).toBe('running')
+  app.busy = false
+  app.notice = 'action'
+  await app.revealDocument('missing.md')
+  expect(app.error).toContain('Could not locate')
+  expect(app.sessionState(app.id)).toBe('check')
+  app.notice = ''
+  expect(app.sessionState(app.id)).toBe('')
+})
+
+it('keeps other document failures and unrelated errors visible in history', async () => {
+  const app = await chat()
+  vi.mocked(invoke).mockRejectedValueOnce('invalid_path')
+  await app.openDocument('unavailable.md')
+  expect(app.sessionState(app.id)).toBe('check')
+  vi.mocked(invoke).mockRejectedValueOnce('not_found')
+  await app.openDocument('missing.md')
+  expect(app.error).toBe('Only local files are supported.')
+  expect(app.sessionState(app.id)).toBe('check')
+  app.error = ''
+  expect(app.error).toBe('')
+  app.fail('not_found')
+  expect(app.sessionState(app.id)).toBe('check')
+})
+
 it('updates and clears the line target when reopening a document', async () => {
   const app = await chat()
   const path = '文档/笔记.tex'
