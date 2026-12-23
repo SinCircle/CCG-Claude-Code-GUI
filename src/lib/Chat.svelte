@@ -66,6 +66,10 @@
   )
   const retrying = $derived(!override && app.status !== 'starting' && !!app.retry)
   const priority = $derived(override || (retrying ? app.retry : ''))
+  const clock = $derived(
+    app.busy && !priority && !app.foregroundCommand ? app.progress.clock : undefined,
+  )
+  const waiting = $derived($clock?.phase === 'waiting')
   // Claude emits short transitions between requesting, streaming and tools.
   // Keep one label across those frames. Priority messages bypass the delay.
   let stage = $state('requesting')
@@ -208,13 +212,13 @@
                 {#if showStatus}
                   <div class="status" class:reporting role="status" out:leaveStatus>
                     <ReplyStatus
-                      stage={reporting ? 'reporting' : stage}
+                      stage={waiting ? 'waiting' : reporting ? 'reporting' : stage}
                       priority={app.status === 'starting'
                         ? t('正在连接 Claude Code…', 'Connecting to Claude Code…')
                         : priority}
                       {retrying}
                     >
-                      {#snippet children(standalone)}<Progress {standalone} />{/snippet}
+                      {#snippet children(standalone)}<Progress {standalone} {waiting} />{/snippet}
                     </ReplyStatus>
                   </div>
                 {/if}

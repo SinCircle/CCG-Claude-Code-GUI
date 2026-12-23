@@ -9,7 +9,7 @@ import {
   setPinned,
 } from './historyPreferences'
 import { promptLabel } from './mentions'
-import { forgetImageNames, imageNames, rememberImageNames } from './imageNames'
+import { forgetImageNames, imageNames, imagePaths, rememberImageNames } from './imageNames'
 import { documentAction, type Preview } from './documentTypes'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -1780,11 +1780,16 @@ class Workspace {
       setArchived(this.id, false)
       const names = imageNames(prompt.files)
       const ccgImageNames = names.some(Boolean) ? names : undefined
+      const event = { ...message, ccgImageNames, timestamp: new Date().toISOString() }
       if (ccgImageNames) {
+        imagePaths.set(
+          event,
+          prompt.files.filter((file) => file.data).map((file) => file.path),
+        )
         if (this.id && !this.fork) rememberImageNames(this.id, uuid, ccgImageNames)
         else this.pendingImageNames.set(uuid, ccgImageNames)
       }
-      this.append({ ...message, ccgImageNames, timestamp: new Date().toISOString() })
+      this.append(event)
       this.flush()
       this.checkpoints = [
         ...this.checkpoints,

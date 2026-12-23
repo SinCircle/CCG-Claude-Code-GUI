@@ -1,7 +1,7 @@
 <script lang="ts">
   import { mainShortcut } from '../composer-keys'
   import { mentions } from '../mentions'
-  import { disclose, foldTurn } from '../motion'
+  import { disclose, foldTargets, foldTurn } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
   import { untrack, type Snippet } from 'svelte'
@@ -81,6 +81,16 @@
     editing ? rows.findIndex((row) => row.kind === 'user' && row.uuid === editing) : -1,
   )
   const displayed = $derived(cut < 0 ? rows.slice(start) : rows.slice(start, cut))
+  // A later report can fold more rows into a summary already on screen.
+  // Only animate rows that actually disappear into a closed disclosure.
+  const folded = $derived.by(() => {
+    const keys = new Set<number>()
+    for (const row of displayed) {
+      if (row.kind === 'process' && !opened.has(row.key))
+        for (const detail of row.rows) keys.add(detail.key)
+    }
+    return keys
+  })
   // Switching back to a busy chat mounts an existing reply. Only a new row
   // or its next copy-on-write update is incoming prose.
   const initialTail = untrack(() => rows.at(-1))
@@ -152,6 +162,7 @@
     <Activity
       group={row}
       commandTargets={commands?.targets}
+      agentProgress={feed.agentProgress}
       {embedded}
       {cwd}
       {lang}
@@ -182,7 +193,7 @@
     <article class:user={row.kind === 'user'} class:error={row.error} out:foldTurn|global={row.key}>
       {#if row.kind === 'user'}
         {#if row.images?.length}
-          <ImageStrip files={row.images} names={row.imageNames} {lang} />
+          <ImageStrip files={row.images} names={row.imageNames} paths={row.imagePaths} {lang} />
         {/if}
         {#if row.text && userText}<div class="prompt">
             <References parts={userText.parts} {onsession} />
@@ -213,7 +224,7 @@
   {/if}
 {/snippet}
 
-<div class="timeline" class:embedded>
+<div class="timeline" class:embedded use:foldTargets={() => folded}>
   {#if start}
     <button type="button" class="earlier" onclick={showEarlier}>
       {zh ? '加载更早的消息' : 'Show earlier messages'}

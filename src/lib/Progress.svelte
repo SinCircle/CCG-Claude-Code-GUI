@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   import { count } from './claude'
-  import { idleSeconds } from './streamProgress'
-  let { standalone = false }: { standalone?: boolean } = $props()
-  let now = $state(Date.now())
+  let { standalone = false, waiting = false }: { standalone?: boolean; waiting?: boolean } = $props()
+  const clock = $derived(app.progress.clock)
   let tokens = $state(0)
   $effect(() => {
     const counter = app.progress.counter
@@ -25,7 +23,6 @@
         tokens = 0
       } else if (frame) return
       else frame = requestAnimationFrame(render)
-      now = Date.now()
     })
     render()
     return () => {
@@ -34,51 +31,33 @@
     }
   })
   const sample = $derived.by(() => {
-    void now
+    void $clock
     return app.progress.snapshot()
   })
-  const { elapsed: duration, quiet } = $derived(
-    app.progress.timing(
-      now,
-      app.activity === 'compacting' || app.foregroundCommand || !!app.retry || app.stopping,
-    ),
-  )
+  const duration = $derived($clock.elapsed)
   const total = $derived(tokens ? count(tokens) + ' tokens' : '')
   const elapsed = $derived(
     duration >= 1
       ? (duration >= 60 ? Math.floor(duration / 60) + 'm ' : '') + (duration % 60) + 's'
       : '',
   )
-  const idle = $derived(
-    quiet >= idleSeconds ? t(quiet + ' 秒无新输出', 'No output for ' + quiet + 's') : '',
+  const label = $derived([total, elapsed].filter(Boolean).join(' · '))
+  const hint = $derived(
+    [
+      label,
+      waiting ? t($clock.quiet + ' 秒无新输出', 'No output for ' + $clock.quiet + 's') : '',
+      sample.estimated && sample.tokens ? t('输出量为估算值', 'Estimated token count') : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
   )
-  const label = $derived([total, elapsed, idle].filter(Boolean).join(' · '))
-  onMount(() => {
-    const refresh = () => (now = Date.now())
-    const timer = window.setInterval(refresh, 500)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', refresh)
-    }
-  })
 </script>
 
 {#if app.busy && !app.approvals.length && sample.started && label}
-  <span
-    class="progress"
-    title={sample.estimated && sample.tokens
-      ? label + '\n' + t('输出量为估算值', 'Estimated token count')
-      : label}
-    aria-live="off"
-  >
+  <span class="progress" title={hint} aria-live="off">
     {#if !standalone}·{/if}
-    {#if total}<span>{total}{elapsed || idle ? ' ·' : ''}</span>{/if}
-    {#if elapsed}<span class:optional={!!idle}>{elapsed}{idle ? ' ·' : ''}</span>{/if}
-    {#if idle}
-      <span class="full">{idle}</span>
-      <span class="short">{t(quiet + '秒无输出', quiet + 's idle')}</span>
-    {/if}
+    {#if total}<span>{total}{elapsed ? ' ·' : ''}</span>{/if}
+    {#if elapsed}<span>{elapsed}</span>{/if}
   </span>
 {/if}
 
@@ -91,21 +70,5 @@
     font: inherit;
     font-variant-numeric: tabular-nums;
     color: inherit;
-  }
-  .short {
-    display: none;
-  }
-  @container (max-width: 590px) {
-    .full {
-      display: none;
-    }
-    .short {
-      display: inline;
-    }
-  }
-  @container (max-width: 460px) {
-    .optional {
-      display: none;
-    }
   }
 </style>

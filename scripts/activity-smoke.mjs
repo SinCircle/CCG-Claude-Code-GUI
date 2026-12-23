@@ -521,16 +521,13 @@ try {
     { type: 'system', subtype: 'task_started', ...command, is_backgrounded: false },
   )
   const progress = tools.locator('.progress')
-  async function checkProgress(seconds, idle = false) {
+  async function checkProgress(seconds, waiting = false) {
     await at(seconds)
     const elapsed = Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
     await progress.filter({ hasText: elapsed }).waitFor({ timeout: 3000 })
-    // Check both the wide and narrow variants, even when one is hidden.
-    const labels = await progress.textContent()
-    if (idle) {
-      assert.match(labels, /No output for 10s/)
-      assert.match(labels, /10s idle/)
-    } else assert.doesNotMatch(labels, /No output|idle/)
+    assert.equal((await tools.innerText()).includes('Waiting…'), waiting)
+    assert.doesNotMatch(await progress.textContent(), /No output|idle/)
+    if (waiting) assert.match(await progress.getAttribute('title'), /No output for 10s/)
   }
   await checkProgress(65)
   await tools.click()
@@ -572,17 +569,20 @@ try {
     // Let one real timer tick at the fixed time, even for unchanged idle seconds.
     await page.waitForTimeout(560)
     const seconds = Math.floor((ms - 300) / 1000)
-    assert.equal(await row.getAttribute('title'), 'No output for ' + seconds + 's')
+    assert.equal(
+      await row.getAttribute('title'),
+      Math.floor(ms / 1000) + 's\nNo output for ' + seconds + 's',
+    )
+    assert.match(await thread.locator('.status').innerText(), /Waiting…/)
     widths.push(await row.evaluate((el) => el.offsetWidth))
   }
   assert.equal(new Set(widths).size, 1, 'Elapsed time flickered between adjacent idle ticks')
   await page.setViewportSize({ width: 440, height: 740 })
   await send(status('tool_running'))
   await at(190)
-  // The stage label is debounced independently of the progress timer.
-  await thread.locator('.status > .ellipsis').waitFor({ state: 'detached', timeout: 3000 })
-  await row.filter({ hasText: '11s idle' }).waitFor({ timeout: 3000 })
-  assert.equal((await row.innerText()).trim(), '11s idle')
+  await thread.locator('.status > .ellipsis').filter({ hasText: 'Waiting…' }).waitFor({ timeout: 3000 })
+  await row.filter({ hasText: '30s' }).waitFor({ timeout: 3000 })
+  assert.equal(await row.getAttribute('title'), '30s\nNo output for 11s')
   await send({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 429 })
   await thread.locator('.status').filter({ hasText: 'Retrying' }).waitFor()
   assert.equal(await row.getAttribute('title'), '30s')

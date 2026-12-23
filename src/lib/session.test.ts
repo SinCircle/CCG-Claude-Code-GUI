@@ -299,7 +299,11 @@ it('keeps the first image name local through CLI initialization, reopen and dele
   expect(app.title).toContain(file.name)
   expect(app.checkpoints[0].title).toContain(file.name)
   const { Feed } = await import('./fold/feed')
-  expect(new Feed().update(app.events)[0]).toMatchObject({ imageNames: [file.name] })
+  expect(new Feed().update(app.events)[0]).toMatchObject({
+    imageNames: [file.name],
+    imagePaths: [file.path],
+  })
+  expect(JSON.stringify(app.events)).not.toContain(file.path)
   expect(store.size).toBe(0)
   app.consume({ type: 'system', subtype: 'init', session_id: session.id })
   expect(app.control).toHaveBeenCalledWith({
@@ -308,6 +312,10 @@ it('keeps the first image name local through CLI initialization, reopen and dele
   })
   expect(JSON.stringify(vi.mocked(app.control).mock.calls)).not.toContain(file.name)
   app.consume({ type: 'result', user_message_uuid: message.uuid })
+  app.beginEdit(message.uuid, 0)
+  expect(app.draft.files[0]).toMatchObject(file)
+  app.cancelEdit()
+  expect([...store.values()].join('')).not.toContain(file.path)
   const { ui } = await import('./session.svelte')
   await app.enter(session.cwd)
   vi.mocked(invoke).mockResolvedValueOnce([{ ...message, sessionId: session.id }])
@@ -316,6 +324,7 @@ it('keeps the first image name local through CLI initialization, reopen and dele
   expect(reopened.checkpoints[0].title).toContain(file.name)
   reopened.beginEdit(message.uuid, 0)
   expect(reopened.draft.files[0]).toMatchObject({ originalName: file.name, data: file.data })
+  expect(reopened.draft.files[0].path).toBeUndefined()
   reopened.cancelEdit()
   vi.mocked(invoke).mockResolvedValueOnce([session])
   await reopened.refresh()

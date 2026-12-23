@@ -1,6 +1,9 @@
+import { readable } from 'svelte/store'
 import { TokenMotion } from './tokenMotion'
 
-export const idleSeconds = 10
+const idleMs = 10_000
+const thinkingMs = 3_000
+export const isThought = (type: string) => type === 'thinking' || type === 'redacted_thinking'
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 
 // A forwarded or replayed frame can update its own transcript, never the
@@ -33,10 +36,12 @@ function thought() {
 }
 
 export class StreamProgress {
+  constructor(private readonly scope: 'main' | 'agent' = 'main') {}
   readonly counter = new TokenMotion()
   private started = 0
   private lastOutput = 0
   private lastHeartbeat = 0
+  private thinkingSince?: number
   private complete = 0
   private confirmed = 0
   private estimatedPrefix = false
@@ -49,15 +54,56 @@ export class StreamProgress {
   private streaming = false
   private closed = false
 
+  // The label and elapsed time share one clock, only while the turn is visible.
+  // Wake at the exact phase boundary even when it falls between display ticks.
+  private refresh?: () => void
+  readonly clock = readable(this.timing(0), (set) => {
+    let timer: number
+    const refresh = () => {
+      clearTimeout(timer)
+      const now = Date.now()
+      const sample = this.timing(now)
+      set(sample)
+      if (document.hidden) return
+      const next = Math.min(
+        now + 500,
+        this.waitAt > now ? this.waitAt : Infinity,
+        this.thinkAt > now ? this.thinkAt : Infinity,
+      )
+      timer = window.setTimeout(refresh, next - now)
+    }
+    // Feed can replay a whole batch while Svelte derives the visible rows.
+    // Publish only the final state of that batch, after projection and before paint.
+    let queued = false
+    const schedule = () => {
+      if (queued) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        if (this.refresh === schedule) refresh()
+      })
+    }
+    this.refresh = schedule
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      this.refresh = undefined
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  })
+
   reset(now: number) {
     this.started = this.lastOutput = now
     this.lastHeartbeat = this.complete = this.partial = this.confirmed = 0
     this.approximate = this.estimatedPrefix = this.streaming = this.closed = false
     this.exact = undefined
     this.thinking = thought()
+    this.thinkingSince = undefined
     this.messages.clear()
     this.recent.clear()
     this.counter.reset()
+    this.refresh?.()
   }
 
   private finish() {
@@ -72,8 +118,11 @@ export class StreamProgress {
 
   consume(event: any, now: number) {
     const before = this.tokens
+    const wasWaiting = now >= this.waitAt
+    const since = this.thinkingSince
     this.record(event, now)
     if (this.tokens !== before) this.counter.set(this.tokens, performance.now())
+    if (since !== this.thinkingSince || (wasWaiting && now < this.waitAt)) this.refresh?.()
   }
 
   private get tokens() {
@@ -81,7 +130,7 @@ export class StreamProgress {
   }
 
   private record(event: any, now: number) {
-    if (!mainTurnEvent(event)) return
+    if (event?.isReplay || (this.scope === 'main' && !mainTurnEvent(event))) return
     if (event.uuid) {
       if (this.recent.has(event.uuid)) return
       if (this.recent.size >= 512) this.recent.delete(this.recent.values().next().value!)
@@ -89,18 +138,29 @@ export class StreamProgress {
     }
     // A fresh request after a long tool or compaction gets its own idle
     // interval. These signals are progress, not generated tokens.
+    const toolResult =
+      event.type === 'user' &&
+      Array.isArray(event.message?.content) &&
+      event.message.content.some((block: any) => block?.type === 'tool_result')
+    const signal = event.type === 'system' ? event.subtype : undefined
     if (
+      toolResult ||
+      signal === 'api_retry' ||
+      signal === 'compact_boundary' ||
+      event.status === 'compacting'
+    )
+      this.thinkingSince = undefined
+    if (
+      toolResult ||
       event.type === 'tool_progress' ||
-      (event.type === 'system' &&
-        (event.subtype === 'status' || event.subtype === 'compact_boundary')) ||
-      (event.type === 'user' &&
-        Array.isArray(event.message?.content) &&
-        event.message.content.some((block: any) => block?.type === 'tool_result'))
+      signal === 'status' ||
+      signal === 'compact_boundary'
     ) {
-      this.heartbeat(now)
+      this.lastHeartbeat = now
       return
     }
     if (event.type === 'result') {
+      this.thinkingSince = undefined
       this.finish()
       const total = event.usage?.output_tokens
       if (valid(total)) {
@@ -114,11 +174,12 @@ export class StreamProgress {
       return
     }
     const frame = event.type === 'stream_event' ? event.event : null
-    const system = event.type === 'system' && event.subtype === 'thinking_tokens'
+    const system = signal === 'thinking_tokens'
     if (frame?.type === 'message_start') {
       const id = frame.message?.id
       if (id && this.messages.has(id)) return
       this.finish()
+      this.thinkingSince = undefined
       if (id) this.messages.add(id)
       this.streaming = true
       this.closed = false
@@ -129,6 +190,12 @@ export class StreamProgress {
     if (event.type === 'assistant' && !this.streaming && !event.error) {
       const id = event.message?.id
       const output = event.message?.usage?.output_tokens
+      // An unstreamed reply can arrive without usage or an id. It still
+      // ends a waiting state, but must not invent any tokens.
+      if (event.message?.content?.length) {
+        this.lastHeartbeat = now
+        this.thinkingSince = undefined
+      }
       if (id && !this.messages.has(id) && valid(output) && output) {
         this.messages.add(id)
         this.complete += output
@@ -137,6 +204,17 @@ export class StreamProgress {
       return
     }
     if (this.closed || (!frame && !system)) return
+    const block = frame?.content_block?.type
+    const delta = frame?.delta
+    if (frame?.type === 'content_block_start') {
+      this.thinking = thought()
+      this.thinkingSince = isThought(block) ? now : undefined
+      this.lastHeartbeat = now
+    } else if (frame?.type === 'content_block_stop' || frame?.type === 'message_stop') {
+      // A short block cannot mature after it ends. Once visible, hold the
+      // label until the next action rather than flashing the old tool again.
+      if (now < this.thinkAt) this.thinkingSince = undefined
+    }
     if (frame?.type === 'message_stop') {
       this.finish()
       return
@@ -149,8 +227,6 @@ export class StreamProgress {
       }
       return
     }
-    if (frame?.type === 'content_block_start') this.thinking = thought()
-    const delta = frame?.delta
     let added = 0
     if (system || delta?.type === 'thinking_delta') {
       // One estimate arrives twice: a cumulative system frame, then the
@@ -163,25 +239,46 @@ export class StreamProgress {
       } else if (valid(delta.estimated_tokens)) t.stream += delta.estimated_tokens
       else t.text += estimate(delta.thinking)
       added = (Math.max(t.system, t.stream) || t.text) - before
+      if (added > 0) this.thinkingSince ??= now
     } else if (delta?.type === 'text_delta') added = estimate(delta.text)
     else if (delta?.type === 'input_json_delta') added = estimate(delta.partial_json)
     else if (frame?.type === 'content_block_start') added = estimate(frame.content_block?.text)
     this.partial += added
-    if (added > 0) this.lastOutput = now
+    if (added > 0) {
+      this.lastOutput = now
+      if (delta?.type === 'text_delta' || delta?.type === 'input_json_delta')
+        this.thinkingSince = undefined
+    }
   }
 
   heartbeat(now: number) {
     this.lastHeartbeat = now
+    this.refresh?.()
   }
 
-  timing(now: number, suppressIdle = false) {
-    const last = Math.max(this.lastOutput, this.lastHeartbeat)
-    const quiet = suppressIdle ? 0 : Math.max(0, Math.floor((now - last) / 1000))
-    // Compare the origins, never two rounded clocks. With a subsecond offset
-    // the rounded values would alternate between equal and one second apart.
-    const redundant = quiet >= idleSeconds && last - this.started < 1000
-    const elapsed = redundant ? 0 : Math.max(0, Math.floor((now - this.started) / 1000))
-    return { quiet, elapsed }
+  private get lastActivity() {
+    return Math.max(this.lastOutput, this.lastHeartbeat)
+  }
+
+  private get waitAt() {
+    return this.lastActivity + idleMs
+  }
+
+  private get thinkAt() {
+    return (this.thinkingSince ?? Infinity) + thinkingMs
+  }
+
+  timing(now: number) {
+    const quiet = Math.max(0, Math.floor((now - this.lastActivity) / 1000))
+    const elapsed = Math.max(0, Math.floor((now - this.started) / 1000))
+    const phase = !this.started
+      ? ''
+      : now >= this.waitAt
+        ? 'waiting'
+        : now >= this.thinkAt
+          ? 'thinking'
+          : ''
+    return { quiet, elapsed, phase }
   }
 
   snapshot() {

@@ -12,6 +12,8 @@
   } from './detail'
   import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
   import RollingText from './RollingText.svelte'
+  import { ui } from '../session.svelte'
+  import type { StreamProgress } from '../streamProgress'
   import Progress from '../Progress.svelte'
   import Mark from '../Mark.svelte'
   import type { Action, Group, Lang } from './feed'
@@ -26,6 +28,7 @@
   let {
     group,
     commandTargets,
+    agentProgress,
     lang,
     live,
     embedded = false,
@@ -39,6 +42,7 @@
   }: {
     group: Group
     commandTargets?: ReadonlyMap<Action, CommandTarget>
+    agentProgress?: StreamProgress
     lang: Lang
     live: boolean
     embedded?: boolean
@@ -60,29 +64,22 @@
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
-  // Bridge short gaps with the receipt. Thinking tokens and background
-  // progress don't restart the interval, and pending calls always win.
-  const completedAt = $derived.by(() => {
-    if (status || current?.role !== 'tool' || !current.done) return
-    const command = commandTargets?.get(current)
+  // A parallel call or a foreground command still owns the row. A background
+  // command has its own indicator and must not mask the model's next step.
+  const clock = $derived.by(() => {
+    if (!live || status || (!onlyThought && !current?.done)) return
+    const command = current && commandTargets?.get(current)
     if (command && !command.background) return
-    return current.completedAt ?? Date.now()
+    if (embedded) return agentProgress?.clock
+    if (!ui.app.foregroundCommand) return ui.app.progress.clock
   })
-  let thinking = $state(false)
-  $effect.pre(() => {
-    if (completedAt == null) {
-      thinking = false
-      return
-    }
-    const remaining = 15_000 - Math.max(0, Date.now() - completedAt)
-    thinking = remaining <= 0
-    if (remaining <= 0) return
-    const timer = window.setTimeout(() => (thinking = true), remaining)
-    return () => clearTimeout(timer)
-  })
-  const phase = $derived(status || (thinking ? thinkingLabel(lang) : ''))
+  const phase = $derived($clock?.phase)
+  const waiting = $derived(phase === 'waiting')
+  const override = $derived(
+    status || (waiting ? (lang === 'zh' ? '等待中…' : 'Waiting…') : phase ? thinkingLabel(lang) : ''),
+  )
   const destination = $derived(current ?? last)
-  const eligible = $derived(live && !phase && !destination.error)
+  const eligible = $derived(live && !override && !destination.error)
   const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
   const incoming = $derived(
     eligible && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
@@ -125,7 +122,7 @@
   const changes = $derived(held?.data ?? incoming)
   const file = $derived(image ?? changes?.file)
   const caption = $derived.by(() => {
-    if (!live || phase) return
+    if (!live || override) return
     // A new diff must never sit under the previous file's name.
     if (preview && (file || open || changes?.lines.length))
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
@@ -161,12 +158,12 @@
   )
   const label = $derived.by(() => {
     if (!live) return summarize(group.actions, lang).caption
-    return phase || caption?.label || ''
+    return override || caption?.label || ''
   })
 </script>
 
 {#snippet icon()}
-  {#if live && (onlyThought ? !retrying : compacting || thinking)}
+  {#if live && (onlyThought ? !retrying : compacting || phase)}
     <span class="glyph"><Mark size={18} active /></span>
   {:else}
     <span class="glyph" use:showTool={live}>
@@ -179,7 +176,7 @@
   {#if onlyThought}
     <div class="summary" class:live>
       {@render icon()}
-      <span class="label ellipsis">{label}</span>{#if live && !embedded}<Progress />{/if}
+      <span class="label ellipsis">{label}</span>{#if live && !embedded}<Progress {waiting} />{/if}
     </div>
   {:else}
     <button
@@ -203,13 +200,8 @@
           </span>
         {/if}
       {/snippet}
-      <RollingText
-        {label}
-        {lang}
-        id={thinking ? 'thinking' : callId}
-        children={file ? named : undefined}
-      />
-      {#if live && !embedded}<Progress standalone={!label} />{/if}
+      <RollingText {label} {lang} id={phase || callId} children={file ? named : undefined} />
+      {#if live && !embedded}<Progress {waiting} standalone={!label} />{/if}
       <span class="arrow"><ChevronDown size={13} /></span>
       {#if !open && changes?.hidden}
         <span class="line-count" title={previewCount(changes.hidden, lang)}>

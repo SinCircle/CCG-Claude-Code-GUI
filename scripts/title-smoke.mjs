@@ -71,7 +71,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     ),
   )
   await page.locator('.tool-row .tool-icon:not(.active)').waitFor()
-  await live.locator('.progress').filter({ hasText: 'No output for' }).waitFor({ timeout: 15000 })
+  await label.filter({ hasText: 'Waiting…' }).waitFor({ timeout: 15000 })
   for (const width of [1000, 570, 502]) {
     await page.setViewportSize({ width, height: 690 })
     assert.equal(await caption.getAttribute('title'), readTitle)
@@ -97,17 +97,17 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     })
     console.log(width, metrics)
     assert.ok(metrics.clip <= 1 && metrics.overflow <= 1 && metrics.height < 26)
-    assert.match(metrics.text, /No output for \d+s|\d+s idle/)
+    assert.doesNotMatch(metrics.text, /No output for|idle/)
 
-    assert.equal(await label.innerText(), 'Read report.md')
-    // Exercise the wide token, elapsed and idle labels from a long run
+    assert.equal(await label.innerText(), 'Waiting…')
+    // Exercise the wide token and elapsed labels from a long run
     // without modifying the live Svelte component or waiting several minutes.
     const bounds = await live.evaluate((el) => {
       const sample = el.cloneNode(true)
       sample.style.visibility = 'hidden'
       sample.querySelector('.label').textContent = 'Read report-with-a-long-file-name-and-details.md'
       for (const [i, field] of sample.querySelectorAll('.progress span').entries())
-        field.textContent = ['· 13.6k tokens', '· 3m 53s', '· No output for 114s', '· 114s idle'][i]
+        field.textContent = ['13.6k tokens ·', '3m 53s'][i]
       el.after(sample)
       const progress = sample.querySelector('.progress')
       const result = {

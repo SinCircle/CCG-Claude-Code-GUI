@@ -24,7 +24,8 @@ try {
           import Timeline from './lib/fold/Timeline.svelte'
           mount(Timeline, {
             target: document.getElementById('app'),
-            props: { get events() { return ui.app.events }, busy: true, lang: 'en', cwd: 'D:/demo' },
+            props: { get events() { return ui.app.events }, embedded: location.search === '?agent',
+              busy: true, lang: 'en', cwd: 'D:/demo' },
           })
         `
         },
@@ -37,7 +38,11 @@ try {
   // Headless GPU warm-up can skip a whole 180 ms transition on the first paint.
   browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--disable-gpu'] })
   for (const reducedMotion of ['no-preference', 'reduce']) {
-    const page = await browser.newPage({ reducedMotion, viewport: { width: 740, height: 640 } })
+    const page = await browser.newPage({
+      reducedMotion,
+      locale: 'en-US',
+      viewport: { width: 740, height: 640 },
+    })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.setDefaultTimeout(12000)
@@ -283,10 +288,19 @@ try {
     await header.click()
     await live.waitFor({ state: 'detached' })
     await checkImageDisclosure(page, reducedMotion)
+    await checkReportContinuation(page)
     await checkThinkingAfterTools(page)
     assert.deepEqual(errors, [])
     await page.close()
   }
+  const agent = await browser.newPage({ reducedMotion: 'reduce' })
+  const errors = []
+  agent.on('pageerror', (e) => errors.push(e.message))
+  await agent.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : r.abort()))
+  await agent.goto(url + '?agent')
+  await agent.locator('.timeline.embedded').waitFor({ state: 'attached' })
+  await checkThinkingAfterTools(agent, true)
+  assert.deepEqual(errors, [])
 } finally {
   await browser?.close()
   await server?.close()
@@ -374,7 +388,37 @@ async function checkToolArrival(live, motion) {
   )
 }
 
-async function checkThinkingAfterTools(page) {
+async function checkReportContinuation(page) {
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const tool = (id) => ({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', name: 'Read', id, input: { file_path: id + '.md' } }] },
+    })
+    const report = (id) => [
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } },
+      { type: 'assistant', message: { content: 'Reported ' + id } },
+    ]
+    app.events = [{ type: 'user', message: { content: 'Check files' } }, tool('one'), ...report('one')]
+    window.resumeTools = () => (app.events = [...app.events, tool('two')])
+    window.finishTools = () => (app.events = [...app.events, ...report('two')])
+  })
+  const process = page.locator('.process > .summary')
+  const button = await process.elementHandle()
+  const report = await page.getByText('Reported one', { exact: true }).elementHandle()
+  await page.evaluate(() => window.resumeTools())
+  await page.locator('.summary.live').filter({ hasText: 'Reading two.md' }).waitFor()
+  assert.ok(await button.evaluate((el) => el.isConnected && el.ariaExpanded === 'false'))
+  assert.ok(await report.evaluate((el) => el.isConnected))
+  await process.click()
+  await page.evaluate(() => window.finishTools())
+  await page.getByText('Reported two', { exact: true }).waitFor()
+  assert.ok(await button.evaluate((el) => el.isConnected && el.ariaExpanded === 'true'))
+  await process.click()
+  await page.locator('.process-body').waitFor({ state: 'detached' })
+}
+
+async function checkThinkingAfterTools(page, embedded = false) {
   const start = Date.now()
   await page.clock.install({ time: new Date(start) })
   await page.clock.pauseAt(new Date(start + 1000))
@@ -384,31 +428,72 @@ async function checkThinkingAfterTools(page) {
     type: 'user',
     message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
   })
-  const append = (event) =>
-    page.evaluate(async (event) => {
-      const { ui } = await import('/src/lib/session.svelte.ts')
-      ui.app.events = [...ui.app.events, { ...event, ccgReceivedAt: Date.now() }]
-    }, event)
-  await append({ type: 'user', message: { content: 'Read both' } })
-  await append({ type: 'assistant', message: { content: [read('a'), read('b')] } })
-  await append(result('b'))
+  const stream = (type, fields) => ({ type: 'stream_event', event: { type, index: 0, ...fields } })
+  const think = stream('content_block_start', { content_block: { type: 'thinking' } })
+  const delta = stream('content_block_delta', { delta: { type: 'thinking_delta', estimated_tokens: 5 } })
+  const stop = stream('content_block_stop')
+  const send = (...events) =>
+    page.evaluate(
+      async (events) => {
+        const { app } = (await import('/src/lib/session.svelte.ts')).ui
+        for (const event of events) app.consume(event)
+        // Commit the batch at the same clock instant as its progress signals.
+        app.flush()
+      },
+      embedded ? events.map((e) => ({ ...e, parent_tool_use_id: 'agent' })) : events,
+    )
+  const checkWaiting = async () => {
+    assert.match(await header.innerText(), /Waiting…/)
+    assert.equal(await header.locator('.glyph img').count(), 1)
+    // Idle detail belongs in the tooltip, never beside the waiting label.
+    if (!embedded)
+      assert.match(await header.locator('.progress').getAttribute('title'), /No output for 10s/)
+    assert.doesNotMatch(await header.textContent(), /No output for|\bidle\b/)
+  }
+  await send(
+    { type: 'user', message: { content: 'Read both' } },
+    { type: 'system', subtype: 'status', status: 'requesting' },
+    { type: 'assistant', message: { content: [read('a'), read('b')] } },
+    result('b'),
+  )
   await page.clock.fastForward(20_000)
   assert.match(await header.innerText(), /Reading a.md/)
-  await append(result('a'))
-  await page.clock.fastForward(10_000)
-  await append({
-    type: 'stream_event',
-    event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } },
-  })
-  await page.clock.fastForward(4999)
+  await send(result('a'))
+
+  // Neither a quiet gap nor a short, completed thinking block should replace the receipt.
+  await page.clock.fastForward(4000)
+  assert.match(await header.innerText(), /Read a.md/)
+  await send(stream('message_start', { message: { id: 'short' } }), think, delta)
+  await page.clock.fastForward(1500)
+  assert.match(await header.innerText(), /Read a.md/)
+  await send(stop, stream('message_stop'))
+  await page.clock.fastForward(2000)
+  assert.match(await header.innerText(), /Read a.md/)
+  await send(stream('message_start', { message: { id: 'long' } }), think)
+  await page.clock.fastForward(1500)
+  await send(delta)
+  await page.clock.fastForward(1499)
   assert.match(await header.innerText(), /Read a.md/)
   assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
   await page.clock.fastForward(1)
   assert.match(await header.innerText(), /Thinking…/)
   assert.equal(await header.locator('.glyph img').count(), 1)
-  await append({ type: 'assistant', message: { content: [read('c')] } })
+  // Additional thinking tokens reset silence, never the start of the thinking interval.
+  await send(delta)
+  await page.clock.fastForward(9999)
+  assert.match(await header.innerText(), /Thinking…/)
+  await page.clock.fastForward(1)
+  await checkWaiting()
+  await send(stop, { type: 'assistant', message: { content: [read('c')] } })
   assert.match(await header.innerText(), /Reading c.md/)
   assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
+  await send(stream('message_stop'), result('c'))
+  await page.clock.fastForward(9999)
+  assert.match(await header.innerText(), /Read c.md/)
+  await page.clock.fastForward(1)
+  await checkWaiting()
+  await send({ type: 'assistant', message: { content: 'Finished' } })
+  await header.waitFor({ state: 'detached' })
 }
 
 async function checkImageDisclosure(page, motion) {

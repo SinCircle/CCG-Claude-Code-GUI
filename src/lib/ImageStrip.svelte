@@ -6,11 +6,13 @@
   let {
     files,
     names,
+    paths,
     lang,
     onremove,
   }: {
     files: (Attachment | string)[]
     names?: (string | undefined)[]
+    paths?: (string | undefined)[]
     lang: Lang
     onremove?: (n: number) => void
   } = $props()
@@ -100,6 +102,7 @@
         title={typeof file === 'string' ? label : file.path || label}
       >
         <img
+          data-image-path={typeof file === 'string' ? paths?.[i] : file.path}
           src={typeof file === 'string' ? file : file.data}
           loading={onremove ? 'eager' : 'lazy'}
           draggable="false"

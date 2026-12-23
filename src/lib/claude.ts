@@ -1,5 +1,5 @@
 import { inlineContent, promptBlocks } from './inlineImages'
-import { restoredImageNames } from './imageNames'
+import { imagePaths, restoredImageNames } from './imageNames'
 
 export type Lang = 'zh' | 'en'
 export type Session = {
@@ -48,7 +48,10 @@ export function editablePrompt(message: any, lang: Lang): Prompt {
   if (typeof content === 'string') return { text: commandText(content), files: [] }
   const { text, images } = promptBlocks(Array.isArray(content) ? content : [])
   const names = restoredImageNames(message, images.length)
+  const paths = imagePaths.get(message)
   const files = images.map((data, i) => {
+    const path = paths?.[i]
+    if (path) return { name: basename(path), path, data }
     const originalName = names?.[i]
     return originalName
       ? { name: originalName, originalName, data }

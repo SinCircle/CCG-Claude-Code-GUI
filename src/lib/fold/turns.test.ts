@@ -175,15 +175,18 @@ it('folds at the first nonblank streamed text and keeps disclosure keys through 
   expect(final[1]).toMatchObject({ duration: 6000 })
 })
 
-it('keeps a later tool live if a progress update is followed by more work', () => {
+it('keeps folded work and the last report in place when tools resume', () => {
   const feed = new Feed()
   const events: any[] = [user('one'), read('a'), done('a'), say('checking')]
   const reporting = feed.display(events, true)
   expect(summary(reporting)).toEqual(['one', 'process', 'checking'])
   events.push(read('b'))
   const live = feed.display(events, true)
-  expect(summary(live)).toEqual(['one', 'group', 'checking', 'group'])
+  expect(summary(live)).toEqual(['one', 'process', 'checking', 'group'])
+  expect(live.slice(0, -1)).toEqual(reporting)
+  expect(disclosureKeys(live)[0]).toBe(disclosureKeys(reporting)[0])
   expect(liveGroupFor(live, true)).toBe(live.at(-1))
+  expect(new Feed().display(events, true)).toEqual(live)
   events.push(done('b'), say('answer'))
   const answer = feed.display(events, true)
   expect(summary(answer)).toEqual(['one', 'process', 'answer'])
@@ -218,7 +221,8 @@ it('keeps running commands on the original tool and turn across progress, foldin
   ]
   const live = feed.display(events, true)
   const links = feed.commandLinks(jobs)
-  expect(links.targets.get((live[1] as Group).actions[0])).toBe(jobs[0])
+  expect(links.targets.get(((live[1] as ProcessRow).rows[0] as Group).actions[0])).toBe(jobs[0])
+  expect(links.count(live[1] as ProcessRow)).toBe(1)
   expect(links.targets.get((live[3] as Group).actions[0])).toBe(jobs[1])
   const rows = feed.display(
     [

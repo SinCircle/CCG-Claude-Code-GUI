@@ -18,6 +18,12 @@ export function zoomImage(target: Element) {
   return target.closest('[data-zoomable]')?.querySelector('img')
 }
 
+// Attachments and document previews hold the source on the bitmap. Markdown
+// and Read previews already have it on the enclosing file action.
+export function imageFilePath(image: HTMLImageElement) {
+  return image.dataset.imagePath ?? image.closest<HTMLElement>('[data-file-path]')?.dataset.filePath
+}
+
 export function imageUrl(block: any): string | undefined {
   const s = block?.source
   if (

@@ -39,7 +39,7 @@
   import { canOpenDocument, isDirectoryPath, opensExternally } from './documentTypes'
   import { basename } from './claude'
   import { copyImage, editingActions, menuAxis, menuIndex, textField } from './context-menu'
-  import { zoomImage } from './inlineImages'
+  import { imageFilePath, zoomImage } from './inlineImages'
 
   import { currentComposer, dropInto } from './composerDrop'
   import { quoteSource } from './quoteSource'
@@ -111,6 +111,10 @@
       items.push({ id, icon, label, run, shortcut, disabled, divider: divider && !!items.length })
     }
     const write = (text: string) => () => navigator.clipboard.writeText(text)
+    const reveal = (path: string) =>
+      add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), () =>
+        app.revealDocument(path),
+      )
     const previous = document.activeElement
     let restore = () => {
       if (previous instanceof HTMLElement && previous.isConnected)
@@ -172,6 +176,10 @@
             ? t('复制此页为图片', 'Copy page as image')
             : t('复制图片', 'Copy image')
         add('copy-image', ImageIcon, label, () => copyImage(image))
+        if (image instanceof HTMLImageElement && (!path || selected)) {
+          const source = imageFilePath(image)
+          if (source) reveal(source)
+        }
       }
     }
     if (path && !selected) {
@@ -190,10 +198,7 @@
           app.openExternal(path),
         )
       }
-      if (!directory)
-        add('reveal-file', FolderOpen, t('在资源管理器中显示', 'Show in Explorer'), () =>
-          app.revealDocument(path),
-        )
+      if (!directory) reveal(path)
       add('copy-path', Copy, t('复制路径', 'Copy path'), write(path), '', false, true)
       add(
         'copy-filename',

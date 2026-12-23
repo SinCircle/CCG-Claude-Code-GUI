@@ -158,22 +158,27 @@ export function disclose(node: HTMLElement, skip = false) {
   return slide(node, { duration: disclosureDuration, easing: cubicOut })
 }
 
-// At turn completion several visible rows become one summary. Pair them in
-// the same render pass, like Svelte's crossfade, but clip rather than scale text.
-const folds = new WeakMap<HTMLElement, { leaving: Set<number>; entering: Set<number> }>()
+// A summary can absorb new rows without mounting again. Read its destination
+// keys from the current projection, and animate the summary itself only once.
+const targets = new WeakMap<HTMLElement, () => ReadonlySet<number>>()
+export function foldTargets(lane: HTMLElement, keys: () => ReadonlySet<number>) {
+  targets.set(lane, keys)
+}
+
+const folds = new WeakMap<HTMLElement, Set<number>>()
 export function foldTurn(node: HTMLElement, rows: number | readonly { key: number }[]) {
   const lane = node.parentElement
   if (!lane?.matches('.timeline:not(.embedded)') || instant()) return { duration: 0 }
-  const batch = folds.get(lane) ?? { leaving: new Set<number>(), entering: new Set<number>() }
-  folds.set(lane, batch)
-  const entering = typeof rows !== 'number'
-  const keys = entering ? rows.map((r) => r.key) : [Math.abs(rows)]
-  const own = entering ? batch.entering : batch.leaving
-  for (const key of keys) own.add(key)
+  const leaving = folds.get(lane) ?? new Set<number>()
+  folds.set(lane, leaving)
+  if (typeof rows === 'number') leaving.add(Math.abs(rows))
   return () => {
     folds.delete(lane)
-    const other = entering ? batch.leaving : batch.entering
-    if (!keys.some((key) => other.has(key))) return { duration: 0 }
+    const matched =
+      typeof rows === 'number'
+        ? targets.get(lane)?.().has(Math.abs(rows))
+        : rows.some((row) => leaving.has(row.key))
+    if (!matched) return { duration: 0 }
     const height = node.getBoundingClientRect().height
     return {
       duration: disclosureDuration,

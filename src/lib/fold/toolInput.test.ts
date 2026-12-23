@@ -80,6 +80,8 @@ describe('tool visibility', () => {
     expect(activity(result, true, false)).toContain('tool-row')
     input.file_path = 'manual.pdf'
     expect(activity(result)).not.toContain('preview-frame')
+    input.file_path = 'https://example.org/photo.png'
+    expect(activity(result)).not.toContain('data-file-path')
   })
   it('keeps memory note names compact and the full path available on inspection', () => {
     const file_path = 'C:/Users/me/.claude/projects/D--demo/memory/MEMORY.md'

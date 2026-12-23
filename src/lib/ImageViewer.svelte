@@ -2,10 +2,10 @@
   import { onMount, tick } from 'svelte'
   import { Minus, Plus, X, Maximize } from 'lucide-svelte'
   import { t } from './session.svelte'
-  import { zoomImage } from './inlineImages'
+  import { imageFilePath, zoomImage } from './inlineImages'
 
   let viewer: HTMLDialogElement
-  type Photo = { src: string; alt: string; w: number; h: number }
+  type Photo = { src: string; alt: string; path?: string; w: number; h: number }
   let image = $state.raw<Photo>()
   let pending: Photo | undefined
   let smoothZoom = $state(false)
@@ -52,17 +52,22 @@
     event.preventDefault()
     event.stopPropagation()
     const src = img.currentSrc || img.src
-    const next = { src, alt: img.alt, w: img.naturalWidth, h: img.naturalHeight }
+    const next = {
+      src,
+      alt: img.alt,
+      path: imageFilePath(img),
+      w: img.naturalWidth,
+      h: img.naturalHeight,
+    }
     pending = next
     // A second click can arrive while the previous bitmap is still visible.
     // Reverse in place for the same picture, or finish fading before swapping.
     if (image && image.src !== src) await afterFade()
     if (pending !== next) return
-    if (image?.src !== src) {
-      reset()
-      image = next
-      await tick()
-    }
+    if (image?.src !== src) reset()
+    // Identical pixels can belong to different files, or to a pasted copy.
+    image = next
+    await tick()
     if (pending !== next) return
     const bitmap = viewer?.querySelector('img')
     const ready = await bitmap?.decode().then(
@@ -176,6 +181,7 @@
       draggable="false"
       src={image.src}
       alt={image.alt}
+      data-image-path={image.path}
       class:smoothZoom
       class:dragging
       class:large={scale > 1}

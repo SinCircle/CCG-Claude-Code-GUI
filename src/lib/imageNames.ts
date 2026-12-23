@@ -5,6 +5,10 @@ type Entry = { session: string; uuid: string; names: Names }
 const key = 'cf:imageNames'
 const limit = 256
 
+// Original paths belong only to the live local message. Unlike the basenames
+// below they never enter the CLI payload, saved history or local storage.
+export const imagePaths = new WeakMap<object, Names>()
+
 function filename(path?: string) {
   const name = typeof path === 'string' && path.split(/[\\/]/).at(-1)
   return name && name.length <= 255 && !/[\x00-\x1f:]/.test(name) ? name : undefined

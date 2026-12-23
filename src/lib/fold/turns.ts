@@ -169,28 +169,31 @@ export class TurnTimeline {
       this.output.length = this.ranges.pop()!.offset
     }
     let start = this.ranges.at(-1)?.end ?? 0
-    const emit = (end: number, complete: boolean) => {
+    const emit = (end: number, through = end) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
-      project(rows, start, end, complete, this.output)
+      if (through > start) project(rows, start, through, true, this.output)
+      if (through < end) project(rows, through, end, false, this.output)
       start = end
     }
+    let reported = start
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
+      if (reportingReply(row)) reported = i + 1
       // Automatic compaction belongs to the running turn. Manual /compact
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
       // A steer can only join an existing user prompt, never a task receipt.
       if ((row.kind === 'user' && (!row.steer || rows[start].kind !== 'user')) || separate) {
-        emit(i, !(row.kind === 'notice' && row.interrupted))
+        emit(i, row.kind === 'notice' && row.interrupted ? start : i)
       }
       // Once delivered, a reply remains visible even if another task
       // wakes Claude and its new answer is only an addendum.
-      if (separate || (row.completion && !row.completion.more)) emit(i + 1, true)
+      if (separate || (row.completion && !row.completion.more)) emit(i + 1)
     }
-    // This is a display boundary only. A subsequent tool call can still
-    // continue the live turn, and a receipt supplies the final duration.
-    emit(rows.length, !busy || !!reportingReply(rows.at(-1)))
+    // Keep the last report and its folded work in place when tools resume.
+    // Only the suffix is live. One range lets the next report extend the same fold.
+    emit(rows.length, busy ? Math.max(start, reported) : rows.length)
     return this.output.slice()
   }
 }

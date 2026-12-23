@@ -1,7 +1,7 @@
 import { basename } from '../claude'
 import { changeLines, fileTarget, toolInput } from './detail'
 import type { Action, Lang } from './feed'
-import { imageExtension } from './fileLinks'
+import { imageExtension, localFile } from './fileLinks'
 export { fileTitle as previewTitle } from './detail'
 
 export function previewFile(item: Action, cwd: string, input = toolInput(item)) {
@@ -18,7 +18,7 @@ export function previewFile(item: Action, cwd: string, input = toolInput(item)) 
 export function readImageFile(item: Action, cwd: string) {
   if (item.role !== 'tool' || item.name !== 'Read' || !item.done || item.error) return
   const file = previewFile(item, cwd)
-  if (file && imageExtension.test(file.name)) return file
+  if (file && imageExtension.test(file.name) && localFile(file.path)) return file
 }
 
 // The status owns the destination. The diff only needs its lines and hidden count.

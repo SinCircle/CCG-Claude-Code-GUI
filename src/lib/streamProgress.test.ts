@@ -62,11 +62,51 @@ describe('StreamProgress', () => {
       for (const ms of [9999, 10000, 10100, 10600, 17600, 59999, 60000, 61000]) {
         const duration = Math.floor((offset + ms) / 1000)
         expect(p.timing(last + ms)).toEqual({
-          elapsed: ms >= 10000 && offset < 1000 ? 0 : duration,
+          elapsed: duration,
           quiet: Math.floor(ms / 1000),
+          phase: ms >= 10000 ? 'waiting' : '',
         })
-        expect(p.timing(last + ms, true)).toEqual({ elapsed: duration, quiet: 0 })
       }
+    }
+  })
+
+  it('times a continuous thought, not the delay since the previous tool', () => {
+    const p = new StreamProgress()
+    p.reset(100)
+    const begin = stream('content_block_start', { content_block: { type: 'thinking' } })
+    p.consume(begin, 7000)
+    p.consume(stream('content_block_stop'), 9000)
+    expect(p.timing(12000).phase).toBe('')
+    p.consume(begin, 13000)
+    p.consume(thinking(20, 20), 15000)
+    expect(p.timing(15999).phase).toBe('')
+    expect(p.timing(16000).phase).toBe('thinking')
+    p.consume(stream('content_block_stop'), 16100)
+    expect(p.timing(16101).phase).toBe('thinking')
+    p.consume(stream('content_block_start', { content_block: { type: 'tool_use' } }), 16200)
+    expect(p.timing(16200).phase).toBe('')
+  })
+
+  it('prioritizes silence over stalled thinking and resumes on genuine model output', () => {
+    for (const signal of [
+      thinking(20, 20),
+      delta({ type: 'thinking_delta', thinking: 'x' }),
+      stream('content_block_start', { content_block: { type: 'redacted_thinking' } }),
+    ]) {
+      const p = new StreamProgress()
+      p.reset(100)
+      p.consume(signal, 3000)
+      expect(p.timing(5999).phase).toBe('')
+      expect(p.timing(6000).phase).toBe('thinking')
+      p.consume({ ...thinking(140, 120), parent_tool_use_id: 'nested' }, 12200)
+      expect(p.timing(12999).phase).toBe('thinking')
+      expect(p.timing(13000).phase).toBe('waiting')
+      p.consume(thinking(80, 60), 14000)
+      expect(p.timing(14000).phase).toBe('thinking')
+      p.consume({ type: 'system', subtype: 'status', status: 'compacting' }, 14100)
+      expect(p.timing(14100).phase).toBe('')
+      p.reset(15000)
+      expect(p.timing(15000).phase).toBe('')
     }
   })
 

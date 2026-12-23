@@ -1,8 +1,9 @@
 import { eventTime } from './time'
+import { isThought, StreamProgress } from '../streamProgress'
 import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
-import { restoredImageNames } from '../imageNames'
+import { imagePaths, restoredImageNames } from '../imageNames'
 import { commandText, internalPrompt } from '../claude'
 import { failureDetail, turnFailed } from '../turnFailure'
 import { TurnTimeline, type ProcessRow, type TimelineRow } from './turns'
@@ -16,6 +17,7 @@ export type TextRow = {
   text: string
   images?: string[]
   imageNames?: (string | undefined)[]
+  imagePaths?: (string | undefined)[]
   error?: boolean
   failure?: string
   interrupted?: boolean
@@ -37,7 +39,6 @@ export type Action = {
   progress?: string
   error?: boolean
   done?: boolean
-  completedAt?: number
   depth: number
   role: 'tool' | 'agentText' | 'thought' | 'activity'
   duration?: number
@@ -80,10 +81,6 @@ type Block = {
   path?: StreamPath
 }
 type Stream = { id?: string; blocks: Map<number, Block> }
-
-function isThought(type: string) {
-  return type === 'thinking' || type === 'redacted_thinking'
-}
 
 // Generic parameters (e.g. MCP tools) need to remain readable at approval time.
 // Keep the original keys and literal strings, including source code and commands.
@@ -142,6 +139,7 @@ export function outputImages(value: unknown): string[] {
 // rows that changed, even when a result arrives after its group has collapsed.
 export class Feed {
   constructor(private readonly standaloneAgent = false) {}
+  agentProgress?: StreamProgress
   private rows: Row[] = []
   private keys = 0
   private touched = new Set<number>()
@@ -165,6 +163,10 @@ export class Feed {
   }
 
   display(events: readonly any[], busy: boolean): TimelineRow[] {
+    // Standalone logs are already scoped to one agent. Never drive their
+    // status with the parent session's activity or replay finished logs.
+    if (this.standaloneAgent && busy && !this.agentProgress)
+      this.agentProgress = new StreamProgress('agent')
     this.read(events)
     const rows = this.timeline.update(this.rows, this.changed, busy, this.standaloneAgent)
     this.changed = this.rows.length
@@ -385,7 +387,7 @@ export class Feed {
     return ref
   }
 
-  private result(parent: string, b: any, receivedAt?: number) {
+  private result(parent: string, b: any) {
     const id = b.tool_use_id
     const ref = this.calls.get(id) ?? this.add(parent, { name: b.name || 'Tool', role: 'tool' })
     if (id) this.calls.set(id, ref)
@@ -393,7 +395,6 @@ export class Feed {
       output: b.content,
       error: !!b.is_error,
       done: true,
-      completedAt: this.timestamp ?? receivedAt,
     })
   }
 
@@ -495,7 +496,7 @@ export class Feed {
   }
 
   private user(parent: string, e: any, content: any[]) {
-    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b, e.ccgReceivedAt)
+    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b)
     const { images, text: raw } = promptBlocks(content, true)
     let text = raw.trim()
     if (!text && !images.length) return
@@ -541,7 +542,10 @@ export class Feed {
     const queued = e.type === 'attachment'
     const inserted = this.text('user', text, images, false, queued || e.priority === 'next')
     const row = this.rows[inserted.row] as TextRow
-    if (images.length) row.imageNames = restoredImageNames(e, images.length)
+    if (images.length) {
+      row.imageNames = restoredImageNames(e, images.length)
+      row.imagePaths = imagePaths.get(e)
+    }
     const id = e.attachment?.source_uuid || e.uuid
     if (id) this.prompts.set(id, inserted.row)
     // Only a canonical user message is a valid edit/rewind checkpoint.
@@ -579,6 +583,11 @@ export class Feed {
       !parent && e.type !== 'system' && e.type !== 'tool_progress'
         ? eventTime(e.timestamp ?? e.written_at)
         : undefined
+    if (this.agentProgress) {
+      const now = this.timestamp ?? e.ccgReceivedAt ?? Date.now()
+      if (this.count === 1) this.agentProgress.reset(now)
+      this.agentProgress.consume(e, now)
+    }
     if (!parent && (turnFailed(e) || e.type === 'ccg_error' || e.type === 'ccg_exit')) {
       this.failure(e)
       return

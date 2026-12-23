@@ -162,7 +162,12 @@
     {#if error}<p>{documentError(error)}</p>
     {:else if !file}<p class="pending">{t('正在读取…', 'Loading…')}</p>
     {:else if file.kind === 'image'}<button type="button" data-zoomable class="picture">
-        <img src={file.content} alt={file.path} onerror={() => (error = 'read_failed')} />
+        <img
+          src={file.content}
+          alt={file.path}
+          data-image-path={file.path}
+          onerror={() => (error = 'read_failed')}
+        />
       </button>
     {:else if file.kind === 'pdf'}
       {#await import('./PdfPreview.svelte') then viewer}

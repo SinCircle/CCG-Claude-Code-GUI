@@ -65,6 +65,8 @@ try {
   const menu = page.locator('.context-menu:not([inert])')
   async function check(selector, width, height, pixel) {
     await page.locator(selector).click({ button: 'right' })
+    await menu.waitFor()
+    assert.equal(await menu.locator('[data-action=reveal-file]').count(), 0)
     await menu.locator('[data-action=copy-image]').click()
     await page.waitForFunction(() => window.copies.length > 0)
     const result = await page.evaluate(async () => {
@@ -128,6 +130,71 @@ try {
     ui.app.error = 'Something went wrong'
   })
   await copyText('.toast > div', 'copy', 'Something went wrong')
+
+  // File-backed and pasted copies can share every pixel. Only the original
+  // file can be revealed, including from a separately mounted image viewer.
+  const origin = 'D:/Notes/原 图.png'
+  await page.evaluate(async (path) => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const data = app.draft.files[0].data
+    window.revealed = []
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (key, args) => {
+        if (key === 'send_cli') return
+        if (key === 'reveal_document') return window.revealed.push(args)
+        if (key === 'preview_document') return { kind: 'image', content: data, path: args.path }
+        if (key === 'inline_image') return data
+        throw new Error('Unexpected call ' + key)
+      },
+    }
+    app.events = []
+    app.draft = {
+      text: '[Image #1][Image #2]',
+      files: [
+        { name: 'image.png', data },
+        { name: '原 图.png', path, data },
+      ],
+    }
+    await app.turn(app.draft)
+  }, origin)
+  const enlarged = 'dialog.image-viewer[open] img'
+  async function reveal(selector, path) {
+    await page.locator(selector).click({ button: 'right' })
+    await menu.locator('[data-action=copy-image]').waitFor()
+    await menu.locator('[data-action=reveal-file]').click()
+    assert.deepEqual(await page.evaluate(() => window.revealed.splice(0)), [{ cwd: 'D:/Notes', path }])
+  }
+  await reveal('.previews [data-image="2"] .thumb', origin)
+  await reveal('.thread .images [data-image="2"] .thumb', origin)
+  const link = '.thread [data-image-ref][data-image="2"]'
+  await reveal(link, origin)
+  await page.locator(link).click()
+  await reveal(enlarged, origin)
+  await page.keyboard.press('Escape')
+  await page.locator('.thread .images [data-image="1"] .thumb').click()
+  await check(enlarged, 310, 220, [255, 0, 0, 255])
+  await page.keyboard.press('Escape')
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const input = { file_path: 'assets/图.png' }
+    const use = { type: 'tool_use', id: 'r', name: 'Read', input }
+    const result = { type: 'tool_result', tool_use_id: 'r', content: 'ok' }
+    app.events = [
+      { type: 'assistant', message: { content: [use] } },
+      { type: 'user', message: { content: [result] } },
+    ]
+  })
+  await reveal('.thread .picture', 'D:/Notes/assets/图.png')
+  await page.locator('.thread .picture').click()
+  await reveal(enlarged, 'D:/Notes/assets/图.png')
+  await page.keyboard.press('Escape')
+  await page.evaluate(async (path) => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    await app.openDocument(path)
+  }, origin)
+  await reveal('#view-document .picture', origin)
+  await page.locator('#view-document .picture').click()
+  await reveal(enlarged, origin)
   assert.deepEqual(errors, [])
   console.log(
     'Images, PDF canvas, selection, messages, commands, full output, errors and blank menu OK.',
