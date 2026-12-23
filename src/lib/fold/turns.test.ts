@@ -390,6 +390,24 @@ const notification = (id: string) =>
       '</tool-use-id><summary>completed</summary></task-notification>',
   )
 
+it('ignores child task receipts during replay without finalizing the main reply', () => {
+  const history = [
+    user('q'),
+    { ...read('sub'), parent_tool_use_id: 'agent' },
+    { ...done('sub'), parent_tool_use_id: 'agent', tool_use_result: { taskId: 'job' } },
+    say('still working'),
+  ]
+  const feed = new Feed()
+  const prior = feed.update(history)
+  const rows = feed.update([
+    ...history,
+    notification('sub'),
+    user('<task-notification><task-id>job</task-id><summary>done</summary></task-notification>'),
+  ])
+  expect(rows).toEqual(prior)
+  expect(rows.at(-1)).not.toHaveProperty('completion')
+})
+
 it('replays consecutive reports with hidden reasoning and keeps later user turns independent', () => {
   const feed = new Feed()
   const events = [
@@ -466,7 +484,7 @@ it('preserves a completed reply across late notifications and user interventions
   ).toEqual(['q', 'old', 'group', 'Interrupted'])
 })
 
-it('reconciles late subagent events with the original process and preserves prior snapshots', () => {
+it('keeps late subagent messages out of the original process and preserves prior snapshots', () => {
   const f = new Feed()
   const history = [user('q'), say('opening'), read('z'), say('ok'), result('ok'), user('next')]
   const prior = f.display(history, true)[1] as ProcessRow
@@ -474,10 +492,7 @@ it('reconciles late subagent events with the original process and preserves prio
   expect(summary(rows)).toEqual(['q', 'process', 'ok', 'next'])
   expect((prior.rows[1] as Group).actions).toHaveLength(1)
   expect((rows[1] as ProcessRow).rows[1]).toMatchObject({
-    actions: [
-      { done: true, output: 'z done' },
-      { role: 'agentText', output: 'agent' },
-    ],
+    actions: [{ done: true, output: 'z done' }],
   })
 })
 

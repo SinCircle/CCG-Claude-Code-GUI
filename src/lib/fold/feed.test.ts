@@ -331,31 +331,69 @@ it('preserves the previous snapshot while input and results arrive', () => {
   expect(b.actions[0].done).toBeUndefined()
 })
 
-it('nests subagent messages and late tool results inside the original group', () => {
+it('keeps child tools and late receipts in their own agent timelines', () => {
   const agent = 'parent'
+  const child = [
+    { ...assistant(text('Child note'), use('test', 'Bash')), parent_tool_use_id: 'child' },
+    { ...result('test', 'blocked', true), parent_tool_use_id: 'child' },
+  ]
   const rows = new Feed().update([
     assistant(use(agent, 'Agent')),
     { ...assistant(use('child', 'Agent')), parent_tool_use_id: agent },
     assistant(text('Main reply')),
-    { ...assistant(text('Child note'), use('test', 'Bash')), parent_tool_use_id: 'child' },
-    { ...result('test', 'blocked', true), parent_tool_use_id: 'child' },
+    ...child,
     result('child'),
     result(agent),
     assistant(use('new', 'Read')),
   ])
   expect(rows).toMatchObject([
-    {
-      actions: [
-        { depth: 0 },
-        { depth: 1 },
-        { depth: 2, output: 'Child note' },
-        { depth: 2, error: true, output: 'blocked' },
-      ],
-    },
+    { actions: [{ name: 'Agent', toolUseId: agent, done: true }] },
     { text: 'Main reply' },
     { actions: [{ name: 'Read' }] },
   ])
-  expect(summarize((rows[0] as Group).actions, 'en')).toMatchObject({ tools: 3 })
+  expect(summarize((rows[0] as Group).actions, 'en')).toMatchObject({ tools: 1 })
+  expect(new Feed(true).update(child)).toMatchObject([
+    { kind: 'assistant', text: 'Child note' },
+    { actions: [{ name: 'Bash', error: true, output: 'blocked' }] },
+  ])
+})
+
+it('does not let a streaming child steal the main preview or create stray background rows', () => {
+  const feed = new Feed()
+  const events = [
+    assistant(use('agent', 'Agent'), use('main', 'Read', { file_path: 'main.jpg' })),
+    result('agent'),
+    result('main'),
+  ]
+  const original = feed.update(events)[0] as Group
+  const rows = feed.update([
+    ...events,
+    { ...start(use('sub', 'Read')), parent_tool_use_id: 'agent' },
+    { ...partial('{"file_path":"child.jpg"}'), parent_tool_use_id: 'agent' },
+    { type: 'system', subtype: 'task_started', tool_use_id: 'sub', task_id: 'job' },
+    { type: 'system', subtype: 'task_notification', task_id: 'job', status: 'completed' },
+    result('sub'),
+  ])
+  expect(rows).toHaveLength(1)
+  expect(rows[0]).toBe(original)
+  expect(liveAction(original)?.toolUseId).toBe('main')
+  expect(feed.update([assistant(use('sub', 'Read')), result('sub')])).toMatchObject([
+    { actions: [{ name: 'Read', done: true }] },
+  ])
+})
+
+it('keeps the main tool receipt when it refers to a child task', () => {
+  const rows = new Feed().update([
+    assistant(use('agent', 'Agent')),
+    { ...assistant(use('sub', 'Bash')), parent_tool_use_id: 'agent' },
+    { ...result('sub'), tool_use_result: { backgroundTaskId: 'job' } },
+    { type: 'system', subtype: 'task_notification', task_id: 'job', status: 'completed' },
+    assistant(use('stop', 'TaskStop')),
+    { ...result('stop'), tool_use_result: { taskId: 'job' } },
+  ])
+  expect(rows).toMatchObject([
+    { actions: [{ name: 'Agent' }, { name: 'TaskStop', done: true, output: 'ok' }] },
+  ])
 })
 
 it('groups new tools, errors and task notifications without extra rows', () => {

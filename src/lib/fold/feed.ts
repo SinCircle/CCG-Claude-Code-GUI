@@ -1,4 +1,6 @@
 import { eventTime } from './time'
+import { agentEventParent } from '../agents'
+import { taskNotice, toolReceipt } from '../taskState'
 import { isThought, StreamProgress } from '../streamProgress'
 import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
@@ -83,6 +85,11 @@ type Block = {
 }
 type Stream = { id?: string; blocks: Map<number, Block> }
 
+function receiptTaskId(event: any, block: any): string | undefined {
+  const receipt = toolReceipt(event, block)
+  return receipt?.taskId || receipt?.backgroundTaskId
+}
+
 // Generic parameters (e.g. MCP tools) need to remain readable at approval time.
 // Keep the original keys and literal strings, including source code and commands.
 export function formatValue(value: unknown, lang: Lang): string {
@@ -151,6 +158,7 @@ export class Feed {
   private seen = new Set<string>()
   private prompts = new Map<string, number>()
   private calls = new Map<string, Ref>()
+  private childIds = new Set<string>()
   private streams = new Map<string, Stream>()
   private lastReply = ''
   private turnEnded = false
@@ -212,6 +220,7 @@ export class Feed {
       this.seen.clear()
       this.prompts.clear()
       this.calls.clear()
+      this.childIds.clear()
       this.streams.clear()
       this.lastReply = ''
       this.turnEnded = false
@@ -392,8 +401,19 @@ export class Feed {
     return ref
   }
 
-  private result(parent: string, b: any) {
+  // A task can be announced with both IDs, then finish with only its task ID.
+  private childTask(call?: string, task?: string) {
+    // A main TaskOutput or TaskStop can reference a child's task.
+    if (call && this.calls.has(call)) return false
+    if (task && this.childIds.has(task)) return true
+    if (!call || !this.childIds.has(call)) return false
+    if (task) this.childIds.add(task)
+    return true
+  }
+
+  private result(parent: string, b: any, event: any) {
     const id = b.tool_use_id
+    if (this.childTask(id, receiptTaskId(event, b))) return
     const ref = this.calls.get(id) ?? this.add(parent, { name: b.name || 'Tool', role: 'tool' })
     if (id) this.calls.set(id, ref)
     this.patch(ref, {
@@ -494,7 +514,7 @@ export class Feed {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
         const ms = event.thinkingDurationMs
         this.patch(ref, { done: true, duration: Number.isFinite(ms) && ms > 0 ? ms : undefined })
-      } else if (b.type.endsWith('tool_result')) this.result(parent, b)
+      } else if (b.type.endsWith('tool_result')) this.result(parent, b, event)
       else if (b.type !== 'text') {
         this.add(parent, { role: 'activity', name: b.type, output: b, done: true })
       }
@@ -502,7 +522,7 @@ export class Feed {
   }
 
   private user(parent: string, e: any, content: any[]) {
-    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b)
+    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b, e)
     const { images, text: raw } = promptBlocks(content, true)
     let text = raw.trim()
     if (!text && !images.length) return
@@ -510,18 +530,18 @@ export class Feed {
       if (!parent) this.interrupted()
       return
     }
-    if (internalPrompt(e) && !text.startsWith('<task-notification>')) return
-    if (parent || text.startsWith('<task-notification>')) {
-      const task = text.startsWith('<task-notification>')
+    const task = taskNotice(text)
+    if (internalPrompt(e) && !task) return
+    if (parent || task) {
+      if (task && this.childTask(task.call, task.id)) return
       if (!parent && task) this.finishReport()
       const progress = task ? text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim() : undefined
       const output = task ? text.match(/<result>([\s\S]*?)<\/result>/)?.[1]?.trim() : text
       // An archived workflow has a launch receipt and a later notification.
       // Update its original tool instead of inventing a second background job.
-      const callId = task ? text.match(/<tool-use-id>([^<]+)<\/tool-use-id>/)?.[1]?.trim() : undefined
-      const ref = callId && this.calls.get(callId)
+      const ref = task?.call && this.calls.get(task.call)
       if (ref && this.action(ref)?.name === 'Workflow') {
-        this.patch(ref, { progress, done: true, error: /<status>failed<\/status>/.test(text) })
+        this.patch(ref, { progress, done: true, error: task.state === 'failed' })
         return
       }
       this.add(parent, {
@@ -560,6 +580,24 @@ export class Feed {
 
   private accept(e: any) {
     if (!e || typeof e.type !== 'string') return
+    // The agent panel consumes these events directly. Remember only IDs
+    // here, since late receipts can arrive without the parent envelope.
+    if (!this.standaloneAgent && agentEventParent(e)) {
+      const block = e.event?.content_block
+      const content = block ? [block] : e.message?.content
+      if (Array.isArray(content)) {
+        for (const b of content) {
+          if (typeof b?.type !== 'string') continue
+          if (b.id && b.type.endsWith('tool_use')) this.childIds.add(b.id)
+          if (b.type.endsWith('tool_result')) {
+            if (b.tool_use_id) this.childIds.add(b.tool_use_id)
+            const task = receiptTaskId(e, b)
+            if (task) this.childIds.add(task)
+          }
+        }
+      }
+      return
+    }
     if (
       e.type === 'attachment' &&
       e.attachment?.type === 'queued_command' &&
@@ -712,6 +750,7 @@ export class Feed {
       }
       case 'system':
         if (['task_started', 'task_progress', 'task_notification'].includes(e.subtype)) {
+          if (this.childTask(e.tool_use_id, e.task_id)) break
           const ref =
             this.calls.get(e.tool_use_id) ||
             this.calls.get(e.task_id) ||
