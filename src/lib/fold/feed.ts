@@ -24,6 +24,7 @@ export type TextRow = {
   manualCompact?: boolean
   uuid?: string
   steer?: boolean
+  progressOnly?: boolean
   endTurnId?: string
   timestamp?: number
   through?: number
@@ -341,12 +342,16 @@ export class Feed {
     return { row, action: idx }
   }
 
-  private prose(parent: string, text: string, ref?: Ref, error = false): Ref | undefined {
+  private prose(parent: string, text: string, ref?: Ref, event?: any): Ref | undefined {
     if (!text.trim()) return ref
+    const error = !!event?.isApiErrorMessage || !!event?.error
     if (!ref) {
-      return parent
-        ? this.add(parent, { role: 'agentText', name: 'Agent', output: text, done: true })
-        : this.text('assistant', text, undefined, error)
+      if (parent) return this.add(parent, { role: 'agentText', name: 'Agent', output: text, done: true })
+      const created = this.text('assistant', text, undefined, error)
+      // Classify once, at the first visible text, not on every delta or replay.
+      const row = this.rows[created.row] as TextRow
+      if (event?.ccgTasksPending || event?.message?.stop_reason === 'tool_use') row.progressOnly = true
+      return created
     }
     if (ref.action != null) this.patch(ref, { output: text })
     else {
@@ -398,7 +403,8 @@ export class Feed {
     })
   }
 
-  private stream(parent: string, e: any) {
+  private stream(parent: string, event: any) {
+    const e = event.event
     if (!e) return
     if (e.type === 'message_start') {
       this.streams.set(parent, { id: e.message?.id, blocks: new Map() })
@@ -411,7 +417,7 @@ export class Feed {
       const block: Block = { type: b.type }
       if (b.type === 'text') {
         block.text = b.text || ''
-        block.ref = this.prose(parent, b.text || '')
+        block.ref = this.prose(parent, b.text || '', undefined, event)
       } else if (isThought(b.type)) {
         block.ref = this.add(parent, { role: 'thought', name: 'Thinking' })
       } else if (b.type?.endsWith('tool_use')) {
@@ -426,7 +432,7 @@ export class Feed {
     if (e.type === 'content_block_delta') {
       if (e.delta?.type === 'text_delta') {
         block.text = (block.text ?? '') + (e.delta.text ?? '')
-        block.ref = this.prose(parent, block.text!, block.ref)
+        block.ref = this.prose(parent, block.text!, block.ref, event)
       } else if (e.delta?.type === 'input_json_delta' && block.ref) {
         const action = this.action(block.ref)
         const partial = action?.partial ?? ''
@@ -454,7 +460,7 @@ export class Feed {
   private finishReport(nextId?: string) {
     const i = this.rows.length - 1
     const last = this.rows[i]
-    if (last?.kind !== 'assistant' || last.completion || last.error) return
+    if (last?.kind !== 'assistant' || last.completion || last.error || last.progressOnly) return
     if (nextId && (!last.endTurnId || last.endTurnId === nextId)) return
     this.rows[i] = { ...last, completion: {} }
     this.changed = Math.min(this.changed, i)
@@ -478,7 +484,7 @@ export class Feed {
         block.path = undefined
       }
       if (b.type === 'text' && typeof b.text === 'string') {
-        const ref = this.prose(parent, b.text, block?.ref, !!event.isApiErrorMessage || !!event.error)
+        const ref = this.prose(parent, b.text, block?.ref, event)
         if (!parent && id && ref && event.message.stop_reason === 'end_turn') {
           const row = this.rows[ref.row]
           if (row.kind === 'assistant') row.endTurnId = id
@@ -594,7 +600,7 @@ export class Feed {
     }
     switch (e.type) {
       case 'stream_event':
-        this.stream(parent, e.event)
+        this.stream(parent, e)
         break
       case 'assistant':
       case 'user': {

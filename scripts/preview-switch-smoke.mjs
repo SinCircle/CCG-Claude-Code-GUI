@@ -25,6 +25,7 @@ try {
           mount(Timeline, {
             target: document.getElementById('app'),
             props: { get events() { return ui.app.events }, embedded: location.search === '?agent',
+              get runningCommands() { return ui.app.runningCommands },
               busy: true, lang: 'en', cwd: 'D:/demo' },
           })
         `
@@ -289,6 +290,7 @@ try {
     await live.waitFor({ state: 'detached' })
     await checkImageDisclosure(page, reducedMotion)
     await checkReportContinuation(page)
+    await checkBackgroundReport(page)
     await checkThinkingAfterTools(page)
     assert.deepEqual(errors, [])
     await page.close()
@@ -418,21 +420,8 @@ async function checkReportContinuation(page) {
   await page.locator('.process-body').waitFor({ state: 'detached' })
 }
 
-async function checkThinkingAfterTools(page, embedded = false) {
-  const start = Date.now()
-  await page.clock.install({ time: new Date(start) })
-  await page.clock.pauseAt(new Date(start + 1000))
-  const header = page.locator('.summary.live')
-  const read = (id) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: id + '.md' } })
-  const result = (id) => ({
-    type: 'user',
-    message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
-  })
-  const stream = (type, fields) => ({ type: 'stream_event', event: { type, index: 0, ...fields } })
-  const think = stream('content_block_start', { content_block: { type: 'thinking' } })
-  const delta = stream('content_block_delta', { delta: { type: 'thinking_delta', estimated_tokens: 5 } })
-  const stop = stream('content_block_stop')
-  const send = (...events) =>
+function eventSender(page, embedded = false) {
+  return (...events) =>
     page.evaluate(
       async (events) => {
         const { app } = (await import('/src/lib/session.svelte.ts')).ui
@@ -442,6 +431,67 @@ async function checkThinkingAfterTools(page, embedded = false) {
       },
       embedded ? events.map((e) => ({ ...e, parent_tool_use_id: 'agent' })) : events,
     )
+}
+
+function result(id) {
+  return {
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
+  }
+}
+
+async function checkBackgroundReport(page) {
+  const job = { type: 'system', task_id: 'build', tool_use_id: 'launch', task_type: 'local_bash' }
+  const send = eventSender(page)
+  const say = (content) => ({ type: 'assistant', message: { content } })
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = []
+  })
+  await send(
+    { type: 'user', message: { content: 'Build project' } },
+    say('Starting build'),
+    say([
+      {
+        type: 'tool_use',
+        id: 'launch',
+        name: 'Bash',
+        input: { command: 'npm run build', run_in_background: true },
+      },
+    ]),
+    { ...job, subtype: 'task_started', is_backgrounded: true },
+    result('launch'),
+    { type: 'user', priority: 'next', message: { content: 'Check warnings too' } },
+  )
+  const summary = page.locator('.process > .summary')
+  const earlier = await page.getByText('Starting build', { exact: true }).elementHandle()
+  assert.equal(await summary.count(), 0)
+  await send(say('Checking warnings'))
+  await page.getByText('Checking warnings', { exact: true }).waitFor()
+  assert.equal(await summary.count(), 0, 'The steer acknowledgement folded a running build')
+  await send(say([{ type: 'tool_use', id: 'log', name: 'Read', input: { file_path: 'build.log' } }]))
+  await page.locator('.summary.live').filter({ hasText: 'Reading build.log' }).waitFor()
+  assert.equal(await summary.count(), 0)
+  assert.ok(await earlier.evaluate((el) => el.isConnected))
+  await send(result('log'), { ...job, subtype: 'task_notification', status: 'completed' })
+  assert.equal(await summary.count(), 0, 'The background receipt folded an earlier progress update')
+  await send(say('Build verified'))
+  await page.getByText('Build verified', { exact: true }).waitFor()
+  assert.equal(await summary.getAttribute('aria-expanded'), 'false')
+  await page.locator('.summary.live').waitFor({ state: 'detached' })
+}
+
+async function checkThinkingAfterTools(page, embedded = false) {
+  const start = Date.now()
+  await page.clock.install({ time: new Date(start) })
+  await page.clock.pauseAt(new Date(start + 1000))
+  const header = page.locator('.summary.live')
+  const read = (id) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: id + '.md' } })
+  const stream = (type, fields) => ({ type: 'stream_event', event: { type, index: 0, ...fields } })
+  const think = stream('content_block_start', { content_block: { type: 'thinking' } })
+  const delta = stream('content_block_delta', { delta: { type: 'thinking_delta', estimated_tokens: 5 } })
+  const stop = stream('content_block_stop')
+  const send = eventSender(page, embedded)
   const checkWaiting = async () => {
     assert.match(await header.innerText(), /Waiting…/)
     assert.equal(await header.locator('.glyph img').count(), 1)
@@ -496,8 +546,53 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.match(await header.innerText(), /Read c.md/)
   await page.clock.fastForward(1)
   await checkWaiting()
+  await checkReadImages(page, send, checkWaiting)
   await send({ type: 'assistant', message: { content: 'Finished' } })
   await header.waitFor({ state: 'detached' })
+}
+
+async function checkReadImages(page, send, checkWaiting) {
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    const src = canvas.toDataURL('image/jpeg')
+    window.imageLoads = []
+    window.__TAURI_INTERNALS__ = {
+      invoke: async () => new Promise((resolve) => window.imageLoads.push(() => resolve(src))),
+    }
+    return src.split(',')[1]
+  })
+  const call = (id) => ({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: 'raw.jpg' } }] },
+  })
+  const photo = result('photo')
+  photo.message.content[0].content = [
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+  ]
+  const picture = page.locator('.summary.live + .fold-body .compact img')
+  // Late summaries and the waiting caption must neither restart a disk read
+  // nor remove its destination before the image has decoded.
+  await send(call('disk'), result('disk'))
+  await send({ type: 'tool_use_summary', preceding_tool_use_ids: ['disk'], summary: 'Done' })
+  await page.clock.fastForward(10000)
+  await checkWaiting()
+  assert.equal(await page.evaluate(() => window.imageLoads.length), 1)
+  await page.evaluate(() => window.imageLoads[0]())
+  await picture.evaluate((img) => img.decode())
+  assert.equal(await picture.locator('..').getAttribute('title'), 'Current file preview')
+
+  // A new invocation of the same path can carry different bytes. Neither
+  // the earlier disk read nor a later idle timer may replace the snapshot.
+  await send(call('delayed'), result('delayed'))
+  await send(call('photo'), photo)
+  const snapshot = await picture.elementHandle()
+  await snapshot.evaluate((img) => img.decode())
+  assert.equal(await page.evaluate(() => window.imageLoads.length), 2)
+  await page.evaluate(() => window.imageLoads[1]())
+  await page.clock.fastForward(10000)
+  await checkWaiting()
+  assert.ok(await snapshot.evaluate((img) => img.isConnected && img.naturalWidth > 0))
+  assert.equal(await picture.locator('..').getAttribute('title'), null)
 }
 
 async function checkImageDisclosure(page, motion) {

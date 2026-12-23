@@ -120,26 +120,28 @@
   // Prefer Claude's exact snapshot. Archived tool fields can be shortened,
   // so an open Read may need the current, project-local image instead.
   let broken = $state.raw<string[]>([])
-  const snapshots = $derived(outputImages(item.output).filter((src) => !broken.includes(src)))
-  let local = $state.raw<{ call: Action; src?: string }>()
-  $effect(() => {
-    local = undefined
-    if (!image || snapshots.length) return
-    const call = item
+  const receipt = $derived(item.output)
+  const snapshots = $derived(outputImages(receipt).filter((src) => !broken.includes(src)))
+  // Feed replaces an Action on summary/progress updates. Only a change
+  // to the image source should invalidate an in-flight or displayed read.
+  const localPath = $derived(snapshots.length ? undefined : image?.path)
+  let fallback = $state.raw<{ src?: string }>()
+  $effect.pre(() => {
+    fallback = undefined
+    if (!localPath) return
     let current = true
-    void projectImage(cwd, image.path)
+    void projectImage(cwd, localPath)
       .catch(() => undefined)
       .then((src) => {
-        if (current) local = { call, src }
+        if (current) fallback = { src }
       })
     return () => {
       current = false
     }
   })
-  const fallback = $derived(local?.call === item ? local : undefined)
   const images = $derived(fallback?.src ? [fallback.src] : snapshots)
   function unavailable(src: string) {
-    if (fallback?.src === src) local = { call: item }
+    if (fallback?.src === src) fallback = {}
     else if (snapshots.includes(src)) broken = [...broken, src]
   }
   function toggle(event: MouseEvent & { currentTarget: HTMLButtonElement }) {

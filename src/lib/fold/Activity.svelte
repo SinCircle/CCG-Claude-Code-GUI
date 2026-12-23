@@ -70,10 +70,12 @@
   // Thinking changes only the icon. Keep the tool's title, preview and animation identity.
   const override = $derived(status || (waiting ? (lang === 'zh' ? '等待中…' : 'Waiting…') : ''))
   const destination = $derived(current ?? last)
-  const eligible = $derived(live && !override && !destination.error)
+  // Waiting replaces the caption, not the last successful Read. A slow
+  // preview may still be loading when the silence timer expires.
+  const eligible = $derived(live && !status && !destination.error)
   const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
   const incoming = $derived(
-    eligible && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
+    eligible && !waiting && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
   )
   const preview = $derived(!!image || !!incoming)
 
@@ -195,7 +197,7 @@
         {label}
         {lang}
         id={waiting ? 'waiting' : callId}
-        children={file ? named : undefined}
+        children={file && !override ? named : undefined}
       />
       {#if live && !embedded}<Progress {waiting} standalone={!label} />{/if}
       <span class="arrow"><ChevronDown size={13} /></span>
@@ -232,7 +234,9 @@
         {:else}
           <PreviewFrame local visible={!!image || !!changes?.lines.length} identity={callId}>
             {#if image}
-              <Tool {lang} {cwd} item={previewItem} imagePreview={image} />
+              {#key previewItem.toolUseId}
+                <Tool {lang} {cwd} item={previewItem} imagePreview={image} />
+              {/key}
             {:else if changes}
               <Changes item={previewItem} {lang} preview={changes} />
             {/if}

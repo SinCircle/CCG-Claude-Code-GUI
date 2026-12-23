@@ -179,7 +179,8 @@ export class TurnTimeline {
     let reported = start
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
-      if (reportingReply(row)) reported = i + 1
+      const reply = reportingReply(row)
+      if (reply && !reply.progressOnly) reported = i + 1
       // Automatic compaction belongs to the running turn. Manual /compact
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)

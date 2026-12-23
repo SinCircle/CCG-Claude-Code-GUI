@@ -21,7 +21,7 @@ import { afterDisclosure } from './motion'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
 import { ChecklistIndex, currentChecklist } from './checklist'
-import { runningWorkflows, updateTasks } from './agents'
+import { runningWorkflows, taskRunning, updateTasks } from './agents'
 import { sessionActivity } from './activity'
 import { activeJobSection, JobIndex } from './jobs'
 import { contextUsage } from './context'
@@ -428,6 +428,7 @@ class Workspace {
   events = $state.raw<any[]>([])
   approvals = $state.raw<any[]>([])
   tasks = $state.raw<Record<string, any>>({})
+  private tasksRunning = $derived(Object.values(this.tasks).some(taskRunning))
   private workflowIndex = new WorkflowIndex()
   workflows = $derived(this.workflowIndex.update(this.events, this.tasks))
   private checklistIndex = new ChecklistIndex()
@@ -2119,6 +2120,16 @@ class Workspace {
     }
     if (m.type === 'user' && m.isReplay) return
     if (this.stopping && turnFailed(m)) return
+    // The task can finish before the next UI flush. Keep its state with the
+    // incoming prose so a later notification cannot turn progress into a report.
+    if (
+      main &&
+      (m.type === 'assistant' ||
+        m.event?.delta?.type === 'text_delta' ||
+        m.event?.content_block?.type === 'text') &&
+      this.tasksRunning
+    )
+      m = { ...m, ccgTasksPending: true }
     if (
       ['user', 'assistant', 'stream_event', 'system', 'tool_progress', 'tool_use_summary'].includes(
         m.type,

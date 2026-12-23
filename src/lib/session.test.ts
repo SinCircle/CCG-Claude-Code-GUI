@@ -107,6 +107,42 @@ it('never retries a rejected folder as a file or application', async () => {
   })
 })
 
+it('keeps a streamed progress message live when a background snapshot clears mid-message', async () => {
+  const app = await chat()
+  const { Feed } = await import('./fold/feed')
+  const task = { task_id: 'job', task_type: 'local_agent' }
+  const start = {
+    type: 'stream_event',
+    event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+  }
+  const stream = (text: string) => ({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+  })
+  app.consume({ type: 'user', message: { content: 'start' } })
+  app.consume({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'read', name: 'Read' }] },
+  })
+  app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [task] })
+  app.consume(start)
+  app.consume(stream('Still'))
+  app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+  app.consume(stream(' working'))
+  app.consume({ type: 'assistant', message: { content: 'Still working' } })
+  app.consume({ type: 'user', message: { content: '<task-notification>done</task-notification>' } })
+  await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('user'))
+  const feed = new Feed()
+  const live = feed.display(app.events, true)
+  expect(live.map((row) => row.kind)).toEqual(['user', 'group', 'assistant', 'group'])
+  expect(live[2]).toMatchObject({ text: 'Still working' })
+  app.consume({ type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } } })
+  app.consume(start)
+  app.consume(stream('Verified'))
+  await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('stream_event'))
+  expect(feed.display(app.events, true).map((row) => row.kind)).toEqual(['user', 'process', 'assistant'])
+})
+
 it('holds system prompt changes through task completion and automatic follow-up turns', async () => {
   const app = await chat()
   const job = { task_id: 'job', task_type: 'local_bash', is_backgrounded: true }

@@ -175,6 +175,24 @@ it('folds at the first nonblank streamed text and keeps disclosure keys through 
   expect(final[1]).toMatchObject({ duration: 6000 })
 })
 
+it('keeps tool-bound prose in place until the next real report', () => {
+  const feed = new Feed()
+  const events = [
+    user('one'),
+    say('starting'),
+    read('a'),
+    done('a'),
+    user('adjust', true),
+    { type: 'assistant', message: { content: 'adjusting', stop_reason: 'tool_use' } },
+    read('b'),
+  ]
+  const live = feed.display(events, true)
+  expect(summary(live)).toEqual(['one', 'starting', 'group', 'adjust', 'adjusting', 'group'])
+  expect(liveGroupFor(live, true)).toBe(live.at(-1))
+  const answer = feed.display([...events, done('b'), say('verified')], true)
+  expect(summary(answer)).toEqual(['one', 'adjust', 'process', 'verified'])
+})
+
 it('keeps folded work and the last report in place when tools resume', () => {
   const feed = new Feed()
   const events: any[] = [user('one'), read('a'), done('a'), say('checking')]
