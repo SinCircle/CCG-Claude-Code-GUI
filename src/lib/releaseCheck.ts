@@ -1,5 +1,5 @@
 export type Release = { latest: string; available: boolean; checked: number }
-const hour = 60 * 60 * 1000
+export const settingsCacheTtl = 10 * 60 * 1000
 
 export function releaseForVersion(
   installed: string,
@@ -17,7 +17,7 @@ export function releaseForVersion(
 export function releaseCache(
   key: string,
   source: { version: string; path?: string; channel?: string | null },
-  ttl = hour,
+  ttl = settingsCacheTtl,
 ) {
   return {
     read(now = Date.now()) {

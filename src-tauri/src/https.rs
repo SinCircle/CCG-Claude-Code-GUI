@@ -2,16 +2,62 @@
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use windows::core::HSTRING;
 use windows_sys::{core::w, Win32::Networking::WinHttp::*};
 
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Error {
+    Code(&'static str),
+    RateLimited { retry_after: u64 },
+}
+
+impl From<&'static str> for Error {
+    fn from(code: &'static str) -> Self {
+        Self::Code(code)
+    }
+}
+
+fn transport_error() -> Error {
+    match unsafe { windows_sys::Win32::Foundation::GetLastError() } {
+        ERROR_WINHTTP_TIMEOUT => Error::Code("timeout"),
+        _ => Error::Code("network"),
+    }
+}
+
+fn response_error(status: u32, header: impl Fn(&str) -> Option<u64>, now: u64) -> Error {
+    match status {
+        403 | 429 => {
+            let delay = header("Retry-After");
+            let exhausted = header("X-RateLimit-Remaining") == Some(0);
+            if status == 403 && !exhausted && delay.is_none() {
+                return Error::Code("forbidden");
+            }
+            let reset = if exhausted {
+                header("X-RateLimit-Reset")
+            } else {
+                None
+            };
+            let seconds = delay
+                .or_else(|| reset.map(|ts| ts.saturating_sub(now)))
+                .unwrap_or(60);
+            Error::RateLimited {
+                retry_after: seconds.clamp(1, 86400),
+            }
+        }
+        408 | 504 => Error::Code("timeout"),
+        500..=599 => Error::Code("unavailable"),
+        _ => Error::Code("http"),
+    }
+}
+
 struct Handle(*mut c_void);
 impl Handle {
-    fn new(ptr: *mut c_void) -> Result<Self, &'static str> {
+    fn new(ptr: *mut c_void) -> Result<Self, Error> {
         if ptr.is_null() {
-            Err("network")
+            Err(transport_error())
         } else {
             Ok(Self(ptr))
         }
@@ -37,12 +83,7 @@ fn release_path(location: &str) -> Option<&str> {
         .then_some(path)
 }
 
-pub(crate) fn get(
-    host: &str,
-    path: &str,
-    limit: usize,
-    seconds: u64,
-) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn get(host: &str, path: &str, limit: usize, seconds: u64) -> Result<Vec<u8>, Error> {
     get_with_progress(host, path, limit, seconds, |_| {})
 }
 
@@ -52,7 +93,7 @@ pub(crate) fn get_with_progress(
     limit: usize,
     seconds: u64,
     mut received: impl FnMut(usize),
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<Vec<u8>, Error> {
     request(
         host,
         path,
@@ -68,7 +109,7 @@ fn request(
     limit: usize,
     deadline: Instant,
     received: &mut dyn FnMut(usize),
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<Vec<u8>, Error> {
     // All handles are synchronous, scoped to this worker, and closed in reverse
     // order. The HTTP status and body buffers remain live for their entire call.
     unsafe {
@@ -80,7 +121,7 @@ fn request(
             0,
         ))?;
         if WinHttpSetTimeouts(session.0, 3000, 5000, 5000, 10000) == 0 {
-            return Err("network");
+            return Err(transport_error());
         }
         let host = Handle::new(WinHttpConnect(
             session.0,
@@ -107,7 +148,7 @@ fn request(
             || WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0
             || WinHttpReceiveResponse(req.0, null_mut()) == 0
         {
-            return Err("network");
+            return Err(transport_error());
         }
         let mut status = 0u32;
         let mut size = size_of::<u32>() as u32;
@@ -120,7 +161,7 @@ fn request(
             null_mut(),
         ) == 0
         {
-            return Err("network");
+            return Err(transport_error());
         }
         if domain == "github.com" && status == 302 {
             let mut location = [0u16; 4096];
@@ -134,7 +175,7 @@ fn request(
                 null_mut(),
             ) == 0
             {
-                return Err("network");
+                return Err(transport_error());
             }
             let location =
                 String::from_utf16(&location[..size as usize / 2]).map_err(|_| "invalid")?;
@@ -142,23 +183,39 @@ fn request(
             return request(RELEASE_HOST, path, limit, deadline, received);
         }
         if status != 200 {
-            return Err("network");
+            let header = |name: &str| {
+                let mut number = 0u32;
+                let mut len = size_of_val(&number) as u32;
+                let ok = WinHttpQueryHeaders(
+                    req.0,
+                    WINHTTP_QUERY_CUSTOM | WINHTTP_QUERY_FLAG_NUMBER,
+                    HSTRING::from(name).as_ptr(),
+                    (&raw mut number).cast(),
+                    &mut len,
+                    null_mut(),
+                );
+                (ok != 0).then_some(u64::from(number))
+            };
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            return Err(response_error(status, header, now.as_secs()));
         }
         let mut buf = [0u8; 32 * 1024];
         let mut body = Vec::with_capacity(limit.min(buf.len()));
         loop {
             if Instant::now() >= deadline {
-                return Err("timeout");
+                return Err("timeout".into());
             }
             let mut count = 0;
             if WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut count) == 0 {
-                return Err("network");
+                return Err(transport_error());
             }
             if count == 0 {
                 return Ok(body);
             }
             if count as usize > limit - body.len() {
-                return Err("invalid");
+                return Err("invalid".into());
             }
             body.extend_from_slice(&buf[..count as usize]);
             received(body.len());
@@ -169,6 +226,40 @@ fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_http_responses_and_respect_github_reset() {
+        let quota = |name: &str| match name {
+            "X-RateLimit-Remaining" => Some(0),
+            "X-RateLimit-Reset" => Some(1797998010),
+            _ => None,
+        };
+        assert_eq!(
+            serde_json::to_value(response_error(403, quota, 1797997949)).unwrap(),
+            serde_json::json!({"retry_after": 61})
+        );
+        for status in [403, 429] {
+            assert_eq!(
+                response_error(
+                    status,
+                    |name| if name == "Retry-After" {
+                        Some(90)
+                    } else {
+                        quota(name)
+                    },
+                    1797997949
+                ),
+                Error::RateLimited { retry_after: 90 }
+            );
+        }
+        assert_eq!(
+            response_error(429, |_| None, 0),
+            Error::RateLimited { retry_after: 60 }
+        );
+        assert_eq!(response_error(403, |_| None, 0), Error::Code("forbidden"));
+        assert_eq!(response_error(503, |_| None, 0), Error::Code("unavailable"));
+        assert_eq!(response_error(504, |_| None, 0), Error::Code("timeout"));
+    }
 
     #[test]
     fn signed_assets_must_stay_on_githubs_release_host() {

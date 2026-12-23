@@ -106,7 +106,6 @@ fn explore(cwd: String) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 fn shutdown(app: &tauri::AppHandle) {
-    notifications::shutdown();
     app.state::<bridge::Bridge>().stop();
     app.state::<native::Native>().stop();
 }
@@ -228,6 +227,12 @@ fn main() {
             native::native_resize,
             native::native_stop
         ])
-        .run(context)
-        .expect("Unable to start CCG");
+        .build(context)
+        .expect("Unable to start CCG")
+        .run(|_, event| {
+            // WinRT objects belong to the event loop thread, including on an updater exit.
+            if matches!(event, tauri::RunEvent::Exit) {
+                notifications::shutdown();
+            }
+        });
 }

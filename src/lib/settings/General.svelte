@@ -31,7 +31,6 @@
   import { Monitor, Sun, Moon, AlertTriangle, Download, Check, RotateCw } from 'lucide-svelte'
   import { version } from '../../../package.json'
   import Segmented from '../Segmented.svelte'
-  import RunIcon from '../RunIcon.svelte'
   import Switch from './Switch.svelte'
   import UpdateMeter from './UpdateMeter.svelte'
   import { kernel } from '../kernel.svelte'
@@ -40,11 +39,13 @@
   import { desktop, ui, t } from '../session.svelte'
 
   onMount(() => {
-    if (desktop) void appUpdate.check()
+    void ui.app.manageCli('open')
+    if (desktop) void appUpdate.check('cached')
   })
 
   const app = $derived(ui.app)
   const checkCcg = $derived(t('检查 CCG 更新', 'Check for CCG updates'))
+  const cliBusy = $derived(kernel.reading || kernel.checking || kernel.updating)
   const autoLabel = $derived(t('自动更新 CCG', 'Automatically update CCG'))
   const appearance = $derived([
     {
@@ -71,13 +72,11 @@
           : '',
   )
   const checkHint = $derived(
-    !kernel.info
+    kernel.missing
       ? t('重新检测 Claude Code', 'Detect Claude Code again')
       : kernel.checkFailed
         ? t('检查失败，单击重试', 'Check failed. Click to retry.')
-        : kernel.checking
-          ? t('正在检查更新', 'Checking for updates')
-          : t('检查更新', 'Check for updates'),
+        : t('检查 Claude Code 更新', 'Check for Claude Code updates'),
   )
   let lastMenuClick = -Infinity
   function changeExplorerMenu() {
@@ -87,6 +86,11 @@
     void setExplorerMenu(!menuEnabled, app.lang === 'zh')
   }
 </script>
+
+{#snippet currentStatus(label: string)}
+  <span class="status-icon" aria-hidden="true"><Check size={15} /><RotateCw size={15} /></span>
+  {label}
+{/snippet}
 
 <h2>{t('界面', 'Interface')}</h2>
 <div class="settings-list">
@@ -169,24 +173,16 @@
       CCG
       <span class="ccg-version ellipsis">v{version}</span>
     </div>
-    {#if appUpdate.release && !appUpdate.waiting}
-      <button
-        class="icon ccg-check"
-        disabled={appUpdate.busy}
-        aria-label={checkCcg}
-        title={checkCcg}
-        onclick={() => void appUpdate.check()}
-      >
-        <RotateCw size={15} />
-      </button>
-    {/if}
     <button
       class="settings-action ccg-update"
       class:current={!!appUpdate.installed || appUpdate.release?.available === false}
       disabled={appUpdate.busy ||
-        (!!appUpdate.installed && !appUpdate.waiting) ||
-        appUpdate.release?.available === false}
+        !!appUpdate.limitedUntil ||
+        (!!appUpdate.installed && !appUpdate.waiting)}
       aria-busy={appUpdate.busy}
+      title={!appUpdate.busy && !appUpdate.installed && appUpdate.release?.available === false
+        ? checkCcg
+        : undefined}
       aria-label={!appUpdate.release && !appUpdate.installed && !appUpdate.busy ? checkCcg : undefined}
       onclick={() =>
         void (appUpdate.waiting
@@ -212,7 +208,7 @@
         {:else if appUpdate.release?.available}
           <span class="ellipsis">{t('更新至 ', 'Update to ')}{appUpdate.release.latest}</span>
         {:else if appUpdate.release}
-          <Check size={15} />{t('已是最新', 'Up to date')}
+          {@render currentStatus(t('已是最新', 'Up to date'))}
         {:else}
           <RotateCw size={14} />{t('检查更新', 'Check')}
         {/if}
@@ -262,35 +258,32 @@
           (kernel.missing ? t('未检测到', 'Not found') : kernel.reading ? '…' : '')}
       </span>
     </div>
-    <button
-      class="icon kernel-check"
-      disabled={kernel.reading || kernel.updating || kernel.checking}
-      aria-label={checkHint}
-      aria-busy={kernel.checking}
-      title={checkHint}
-      onclick={() => void app.manageCli('check')}
-    >
-      {#if kernel.checking}
-        <RunIcon state="running" label={checkHint} />
-      {:else if kernel.checkFailed}
-        <AlertTriangle size={15} />
-      {:else}
-        <RotateCw size={15} />
-      {/if}
-    </button>
+    {#if kernel.missing || kernel.checkFailed}
+      <button
+        class="icon kernel-check"
+        disabled={cliBusy}
+        aria-label={checkHint}
+        title={checkHint}
+        onclick={() => void app.manageCli('check')}
+      >
+        {#if kernel.checkFailed}<AlertTriangle size={15} />{:else}<RotateCw size={15} />{/if}
+      </button>
+    {/if}
     <button
       class="settings-action kernel-update"
       class:current={kernel.current}
-      disabled={kernel.reading || kernel.updating || kernel.current}
-      aria-busy={kernel.updating}
+      disabled={cliBusy}
+      aria-busy={cliBusy}
+      title={!cliBusy && kernel.current && !updateHint ? checkHint : undefined}
       aria-describedby={updateHint ? 'kernel-detail' : undefined}
-      onclick={() => void app.manageCli(kernel.missing ? 'install' : 'update')}
+      onclick={() =>
+        void app.manageCli(kernel.current ? 'check' : kernel.missing ? 'install' : 'update')}
     >
       <span class="kernel-status" aria-live="polite" aria-atomic="true">
-        {#if kernel.updating}
+        {#if cliBusy}
           <UpdateMeter
             progress={kernel.progress}
-            fallback={kernel.installing ? 'installing' : 'updating'}
+            fallback={kernel.installing ? 'installing' : kernel.updating ? 'updating' : 'checking'}
           />
         {:else if kernel.missing}
           {#if kernel.retry}
@@ -300,20 +293,18 @@
           {/if}
         {:else if kernel.retry}
           <RotateCw size={14} />{t('重试', 'Retry')}
-        {:else if kernel.result}
-          <Check size={15} />{kernel.result === 'installed'
-            ? t('已安装', 'Installed')
-            : kernel.result === 'updated'
-              ? t('已更新', 'Updated')
-              : kernel.result === 'current'
-                ? t('已是最新', 'Up to date')
-                : t('未变更', 'No change')}
-        {:else if kernel.reading && !kernel.info}
-          <RunIcon state="running" label={t('正在检测', 'Checking')} />
+        {:else if kernel.current}
+          {@render currentStatus(
+            kernel.result === 'installed'
+              ? t('已安装', 'Installed')
+              : kernel.result === 'updated'
+                ? t('已更新', 'Updated')
+                : t('已是最新', 'Up to date'),
+          )}
+        {:else if kernel.result === 'unchanged'}
+          <Check size={15} />{t('未变更', 'No change')}
         {:else if kernel.release?.available}
           <span class="ellipsis">{t('更新至 ', 'Update ')}{kernel.release.latest}</span>
-        {:else if kernel.release}
-          <Check size={15} />{t('已是最新', 'Up to date')}
         {:else}
           <Download size={14} />{t('更新内核', 'Update CLI')}
         {/if}
@@ -380,6 +371,20 @@
   button.settings-action.kernel-update.current {
     background: transparent;
     color: var(--muted);
+    opacity: 1;
+  }
+  .status-icon {
+    display: grid;
+  }
+  .status-icon :global(svg) {
+    grid-area: 1 / 1;
+    transition: opacity 120ms;
+  }
+  .status-icon :global(svg:last-child),
+  button:is(:hover, :focus-visible) .status-icon :global(svg:first-child) {
+    opacity: 0;
+  }
+  button:is(:hover, :focus-visible) .status-icon :global(svg:last-child) {
     opacity: 1;
   }
   button.settings-action[aria-busy='true'] {

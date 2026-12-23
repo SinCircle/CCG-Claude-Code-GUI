@@ -16,7 +16,11 @@ pub(super) fn fetch(channel: &str) -> Result<String, &'static str> {
         "latest" => "/claude-code-releases/latest",
         _ => return Err("channel"),
     };
-    let bytes = crate::https::get("downloads.claude.ai", path, 63, 12)?;
+    let bytes =
+        crate::https::get("downloads.claude.ai", path, 63, 12).map_err(|err| match err {
+            crate::https::Error::Code(code) => code,
+            crate::https::Error::RateLimited { .. } => "network",
+        })?;
     version(&bytes).ok_or("invalid")
 }
 

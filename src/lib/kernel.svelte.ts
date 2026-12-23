@@ -80,6 +80,7 @@ class Kernel {
   }
   async refresh(check: 'none' | 'cached' | 'force' = 'none') {
     if (this.reading || this.updating || this.checking) return
+    if (check === 'cached' && this.info && this.release && cachedRelease(this.info)) return
     this.reading = true
     try {
       const info = await invoke<CliInfo>('cli_info')

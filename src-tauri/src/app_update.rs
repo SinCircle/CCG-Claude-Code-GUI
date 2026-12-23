@@ -19,6 +19,7 @@ pub use restart::WindowState;
 
 const REPO: &str = "SinCircle/CCG-Claude-Code-GUI";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const CHECK_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const PORTABLE: bool = cfg!(all(
     feature = "custom-protocol",
@@ -31,6 +32,7 @@ static UPDATE: Mutex<Phase> = Mutex::new(Phase::Idle);
 
 enum Phase {
     Idle,
+    Checked(Candidate, Instant),
     Downloaded(Candidate, Vec<u8>),
     Installed {
         version: String,
@@ -41,6 +43,31 @@ enum Phase {
 }
 
 impl Phase {
+    // A check followed immediately by a download is one GitHub metadata lookup.
+    // Cache only the native response, never a path or digest supplied by the UI.
+    fn check(&mut self) -> Result<Update, https::Error> {
+        if matches!(self, Self::Installed { .. } | Self::Restarting) {
+            return Err("busy".into());
+        }
+        let candidate = Candidate::latest()?;
+        let status = candidate.status();
+        *self = Self::Checked(candidate, Instant::now());
+        Ok(status)
+    }
+
+    fn candidate(
+        &mut self,
+        expected: &str,
+        fetch: impl FnOnce() -> Result<Candidate, https::Error>,
+    ) -> Result<Candidate, https::Error> {
+        if let Self::Checked(candidate, checked) = std::mem::replace(self, Self::Idle) {
+            if checked.elapsed() < CHECK_TTL && candidate.version.to_string() == expected {
+                return Ok(candidate);
+            }
+        }
+        fetch()
+    }
+
     fn ready(&self, expected: &str) -> Result<(&Candidate, &[u8]), &'static str> {
         match self {
             Self::Downloaded(release, bytes) if release.version.to_string() == expected => {
@@ -131,10 +158,10 @@ impl Candidate {
         })
     }
 
-    fn latest() -> Result<Self, &'static str> {
+    fn latest() -> Result<Self, https::Error> {
         let path = format!("/repos/{REPO}/releases/latest");
         let bytes = https::get("api.github.com", &path, 1024 * 1024, 20)?;
-        Self::parse(&bytes).ok_or("invalid")
+        Self::parse(&bytes).ok_or_else(|| "invalid".into())
     }
 
     fn status(&self) -> Update {
@@ -144,7 +171,7 @@ impl Candidate {
         }
     }
 
-    fn download(&self, progress: &Channel<Progress>) -> Result<Vec<u8>, &'static str> {
+    fn download(&self, progress: &Channel<Progress>) -> Result<Vec<u8>, https::Error> {
         let report = |received| {
             let _ = progress.send(Progress {
                 received: Some(received),
@@ -162,7 +189,7 @@ impl Candidate {
         })?;
         Stage::Verifying.report(progress);
         if !self.verified(&bytes) {
-            return Err("verify");
+            return Err("verify".into());
         }
         Ok(bytes)
     }
@@ -173,16 +200,15 @@ impl Candidate {
 }
 
 #[tauri::command(async)]
-pub fn check_ccg_update() -> Result<Update, String> {
-    let _guard = UPDATE.try_lock().map_err(|_| "busy")?;
-    Ok(Candidate::latest()?.status())
+pub fn check_ccg_update() -> Result<Update, https::Error> {
+    UPDATE.try_lock().map_err(|_| "busy")?.check()
 }
 
 #[tauri::command(async)]
 pub fn download_ccg_update(
     expected_version: String,
     progress: Channel<Progress>,
-) -> Result<Update, String> {
+) -> Result<Update, https::Error> {
     if !PORTABLE {
         return Err("unsupported".into());
     }
@@ -194,7 +220,7 @@ pub fn download_ccg_update(
         return Err("changed".into());
     }
     Stage::Checking.report(&progress);
-    let candidate = Candidate::latest()?;
+    let candidate = phase.candidate(&expected_version, Candidate::latest)?;
     let status = candidate.status();
     if !status.available || status.latest != expected_version {
         return Err("changed".into());
@@ -310,6 +336,28 @@ mod tests {
         assert!(candidate.verified(b"MZab"));
         assert!(!candidate.verified(b"MZcd"));
         assert!(!candidate.verified(b"MZ"));
+    }
+
+    #[test]
+    fn use_the_checked_candidate_once_for_an_immediate_matching_download() {
+        let checked =
+            |age| Phase::Checked(parse(release("v999.0.0")).unwrap(), Instant::now() - age);
+        let mut phase = checked(Duration::from_secs(599));
+        let cached = phase
+            .candidate("999.0.0", || panic!("unnecessary second API call"))
+            .unwrap();
+        assert!(cached.verified(b"MZab"));
+        assert!(matches!(phase, Phase::Idle));
+        for (mut state, expected) in [
+            (Phase::Idle, "999.0.0"),
+            (checked(Duration::ZERO), "999.0.1"),
+            (checked(CHECK_TTL), "999.0.0"),
+        ] {
+            assert!(matches!(
+                state.candidate(expected, || Err("network".into())),
+                Err(https::Error::Code("network"))
+            ));
+        }
     }
 
     #[test]

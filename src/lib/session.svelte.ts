@@ -2114,8 +2114,7 @@ class Workspace {
   }
   show(p: Panel | 'tasks' | 'status' | 'mcp') {
     if (p === 'rewind') return this.openRewind()
-    if (p === 'settings') void this.manageCli('open')
-    else if (p === 'status' && !this.info) void kernel.refresh()
+    if (p === 'status' && !this.info) void kernel.refresh()
     if (p === 'tasks' || p === 'status') {
       this.panel = ''
       this.side = p

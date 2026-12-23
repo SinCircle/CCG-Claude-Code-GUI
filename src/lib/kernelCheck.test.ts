@@ -21,7 +21,7 @@ it('compares numeric version components and rejects invalid version pointers', (
   }
 })
 
-it('expires after exactly one hour and isolates installation, version and channel', () => {
+it('expires after exactly ten minutes and isolates installation, version and channel', () => {
   const store = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => store.get(key),
@@ -31,9 +31,9 @@ it('expires after exactly one hour and isolates installation, version and channe
   const now = Date.now()
   const release = releaseFor(info, '2.1.10', now)
   saveRelease(info, release)
-  expect(cachedRelease(info, now + 3599999)).toEqual(release)
+  expect(cachedRelease(info, now + 599_999)).toEqual(release)
   expect(cachedRelease({ ...info, version: '2.1.9' }, now)).toEqual(release)
-  expect(cachedRelease(info, now + 3600000)).toBeUndefined()
+  expect(cachedRelease(info, now + 600_000)).toBeUndefined()
   expect(cachedRelease(info, now - 1)).toBeUndefined()
   expect(cachedRelease({ ...info, version: '2.1.10' }, now)).toBeUndefined()
   expect(cachedRelease({ ...info, path: 'D:/CLI/claude.exe' }, now)).toBeUndefined()

@@ -164,7 +164,7 @@ pub fn clear_notification(app: AppHandle, key: String) -> Result<(), String> {
     }
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        toast::dismiss(&handle, &key);
+        toast::dismiss(&key);
         let current = NOTICES.with_borrow_mut(|queue| {
             queue.pending.retain(|p| p.key != key);
             queue.current.as_ref().is_some_and(|(id, _)| id == &key)

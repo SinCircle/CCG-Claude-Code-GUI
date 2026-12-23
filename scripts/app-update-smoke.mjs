@@ -19,6 +19,8 @@ function desktop({ version, latest }) {
   const events = {}
   const test = (window.fixture = {
     calls: [],
+    cliCalls: [],
+    cliLatest: '1.2.3',
     titles: [],
     focused: true,
     focus(focused) {
@@ -57,8 +59,11 @@ function desktop({ version, latest }) {
           return []
         case 'cli_info':
           return { path: 'D:\\Mock\\claude.exe', version: '1.2.3', channel: 'latest' }
+        case 'update_cli':
+        case 'install_cli':
         case 'check_cli_update':
-          return '1.2.3'
+          test.cliCalls.push(command)
+          return test.cliLatest
         case 'start_cli':
           reply(args.generation, 'ccg-init')
           return 'D:\\Mock\\claude.exe'
@@ -113,6 +118,13 @@ try {
   const offer = action.filter({ hasText: 'Update to ' + latest })
   const button = (name) => page.getByRole('button', { name, exact: true })
   const calls = () => page.evaluate(() => window.fixture.calls)
+  const checks = async (count) => {
+    assert.deepEqual(await calls(), Array(count).fill(check))
+    assert.deepEqual(
+      await page.evaluate(() => window.fixture.cliCalls),
+      Array(count).fill('check_cli_update'),
+    )
+  }
   const open = async () => {
     await editor.waitFor()
     await page.keyboard.press('Control+,')
@@ -156,10 +168,8 @@ try {
   await open()
   assert.equal(await auto.getAttribute('aria-checked'), 'false')
   await offer.waitFor()
-  assert.deepEqual(await calls(), [check])
-  await page.locator('.ccg-check').click()
-  await offer.waitFor()
-  assert.deepEqual(await calls(), [check, check])
+  await checks(0)
+  assert.equal(await page.locator('.ccg button').count(), 1)
 
   // A single progress channel follows the download across settings remounts.
   await page.evaluate(() => (window.fixture.holdDownload = true))
@@ -187,19 +197,71 @@ try {
   assert.equal(await meter.getAttribute('aria-valuenow'), null)
   await page.evaluate(() => window.fixture.finishDownload())
   await restarted()
-  assert.deepEqual(await calls(), [check, check, download, install, restart])
+  assert.deepEqual(await calls(), [download, install, restart])
 
-  // A cached "Up to date" must not hide a new release when returning to General.
+  // Successful checks are cached across Settings and General remounts for ten minutes.
   await reset()
   await page.evaluate(() => (window.fixture.current = true))
   await open()
-  await action.filter({ hasText: 'Up to date' }).waitFor()
-  await page.locator('[data-page="about"]').click()
+  const expectCurrent = async () => {
+    await action.filter({ hasText: 'Up to date' }).waitFor()
+    await page.locator('.kernel-update').filter({ hasText: 'Up to date' }).waitFor()
+  }
+  await expectCurrent()
+  await checks(1)
+  await page.keyboard.press('Escape')
   await action.waitFor({ state: 'detached' })
-  await page.evaluate(() => (window.fixture.current = false))
-  await page.locator('[data-page="general"]').click()
+  await page.clock.fastForward(9 * minute)
+  await open()
+  await expectCurrent()
+  await checks(1)
+
+  // Both products share one clickable status. Pointer and keyboard checks bypass the cache.
+  const fullSize = page.viewportSize()
+  await page.setViewportSize({ width: 440, height: 650 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  for (const row of ['.ccg', '.kernel']) {
+    const current = page.locator(row + ' button').filter({ hasText: 'Up to date' })
+    await current.waitFor()
+    assert.equal(await page.locator(row + ' button').count(), 1)
+    const icon = current.locator('.status-icon svg')
+    const opacity = () =>
+      icon.evaluateAll(async (icons) => {
+        await Promise.all(icons.flatMap((el) => el.getAnimations().map((a) => a.finished)))
+        return icons.map((el) => getComputedStyle(el).opacity)
+      })
+    assert.ok(await current.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    await page.mouse.move(1, 1)
+    await auto.focus()
+    assert.deepEqual(await opacity(), ['1', '0'])
+    if (row === '.ccg') await current.hover()
+    else await page.keyboard.press('Tab')
+    assert.deepEqual(await opacity(), ['0', '1'])
+    if (row === '.ccg') await current.click()
+    else await page.keyboard.press('Enter')
+    await current.waitFor()
+  }
+  await checks(2)
+  await page.setViewportSize(fullSize)
+  await page.emulateMedia({ colorScheme: 'light' })
+  const revisitGeneral = async (minutes) => {
+    await page.locator('[data-page="about"]').click()
+    await action.waitFor({ state: 'detached' })
+    await page.clock.fastForward(minutes * minute)
+    await checks(2)
+    await page.locator('[data-page="general"]').click()
+  }
+  await page.evaluate(() => {
+    window.fixture.current = false
+    window.fixture.cliLatest = '1.2.4'
+  })
+  await revisitGeneral(9)
+  await expectCurrent()
+  await checks(2)
+  await revisitGeneral(1)
   await offer.waitFor()
-  assert.deepEqual(await calls(), [check, check])
+  await page.locator('.kernel-update').filter({ hasText: '1.2.4' }).waitFor()
+  await checks(3)
 
   // Preserve a fresh result across restarts, then perform one automatic update while idle.
   await reset()
@@ -284,7 +346,7 @@ try {
   assert.deepEqual(await calls(), [check, download, install, restart])
   assert.deepEqual(errors, [])
   console.log(
-    'CCG taskbar title, update opt-out, 12-hour cache, idle restart, parked task, drafts and immediate update passed',
+    'CCG and CLI 10-minute checks, manual refresh, taskbar title, opt-out, 12-hour schedule, idle restart, parked task, drafts and immediate update passed',
   )
 } finally {
   await browser?.close()

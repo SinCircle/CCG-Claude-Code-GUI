@@ -172,6 +172,10 @@ async function run(browser, base, zh, scenario) {
     await capture('ready')
     assert.deepEqual(await calls(), [])
     assert.equal(await page.evaluate(() => window.fixture.checks), 0)
+    const before = await page.evaluate(() => window.fixture.reads)
+    await panel.locator('.kernel-check').click()
+    assert.equal(await page.evaluate(() => window.fixture.reads), before + 1)
+    assert.deepEqual(await calls(), [])
     await button.evaluate((el) => {
       el.click()
       el.click()

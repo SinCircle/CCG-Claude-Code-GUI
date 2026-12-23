@@ -107,11 +107,13 @@ impl WindowState {
     }
 
     pub fn restore(&self, window: &tauri::WebviewWindow) {
-        // The window was created invisible, so a tray restart never paints.
-        let restored = window
-            .hwnd()
-            .is_ok_and(|hwnd| unsafe { SetWindowPlacement(hwnd.0, &self.placement()) != 0 });
-        if !restored && !self.hidden {
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe { SetWindowPlacement(hwnd.0, &self.placement()) };
+        }
+        // SetWindowPlacement can show the HWND, but Tao still considers the
+        // initially hidden window invisible. Its first hide() would be a no-op.
+        // Register every visible restore with Tauri, leaving tray restarts hidden.
+        if !self.hidden {
             let _ = window.show();
         }
     }

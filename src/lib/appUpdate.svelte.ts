@@ -1,10 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { version } from '../../package.json'
-import { releaseCache, releaseForVersion, type Release } from './releaseCheck'
+import { releaseCache, releaseForVersion, settingsCacheTtl, type Release } from './releaseCheck'
 import { invokeUpdate, type UpdateProgress } from './updateProgress'
 
 const preference = 'cf:ccgAutoUpdate'
 const interval = 12 * 60 * 60 * 1000
+const retryDelays = [60_000, 5 * 60_000, 15 * 60_000]
 const idleDelay = 5 * 60 * 1000
 const cache = releaseCache('cf:ccgUpdateCheck', { version }, interval)
 type Result = Pick<Release, 'latest' | 'available'>
@@ -13,6 +14,12 @@ const messages = {
     '无法连接 GitHub，请检查网络后重试。',
     'Could not reach GitHub. Check your connection and retry.',
   ],
+  forbidden: ['GitHub 拒绝了更新请求。', 'GitHub denied the update request.'],
+  unavailable: [
+    'GitHub 暂时不可用，请稍后重试。',
+    'GitHub is temporarily unavailable. Try again later.',
+  ],
+  http: ['GitHub 返回了意外的响应，请稍后重试。', 'Unexpected response from GitHub. Try again later.'],
   timeout: ['连接超时，请稍后重试。', 'The connection timed out. Try again later.'],
   invalid: ['无法读取发布信息，请稍后重试。', 'Could not read the release details. Try again later.'],
   verify: ['更新文件未通过校验，已停止安装。', 'Verification failed. Installation stopped.'],
@@ -47,6 +54,8 @@ class AppUpdate {
   progress = $state.raw<UpdateProgress>()
   installed = $state('')
   error = $state.raw<readonly [string, string]>()
+  limitedUntil = $state(0)
+  private retries = 0
   private guard?: RestartGuard
   private timer?: number
 
@@ -94,21 +103,30 @@ class AppUpdate {
     else this.schedule()
   }
 
-  private schedule() {
+  private schedule(delay = interval) {
     clearTimeout(this.timer)
-    if (!this.guard || this.installed || (!this.release && !this.automatic)) return
-    const remaining = this.release ? this.release.checked + interval - Date.now() : interval
+    if (!this.guard || this.installed || (!this.release && !this.automatic && !this.limitedUntil)) return
+    const due =
+      this.limitedUntil || (this.release ? this.release.checked + interval : Date.now() + delay)
     this.timer = window.setTimeout(
       () => {
+        if (this.limitedUntil) {
+          this.limitedUntil = 0
+          this.error = undefined
+        }
         this.release = undefined
         if (this.automatic) void this.check()
       },
-      Math.max(0, remaining),
+      Math.max(0, due - Date.now()),
     )
   }
 
-  async check() {
-    if (this.phase !== 'idle' || this.installed) return
+  async check(mode: 'cached' | 'force' = 'force') {
+    if (this.phase !== 'idle' || this.installed || this.limitedUntil) return
+    if (mode === 'cached' && this.release) {
+      const age = Date.now() - this.release.checked
+      if (age >= 0 && age < settingsCacheTtl) return
+    }
     clearTimeout(this.timer)
     this.phase = 'checking'
     this.error = undefined
@@ -117,6 +135,7 @@ class AppUpdate {
       const release = releaseForVersion(version, result.latest)
       if (!release || release.available !== result.available) throw 'invalid'
       this.release = release
+      if (!release.available || !this.automatic) this.retries = 0
       cache.write(release)
     } catch (e) {
       this.fail(e)
@@ -201,13 +220,26 @@ class AppUpdate {
 
   private fail(e: unknown) {
     this.phase = 'idle'
+    this.release = undefined
+    cache.write()
+    if (e && typeof e === 'object' && 'retry_after' in e && typeof e.retry_after === 'number') {
+      this.limitedUntil = Date.now() + (e.retry_after + 1) * 1000
+      const time = new Date(this.limitedUntil).toLocaleTimeString()
+      this.error = [
+        `GitHub 请求已达上限，${time} 后可重试。`,
+        `GitHub rate limit reached. Try again after ${time}.`,
+      ]
+      this.schedule()
+      return
+    }
     this.error =
       typeof e === 'string' && Object.hasOwn(messages, e)
         ? messages[e as keyof typeof messages]
         : messages.failed
-    this.release = undefined
-    cache.write()
-    this.schedule()
+    const transient = e === 'network' || e === 'timeout' || e === 'unavailable'
+    const delay = transient && this.automatic ? retryDelays[this.retries++] : undefined
+    if (!delay) this.retries = 0
+    this.schedule(delay)
   }
 }
 

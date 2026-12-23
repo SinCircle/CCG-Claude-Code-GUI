@@ -2,10 +2,11 @@
 //! current user's volatile hive, never a startup command or a COM server.
 use super::{sound, Notice, MAX_PENDING};
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::VecDeque,
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
+    rc::Rc,
     time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Manager};
@@ -122,20 +123,33 @@ struct Visible {
     toast: ToastNotification,
 }
 thread_local! {
-    static CLIENT: OnceCell<Client> = const { OnceCell::new() };
+    static CLIENT: RefCell<Option<Rc<Client>>> = const { RefCell::new(None) };
+    static CLOSED: Cell<bool> = const { Cell::new(false) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
     static VISIBLE: RefCell<VecDeque<Visible>> = const { RefCell::new(VecDeque::new()) };
 }
 
-fn notifier(app: &AppHandle) -> Result<ToastNotifier, Failure> {
-    CLIENT.with(|slot| {
-        if slot.get().is_none() {
-            let _ = slot.set(Client::new(
-                app.path().app_local_data_dir().ok().as_deref(),
-            )?);
-        }
-        Ok(slot.get().unwrap().notifier.clone())
-    })
+// Keep the apartment alive for the duration of each call. Never hold a
+// RefCell borrow across WinRT calls: they may dispatch nested messages.
+fn current() -> Option<Rc<Client>> {
+    CLIENT.with_borrow(Clone::clone)
+}
+
+fn acquire(create: impl FnOnce() -> Result<Client, Failure>) -> Result<Rc<Client>, Failure> {
+    if let Some(client) = current() {
+        return Ok(client);
+    }
+    if CLOSED.get() {
+        return Err(Failure::Disabled);
+    }
+    let created = Rc::new(create()?);
+    if CLOSED.get() {
+        return Err(Failure::Disabled);
+    }
+    Ok(current().unwrap_or_else(|| {
+        CLIENT.set(Some(created.clone()));
+        created
+    }))
 }
 
 fn check(setting: NotificationSetting) -> Result<(), Failure> {
@@ -201,11 +215,12 @@ fn content(notice: &Notice, silent: bool) -> windows::core::Result<XmlDocument> 
 fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
     let main = app.clone();
     let _ = app.run_on_main_thread(move || {
+        let Some(client) = current() else { return };
         let Some(mut notice) = take(id) else { return };
         match failure {
             None => super::open(&main, notice.key),
             Some(Failure::Unavailable) => {
-                if notifier(&main).and_then(|n| check(n.Setting()?)).is_ok() {
+                if matches!(client.notifier.Setting(), Ok(NotificationSetting::Enabled)) {
                     // A late failure can arrive after the chime has played.
                     notice.silent_fallback = true;
                     let _ = super::fallback(&main, notice);
@@ -247,7 +262,8 @@ fn submit(notifier: &ToastNotifier, toast: &ToastNotification) -> Result<(), Fai
 }
 
 pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
-    let notifier = notifier(app)?;
+    let client = acquire(|| Client::new(app.path().app_local_data_dir().ok().as_deref()))?;
+    let notifier = &client.notifier;
     let chime = sound::can_play(APP_ID);
     let toast = prepare(notice, chime)?;
     let id = NEXT.with(|next| next.replace(next.get() + 1));
@@ -270,6 +286,9 @@ pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
             Ok(())
         }),
     )?;
+    if CLOSED.get() {
+        return Err(Failure::Disabled);
+    }
     if let Some(previous) = remember(Visible {
         id,
         notice: notice.clone(),
@@ -281,7 +300,7 @@ pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
             let _ = notifier.Hide(&previous.toast);
         }
     }
-    if let Err(error) = submit(&notifier, &toast) {
+    if let Err(error) = submit(notifier, &toast) {
         // A synchronous Failed callback may already have handled this ID.
         if take(id).is_some() {
             return Err(error);
@@ -295,26 +314,30 @@ pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(super) fn dismiss(app: &AppHandle, key: &str) {
+pub(super) fn dismiss(key: &str) {
+    let Some(client) = current() else { return };
     let item = VISIBLE.with_borrow_mut(|items| {
         let index = items.iter().position(|item| item.notice.key == key)?;
         items.remove(index)
     });
     let Some(item) = item else { return };
-    if let Ok(notifier) = notifier(app) {
-        let _ = notifier.Hide(&item.toast);
-    }
+    let _ = client.notifier.Hide(&item.toast);
     if let Ok(history) = ToastNotificationManager::History() {
         let _ = history.RemoveGroupedTagWithId(&tag(key), &group(), &APP_ID.into());
     }
 }
 
 pub fn shutdown() {
-    if CLIENT.with(|slot| slot.get().is_some()) {
-        let _retired = VISIBLE.take();
-        if let Ok(history) = ToastNotificationManager::History() {
-            let _ = history.RemoveGroupWithId(&group(), &APP_ID.into());
-        }
+    // Thread-local destructors run during DLL detach, too late for WinRT.
+    // Detach first so callbacks cannot reacquire the notifier during teardown.
+    CLOSED.set(true);
+    let client = CLIENT.take();
+    let _retired = VISIBLE.take();
+    if client.is_none() {
+        return;
+    }
+    if let Ok(history) = ToastNotificationManager::History() {
+        let _ = history.RemoveGroupWithId(&group(), &APP_ID.into());
     }
 }
 
@@ -354,6 +377,19 @@ mod tests {
             toast: prepare(&notice, false).unwrap(),
             notice,
         }
+    }
+
+    #[test]
+    fn shutdown_retires_pending_toasts_and_blocks_late_delivery() {
+        let _runtime = Apartment::new().unwrap();
+        remember(item(1, "pending"));
+        shutdown();
+        shutdown();
+        assert!(take(1).is_none());
+        assert!(matches!(
+            acquire(|| panic!("a late request must not initialize WinRT")),
+            Err(Failure::Disabled)
+        ));
     }
 
     #[test]

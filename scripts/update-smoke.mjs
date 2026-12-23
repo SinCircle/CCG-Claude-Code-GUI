@@ -119,7 +119,6 @@ async function checkSettings(page, compiled) {
   const settings = page.locator('.settings')
   const version = settings.locator('.kernel-version')
   const button = settings.locator('.kernel-update')
-  const check = settings.locator('.kernel-check')
   const status = button.locator('.kernel-status')
   const capture = (name) =>
     page.screenshot({
@@ -145,14 +144,7 @@ async function checkSettings(page, compiled) {
         // display scaling can introduce ~0.00002 CSS px of rounding noise.
         return { x, y: Number((y - top).toFixed(3)), width, height }
       }
-      const parts = [
-        '.kernel',
-        '.kernel-name',
-        '.kernel-version',
-        '.kernel-check',
-        '.kernel-update',
-        '.kernel-status',
-      ]
+      const parts = ['.kernel', '.kernel-name', '.kernel-version', '.kernel-update', '.kernel-status']
       const bounds = { section: rect(panel) }
       const overflow = []
       for (const selector of parts) {
@@ -266,19 +258,8 @@ async function checkSettings(page, compiled) {
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'detached' })
   await open()
-  await settings.locator('.kernel-check:enabled').waitFor()
-  assert.equal(await page.evaluate(() => window.lookups.length), 1)
   await status.filter({ hasText: latest }).waitFor()
-  await check.click()
-  await check.locator('.spin').waitFor()
-  await checkLayout('checking')
-  await page.evaluate(() => window.finishLookup())
-  await settings.locator('.kernel-check:enabled').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.lookups), [
-    { channel: 'latest' },
-    { channel: 'latest' },
-  ])
-  await verify(initial, 0)
+  assert.equal(await page.evaluate(() => window.lookups.length), 1)
   const width = await button.evaluate((el) => el.offsetWidth)
   await update(initial, 0)
   await checkLayout('updating')
@@ -293,7 +274,7 @@ async function checkSettings(page, compiled) {
   await checkLayout('reopened during update')
   await capture('kernel-updating')
   await finished(/已更新|Updated/i, 1)
-  assert.ok(await button.isDisabled())
+  assert.ok(await button.isEnabled())
   await checkLayout('updated')
   await capture('kernel-update')
   await button.hover()
@@ -305,17 +286,24 @@ async function checkSettings(page, compiled) {
   await page.mouse.move(1, 1)
   await status.filter({ hasText: /已是最新|Up to date/ }).waitFor()
   await checkLayout('ready again')
-  assert.ok(await button.isDisabled())
-  await check.click()
-  await settings.locator('.kernel-check:enabled').waitFor()
-  assert.ok(await button.isDisabled())
+  assert.equal(await settings.locator('.kernel button').count(), 1)
+  await button.click()
+  await button.getByRole('progressbar').waitFor()
+  await page.waitForFunction(() => !!window.finishLookup)
+  await checkLayout('checking')
+  await page.evaluate(() => window.finishLookup())
+  await status.filter({ hasText: /已是最新|Up to date/ }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.lookups), [
+    { channel: 'latest' },
+    { channel: 'latest' },
+  ])
   await verify(latest, 1)
   await checkLayout('up to date')
   await capture('kernel-current')
   await page.evaluate(() => {
     window.available = '9.8.3'
   })
-  await check.click()
+  await button.click()
   await status.filter({ hasText: '9.8.3' }).waitFor()
   await writeFile(fail, '1')
   await update(latest, 1)
@@ -333,7 +321,7 @@ async function checkSettings(page, compiled) {
   await unlink(fail)
   await update(latest, 2)
   await finished(/已是最新|Up to date/i, 3)
-  assert.ok(await button.isDisabled())
+  assert.ok(await button.isEnabled())
   await checkLayout('retry')
 }
 
