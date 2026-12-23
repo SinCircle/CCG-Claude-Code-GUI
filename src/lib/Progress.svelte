@@ -1,12 +1,19 @@
 <script lang="ts">
   import { ui, t } from './session.svelte'
+  import type { StreamProgress } from './streamProgress'
   const app = $derived(ui.app)
   import { count } from './claude'
-  let { standalone = false, waiting = false }: { standalone?: boolean; waiting?: boolean } = $props()
-  const clock = $derived(app.progress.clock)
+  let {
+    standalone = false,
+    waiting = false,
+    agentProgress,
+  }: { standalone?: boolean; waiting?: boolean; agentProgress?: StreamProgress } = $props()
+  const source = $derived(agentProgress ?? app.progress)
+  const clock = $derived(source.clock)
   let tokens = $state(0)
   $effect(() => {
-    const counter = app.progress.counter
+    if (agentProgress) return
+    const counter = source.counter
     const reduced = matchMedia('(prefers-reduced-motion: reduce)')
     let frame = 0
     function render() {
@@ -32,7 +39,7 @@
   })
   const sample = $derived.by(() => {
     void $clock
-    return app.progress.snapshot()
+    return source.snapshot()
   })
   const duration = $derived($clock.elapsed)
   const total = $derived(tokens ? count(tokens) + ' tokens' : '')
@@ -53,11 +60,15 @@
   )
 </script>
 
-{#if app.busy && !app.approvals.length && sample.started && label}
-  <span class="progress" title={hint} aria-live="off">
+{#if (agentProgress || (app.busy && !app.approvals.length)) && sample.started && label}
+  <span class="progress" class:waiting title={hint} aria-live="off">
     {#if !standalone}·{/if}
-    {#if total}<span>{total}{elapsed ? ' ·' : ''}</span>{/if}
-    {#if elapsed}<span>{elapsed}</span>{/if}
+    {#if !agentProgress && !(standalone && waiting)}
+      <span class="metrics">{label}{waiting ? ' ·' : ''}</span>
+    {/if}
+    {#if waiting}
+      <span class="response-wait">{t('等待回复', 'Waiting for a response')} · {$clock.quiet}s</span>
+    {/if}
   </span>
 {/if}
 
@@ -70,5 +81,10 @@
     font: inherit;
     font-variant-numeric: tabular-nums;
     color: inherit;
+  }
+  @container (max-width: 540px) {
+    .waiting .metrics {
+      display: none;
+    }
   }
 </style>

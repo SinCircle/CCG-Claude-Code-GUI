@@ -124,7 +124,7 @@
   const snapshots = $derived(outputImages(receipt).filter((src) => !broken.includes(src)))
   // Feed replaces an Action on summary/progress updates. Only a change
   // to the image source should invalidate an in-flight or displayed read.
-  const localPath = $derived(snapshots.length ? undefined : image?.path)
+  const localPath = $derived(image && !snapshots.length ? image.path : undefined)
   let fallback = $state.raw<{ src?: string }>()
   $effect.pre(() => {
     fallback = undefined
@@ -272,7 +272,7 @@
     </div>
   {/if}
   {#snippet toolBody()}
-    <div class="body" class:compact>
+    <div class="body" class:compact aria-busy={compact && !!localPath && !fallback}>
       {#if !compact}
         {#if item.role === 'tool'}<ToolInput {item} {lang} inline={heading.field} />{/if}
         {#if item.name === 'Workflow' && !item.error}
@@ -310,6 +310,7 @@
         >
           <img
             {src}
+            decoding="async"
             onerror={() => unavailable(src)}
             loading={compact ? 'eager' : 'lazy'}
             alt={image?.name || (zh ? '工具返回的图片' : 'Image from tool')}
@@ -465,6 +466,10 @@
   }
   .body.compact {
     padding: 0;
+  }
+  .body.compact[aria-busy='true'] {
+    display: block;
+    height: var(--preview-height);
   }
   .compact img {
     max-height: min(28vh, 180px);

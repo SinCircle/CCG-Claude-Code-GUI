@@ -67,15 +67,12 @@
   })
   const phase = $derived($clock?.phase)
   const waiting = $derived(phase === 'waiting')
-  // Thinking changes only the icon. Keep the tool's title, preview and animation identity.
-  const override = $derived(status || (waiting ? (lang === 'zh' ? '等待中…' : 'Waiting…') : ''))
+  // Silence changes the icon and timing, never the last tool's identity.
   const destination = $derived(current ?? last)
-  // Waiting replaces the caption, not the last successful Read. A slow
-  // preview may still be loading when the silence timer expires.
   const eligible = $derived(live && !status && !destination.error)
   const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
   const incoming = $derived(
-    eligible && !waiting && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
+    eligible && writeTool(destination.name) ? writePreview(destination, cwd) : undefined,
   )
   const preview = $derived(!!image || !!incoming)
 
@@ -88,11 +85,17 @@
     if (!mounted && !expanding) return
     const from = mounted?.getBoundingClientRect().height
     resize?.cancel()
+    // A preview's final height isn't known until the image loads. Hand the
+    // current size to its observer instead of sliding to a placeholder.
+    if (!expanding) {
+      mounted?.style.setProperty('--preview-from', from + 'px')
+      return
+    }
     void tick().then(() => {
       if (!body?.isConnected || open !== expanding) return
       if (from != null && body === mounted) resize = resizeDisclosure(body, from)
       // Open at the newest row before the first paint.
-      if (expanding && live) body.scrollTop = body.scrollHeight
+      if (live) body.scrollTop = body.scrollHeight
     })
   })
 
@@ -115,7 +118,7 @@
   const changes = $derived(held?.data ?? incoming)
   const file = $derived(image ?? changes?.file)
   const caption = $derived.by(() => {
-    if (!live || override) return
+    if (!live || status) return
     // A new diff must never sit under the previous file's name.
     if (preview && (file || open || changes?.lines.length))
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
@@ -151,9 +154,16 @@
   )
   const label = $derived.by(() => {
     if (!live) return summarize(group.actions, lang).caption
-    return override || caption?.label || ''
+    if (onlyThought && waiting) return ''
+    return status || caption?.label || ''
   })
 </script>
+
+{#snippet progress()}
+  {#if live && (!embedded || (waiting && agentProgress))}
+    <Progress {waiting} {agentProgress} standalone={!label} />
+  {/if}
+{/snippet}
 
 {#snippet icon()}
   {#if live && (onlyThought ? !retrying : compacting || phase)}
@@ -169,7 +179,8 @@
   {#if onlyThought}
     <div class="summary" class:live>
       {@render icon()}
-      <span class="label ellipsis">{label}</span>{#if live && !embedded}<Progress {waiting} />{/if}
+      {#if label}<span class="label ellipsis">{label}</span>{/if}
+      {@render progress()}
     </div>
   {:else}
     <button
@@ -193,13 +204,8 @@
           </span>
         {/if}
       {/snippet}
-      <RollingText
-        {label}
-        {lang}
-        id={waiting ? 'waiting' : callId}
-        children={file && !override ? named : undefined}
-      />
-      {#if live && !embedded}<Progress {waiting} standalone={!label} />{/if}
+      <RollingText {label} {lang} id={callId} children={file && !status ? named : undefined} />
+      {@render progress()}
       <span class="arrow"><ChevronDown size={13} /></span>
       {#if !open && changes?.hidden}
         <span class="line-count" title={previewCount(changes.hidden, lang)}>
@@ -213,7 +219,8 @@
         class="fold-body"
         bind:this={body}
         use:localScroll={{ list: items, follow: live && !inspecting }}
-        transition:disclose
+        in:disclose={!open}
+        out:disclose
       >
         {#if open}
           <div class="items" bind:this={items}>
@@ -232,7 +239,7 @@
             {/each}
           </div>
         {:else}
-          <PreviewFrame local visible={!!image || !!changes?.lines.length} identity={callId}>
+          <PreviewFrame local compact visible={!!image || !!changes?.lines.length} identity={callId}>
             {#if image}
               {#key previewItem.toolUseId}
                 <Tool {lang} {cwd} item={previewItem} imagePreview={image} />

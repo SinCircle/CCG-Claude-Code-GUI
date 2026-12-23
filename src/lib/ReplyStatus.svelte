@@ -17,7 +17,8 @@
     children?: Snippet<[standalone: boolean]>
   } = $props()
   function activity(status: string) {
-    if (status === 'waiting') return t('等待中…', 'Waiting…')
+    // Progress owns both the waiting label and the time since the last signal.
+    if (status === 'waiting') return ''
     if (status === 'requesting') return t('正在思考…', 'Thinking…')
     if (status === 'reporting') return t('正在汇报…', 'Reporting…')
     if (status === 'streaming' || status === 'responding') return t('正在回复…', 'Responding…')

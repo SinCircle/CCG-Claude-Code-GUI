@@ -296,10 +296,6 @@
     min-width: 0;
     font-weight: 500;
   }
-  .agent-name:has(+ .detail) {
-    flex: none;
-    max-width: 43%;
-  }
   .activity-bar .entry :global(.task-metrics:not(:first-child))::before,
   .agent-name + .detail::before {
     content: '·';

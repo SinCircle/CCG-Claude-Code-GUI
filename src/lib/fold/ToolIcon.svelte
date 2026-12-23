@@ -272,10 +272,13 @@
     .active .next {
       animation-delay: -0.9s;
     }
+    svg.active:has(> .trace) {
+      overflow: visible;
+    }
     .active .trace {
-      d: path('M4 4.75h8');
+      d: path('M-1 8H17');
       stroke-linecap: butt;
-      transform-origin: 8px 4.75px;
+      transform-origin: center;
       animation-name: scan;
     }
     .active .bookmark {
@@ -499,16 +502,16 @@
   }
   @keyframes scan {
     from {
-      transform: translateY(0) scaleX(0);
+      transform: translateY(-8.5px) scaleX(0);
     }
-    25% {
-      transform: translateY(1px) scaleX(1);
+    14% {
+      transform: translateY(-7.5px) scaleX(1);
     }
-    78% {
-      transform: translateY(6.75px) scaleX(1);
+    86% {
+      transform: translateY(7.5px) scaleX(1);
     }
     to {
-      transform: translateY(8px) scaleX(0);
+      transform: translateY(8.5px) scaleX(0);
     }
   }
   @keyframes bookmark {

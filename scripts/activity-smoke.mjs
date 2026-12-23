@@ -35,7 +35,7 @@ try {
     function rows(category, count) {
       return Array.from({ length: count }, (_, i) => {
         const key = category + i
-        const name = category === 'agents' ? 'Project review ' + i : undefined
+        const name = category === 'agents' ? 'Composition and crop exploration ' + i : undefined
         tasks[key] = { started, usage: name ? { total_tokens: 30500 } : undefined }
         return { key, category, target: key, name, detail: 'Inspect the project directory ' + i }
       })
@@ -123,6 +123,17 @@ try {
   assert.match(await category('tasks').innerText(), /Tasks/)
   await change('agents')
   await check('agents', 2)
+  const entry = bar.locator('.entry').first()
+  for (const width of [1050, 420, 1050]) {
+    await page.setViewportSize({ width, height: 740 })
+    const layout = await entry.evaluate((row) => ({
+      clipped: [...row.querySelectorAll('.label')].some((el) => el.scrollWidth > el.clientWidth + 1),
+      overflow: row.scrollWidth - row.clientWidth,
+      height: row.offsetHeight,
+    }))
+    assert.equal(layout.clipped, width === 420, JSON.stringify(layout))
+    assert.ok(layout.overflow <= 1 && layout.height <= 24, JSON.stringify(layout))
+  }
   await change([2, 7], 'steady')
   await check('agents', 2)
   await change('tasks')
@@ -525,9 +536,13 @@ try {
     await at(seconds)
     const elapsed = Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
     await progress.filter({ hasText: elapsed }).waitFor({ timeout: 3000 })
-    assert.equal((await tools.innerText()).includes('Waiting…'), waiting)
+    assert.equal(await progress.locator('.response-wait').count(), Number(waiting))
     assert.doesNotMatch(await progress.textContent(), /No output|idle/)
-    if (waiting) assert.match(await progress.getAttribute('title'), /No output for 10s/)
+    if (waiting) {
+      assert.match(await tools.innerText(), /Inspect directory/)
+      assert.equal(await progress.locator('.response-wait').innerText(), 'Waiting for a response · 10s')
+      assert.match(await progress.getAttribute('title'), /No output for 10s/)
+    }
   }
   await checkProgress(65)
   await tools.click()
@@ -547,6 +562,19 @@ try {
   })
   await checkProgress(74)
   await checkProgress(76, true)
+  await page.setViewportSize({ width: 420, height: 740 })
+  for (const lang of ['zh', 'en']) {
+    await page.evaluate(async (lang) => {
+      const { app } = (await import('/src/lib/session.svelte.ts')).ui
+      app.setLang(lang)
+    }, lang)
+    const wait = lang === 'zh' ? '等待回复 · 10s' : 'Waiting for a response · 10s'
+    assert.equal(await progress.locator('.response-wait').innerText(), wait)
+    assert.ok(await tools.locator('.glyph img').isVisible())
+    assert.ok(await tools.locator('.label').isVisible())
+    assert.ok(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight < 26))
+  }
+  await page.setViewportSize({ width: 1280, height: 740 })
   await send(status('compacting'))
   await tools.filter({ hasText: 'Compacting…' }).waitFor()
   await checkProgress(140)
@@ -573,15 +601,14 @@ try {
       await row.getAttribute('title'),
       Math.floor(ms / 1000) + 's\nNo output for ' + seconds + 's',
     )
-    assert.match(await thread.locator('.status').innerText(), /Waiting…/)
+    assert.equal(await row.innerText(), 'Waiting for a response · ' + seconds + 's')
     widths.push(await row.evaluate((el) => el.offsetWidth))
   }
   assert.equal(new Set(widths).size, 1, 'Elapsed time flickered between adjacent idle ticks')
   await page.setViewportSize({ width: 440, height: 740 })
   await send(status('tool_running'))
   await at(190)
-  await thread.locator('.status > .ellipsis').filter({ hasText: 'Waiting…' }).waitFor({ timeout: 3000 })
-  await row.filter({ hasText: '30s' }).waitFor({ timeout: 3000 })
+  await row.filter({ hasText: 'Waiting for a response · 11s' }).waitFor({ timeout: 3000 })
   assert.equal(await row.getAttribute('title'), '30s\nNo output for 11s')
   await send({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 429 })
   await thread.locator('.status').filter({ hasText: 'Retrying' }).waitFor()

@@ -1188,7 +1188,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await closeHistory()
   await timeline
     .locator('.status')
-    .filter({ hasText: /等待中…|Waiting…/ })
+    .filter({ hasText: /等待回复 · \d+s|Waiting for a response · \d+s/ })
     .waitFor({ timeout: 11500 })
   await screenshot('waiting')
   await timeline.getByText(/这次改动保留了阅读位置/).waitFor()

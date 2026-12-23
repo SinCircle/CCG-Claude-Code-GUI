@@ -295,7 +295,7 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  const agent = await browser.newPage({ reducedMotion: 'reduce' })
+  const agent = await browser.newPage({ reducedMotion: 'reduce', locale: 'en-US' })
   const errors = []
   agent.on('pageerror', (e) => errors.push(e.message))
   await agent.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : r.abort()))
@@ -492,12 +492,11 @@ async function checkThinkingAfterTools(page, embedded = false) {
   const delta = stream('content_block_delta', { delta: { type: 'thinking_delta', estimated_tokens: 5 } })
   const stop = stream('content_block_stop')
   const send = eventSender(page, embedded)
-  const checkWaiting = async () => {
-    assert.match(await header.innerText(), /Waiting…/)
+  const checkQuiet = async (title) => {
+    assert.equal((await header.locator('.label').textContent()).replace(/\s+/g, ' '), title)
     assert.equal(await header.locator('.glyph img').count(), 1)
-    // Idle detail belongs in the tooltip, never beside the waiting label.
-    if (!embedded)
-      assert.match(await header.locator('.progress').getAttribute('title'), /No output for 10s/)
+    assert.equal(await header.locator('.response-wait').innerText(), 'Waiting for a response · 10s')
+    assert.match(await header.locator('.progress').getAttribute('title'), /No output for 10s/)
     assert.doesNotMatch(await header.textContent(), /No output for|\bidle\b|tool call/)
   }
   await send(
@@ -535,23 +534,26 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await send(delta)
   await page.clock.fastForward(9999)
   assert.equal(await header.locator('.label').innerText(), 'Read a.md')
+  assert.equal(await header.locator('.response-wait').count(), 0)
   assert.equal(await header.locator('.glyph img').count(), 1)
   await page.clock.fastForward(1)
-  await checkWaiting()
+  await checkQuiet('Read a.md')
+  assert.ok(await title.evaluate((el) => el.isConnected))
   await send(stop, { type: 'assistant', message: { content: [read('c')] } })
+  assert.equal(await header.locator('.response-wait').count(), 0)
   assert.match(await header.innerText(), /Reading c.md/)
   assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
   await send(stream('message_stop'), result('c'))
   await page.clock.fastForward(9999)
   assert.match(await header.innerText(), /Read c.md/)
   await page.clock.fastForward(1)
-  await checkWaiting()
-  await checkReadImages(page, send, checkWaiting)
+  await checkQuiet('Read c.md')
+  await checkReadImages(page, send, checkQuiet)
   await send({ type: 'assistant', message: { content: 'Finished' } })
   await header.waitFor({ state: 'detached' })
 }
 
-async function checkReadImages(page, send, checkWaiting) {
+async function checkReadImages(page, send, checkQuiet) {
   const data = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
     const src = canvas.toDataURL('image/jpeg')
@@ -570,12 +572,12 @@ async function checkReadImages(page, send, checkWaiting) {
     { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
   ]
   const picture = page.locator('.summary.live + .fold-body .compact img')
-  // Late summaries and the waiting caption must neither restart a disk read
+  // Late summaries and the quiet timer must neither restart a disk read
   // nor remove its destination before the image has decoded.
   await send(call('disk'), result('disk'))
   await send({ type: 'tool_use_summary', preceding_tool_use_ids: ['disk'], summary: 'Done' })
   await page.clock.fastForward(10000)
-  await checkWaiting()
+  await checkQuiet('Read raw.jpg')
   assert.equal(await page.evaluate(() => window.imageLoads.length), 1)
   await page.evaluate(() => window.imageLoads[0]())
   await picture.evaluate((img) => img.decode())
@@ -590,7 +592,7 @@ async function checkReadImages(page, send, checkWaiting) {
   assert.equal(await page.evaluate(() => window.imageLoads.length), 2)
   await page.evaluate(() => window.imageLoads[1]())
   await page.clock.fastForward(10000)
-  await checkWaiting()
+  await checkQuiet('Read raw.jpg')
   assert.ok(await snapshot.evaluate((img) => img.isConnected && img.naturalWidth > 0))
   assert.equal(await picture.locator('..').getAttribute('title'), null)
 }
@@ -625,22 +627,19 @@ async function checkImageDisclosure(page, motion) {
     ui.app.events = [
       { type: 'user', message: { content: 'Check images' } },
       { type: 'assistant', message: { content: calls } },
-      { type: 'user', message: { content: results } },
     ]
+    window.finishReads = () => {
+      ui.app.events = [...ui.app.events, { type: 'user', message: { content: results } }]
+    }
   })
   const header = page.locator('.summary.live')
   const body = page.locator('.summary.live + .fold-body')
-  await body.locator('.compact img').waitFor()
-  await header.locator('.tool-icon.active[data-tool="Image"]').waitFor()
-  await page.waitForFunction(() => {
-    const frame = document.querySelector('.preview-frame')
-    return frame?.offsetHeight > 100 && !frame.getAnimations({ subtree: true }).length
-  })
   const trace = async (locator, action) => {
     const heights = await locator.evaluate(async (node, action) => {
       const { ui } = await import('/src/lib/session.svelte.ts')
       const frames = [node.offsetHeight]
-      if (action === 'toggle') node.previousElementSibling.click()
+      if (action === 'arrival') window.finishReads()
+      else if (action === 'toggle') node.previousElementSibling.click()
       else if (action === 'summary') node.querySelector('.summary').click()
       else if (action === 'image') window.deliver()
       else {
@@ -655,9 +654,15 @@ async function checkImageDisclosure(page, motion) {
     }, action)
     const [lo, hi] = [heights[0], heights.at(-1)].sort((a, b) => a - b)
     assert.ok(hi - lo > 100, JSON.stringify(heights))
-    const steps = new Set(heights.filter((h) => h > lo + 1 && h < hi - 1))
+    // A slide to the empty image's 12px margin followed by an instant
+    // jump to its natural height is not an animated preview.
+    const inset = action === 'arrival' ? (hi - lo) * 0.1 : 1
+    const steps = new Set(heights.filter((h) => h > lo + inset && h < hi - inset))
     assert.ok(motion === 'reduce' ? !steps.size : steps.size >= 2, JSON.stringify(heights))
   }
+  await trace(page.locator('.timeline > section:has(> .summary.live)'), 'arrival')
+  await body.locator('.compact img').waitFor()
+  await header.locator('.tool-icon.active[data-tool="Image"]').waitFor()
   await trace(body, 'toggle')
   assert.ok(await body.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1))
   assert.equal(await body.locator('.preview-frame').count(), 0)

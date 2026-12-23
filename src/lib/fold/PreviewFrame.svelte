@@ -8,11 +8,13 @@
     visible,
     identity,
     local = false,
+    compact = false,
   }: {
     children: Snippet
     visible: boolean
     identity?: string | number
     local?: boolean
+    compact?: boolean
   } = $props()
 
   const owner = untrack(() => ui.app.key)
@@ -63,7 +65,9 @@
       )
     })
     const observer = new ResizeObserver(([entry]) => {
-      viewport.style.height = entry.contentRect.height + 'px'
+      // Pending replacements can reserve the last measured space without
+      // reading layout or keeping an unrelated image on screen.
+      viewport.style.setProperty('--preview-height', entry.contentRect.height + 'px')
     })
     const frame = viewport.closest('.preview-frame')!
     // A late response may still be growing the viewport when the user
@@ -72,7 +76,7 @@
       observer.disconnect()
       const height = viewport.getBoundingClientRect().height
       viewport.style.transition = 'none'
-      viewport.style.height = height + 'px'
+      viewport.style.setProperty('--preview-height', height + 'px')
     }
     function resume() {
       viewport.style.transition = ''
@@ -94,7 +98,7 @@
 
 {#snippet content()}
   <div class="clip">
-    <div class="viewport">
+    <div class="viewport" class:compact>
       <div class="sheet" use:measure>{@render children()}</div>
     </div>
   </div>
@@ -122,6 +126,12 @@
   }
   .sheet {
     display: flow-root;
+  }
+  .viewport {
+    height: var(--preview-height, auto);
+  }
+  .viewport.compact {
+    --preview-height: var(--preview-from, 0px);
   }
   @media (prefers-reduced-motion: no-preference) {
     .viewport {
