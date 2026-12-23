@@ -170,17 +170,6 @@
     observer.observe(node)
     return { destroy: () => observer.disconnect() }
   }
-  function stamp(ts: number) {
-    const mins = Math.floor((now - ts) / 60000)
-    if (mins < 1) return t('刚刚', 'now')
-    if (mins < 60) return mins + t('分', 'm')
-    if (mins < 1440) return Math.floor(mins / 60) + t('时', 'h')
-    if (mins < 10080) return Math.floor(mins / 1440) + t('天', 'd')
-    const d = new Date(ts)
-    return d.getFullYear() === new Date().getFullYear()
-      ? d.getMonth() + 1 + '/' + d.getDate()
-      : d.getFullYear() + '/' + (d.getMonth() + 1)
-  }
   async function choose(s: Session) {
     await app.choose(s)
     cursor = ''
@@ -255,8 +244,6 @@
           {:else if state === 'draft'}<Pencil size={13} />
           {:else}<CircleAlert size={15} />{/if}
         </span>
-      {:else}
-        <time>{stamp(s.updated)}</time>
       {/if}
     </button>
     {#if isSavedSession(s.id)}
@@ -571,14 +558,13 @@
     opacity: 1;
     pointer-events: auto;
   }
-  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) time,
   .project:is(:hover, :has(.create:focus-visible)) .state:last-child:not(.running) {
     opacity: 0;
   }
   .session:has(.state) .row-action {
     right: calc(var(--status-inset) + var(--status-width));
   }
-  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) .ellipsis:has(+ .state) {
+  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) .ellipsis {
     margin-right: var(--status-width);
   }
   .project {
@@ -665,26 +651,14 @@
   .items > .more {
     padding-left: 10px;
   }
-  time,
   .state {
     flex: none;
     min-width: var(--status-width);
     margin-left: auto;
     color: var(--subtle);
-  }
-  time {
-    font-size: 11.5px;
-    white-space: nowrap;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-  }
-  .state {
     display: inline-grid;
     place-items: center;
     height: 20px;
-  }
-  .session.active time {
-    color: var(--muted);
   }
   .state.attention {
     color: var(--ink);

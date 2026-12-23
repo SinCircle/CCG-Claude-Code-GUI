@@ -40,7 +40,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
     await ready()
     await input.focus()
     // A final screenshot or text comparison would miss a row that briefly
-    // changed and reverted. Include title attributes, timestamps and order.
+    // changed and reverted. Include title attributes, status icons and order.
     const observer = await list.evaluateHandle((root) => {
       const before = root.outerHTML
       const changes = []
@@ -74,7 +74,8 @@ await desktopSmoke(async ({ page, screenshot }) => {
   await page.getByText('简体中文', { exact: true }).click()
   await page.keyboard.press('Escape')
   await page.keyboard.press('Control+h')
-  await existing.locator('time').waitFor()
+  await existing.waitFor()
+  assert.equal(await rows.locator('time').count(), 0)
   // The real CLI can append bookkeeping on --resume, with no new message.
   // Refresh from disk to check the index as well as the selected row.
   const older = '工具调用分组与增量渲染'
@@ -85,15 +86,14 @@ await desktopSmoke(async ({ page, screenshot }) => {
       ),
     )
   const before = await listTimes()
-  const age = await row(older).locator('time').innerText()
-  assert.equal(age, '1时')
   await restore(older, '')
   await page.keyboard.press('F5')
   await ready()
   assert.deepEqual(await listTimes(), before, 'Opening a session changed history timestamps or order')
-  assert.equal(await active.locator('time').innerText(), age)
+  assert.equal(await active.innerText(), older)
   await history.locator('[data-mode=recents]').click()
-  assert.equal(await active.locator('time').innerText(), age)
+  assert.equal(await active.innerText(), older)
+  assert.equal(await rows.locator('time').count(), 0)
   assert.equal(await rows.first().locator('.ellipsis').innerText(), existingTitle)
   await screenshot('sidebar-open-history')
   await history.locator('[data-mode=projects]').click()
@@ -120,10 +120,9 @@ await desktopSmoke(async ({ page, screenshot }) => {
 
   await restore(existingTitle, '')
   await draft(row(revised)).waitFor()
-  await existing.locator('time').waitFor()
-  await unchanged('Typing a follow-up replaced the timestamp with a draft indicator', () =>
-    type(followup),
-  )
+  assert.equal(await existing.innerText(), existingTitle)
+  assert.equal(await draft(existing).count(), 0)
+  await unchanged('Typing a follow-up added a draft indicator', () => type(followup))
   await unchanged('Clearing a follow-up changed history', clear)
   await unchanged('Retyping a follow-up changed history', () => type(followup))
   await screenshot('sidebar-followup')

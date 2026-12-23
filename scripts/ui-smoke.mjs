@@ -766,24 +766,24 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   async function checkHighlight() {
     await activeSession.filter({ hasText: '窗口恢复' }).waitFor()
     assert.equal(await activeSession.getAttribute('aria-current'), 'page')
-    await activeSession.locator('time').waitFor()
-    assert.equal(await activeSession.locator('.state').count(), 0)
+    await activeSession.locator('.state').waitFor({ state: 'detached' })
+    assert.equal(await entries.locator('time').count(), 0)
     const rows = await entries.evaluateAll((nodes) =>
       nodes.map((row) => {
         const title = row.querySelector('.ellipsis')
-        const stamp = row.querySelector('time, .state')
+        const state = row.querySelector('.state')
         return {
           title: title.textContent,
-          stamp:
-            stamp?.textContent.trim() ||
-            stamp?.getAttribute('aria-label') ||
-            stamp?.querySelector('[role="img"]')?.getAttribute('aria-label'),
+          labeled:
+            !state ||
+            state.getAttribute('aria-label') ||
+            state.querySelector('[role="img"]')?.getAttribute('aria-label'),
           singleLine: getComputedStyle(title).whiteSpace === 'nowrap',
         }
       }),
     )
     assert.ok(
-      rows.every((row) => row.singleLine && row.stamp),
+      rows.every((row) => row.singleLine && row.labeled),
       JSON.stringify(rows),
     )
     return rows.map((row) => row.title)
