@@ -9,6 +9,7 @@
   import { phaseInfo, workerLabel, workerActionKey, type WorkflowView } from './workflows'
   import Agents from './Agents.svelte'
   import AgentSummary from './AgentSummary.svelte'
+  import RowIndicator from './RowIndicator.svelte'
   import StopAction from './StopAction.svelte'
   import RunIcon, { runLabel } from './RunIcon.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
@@ -200,12 +201,15 @@
                   aria-expanded={info.total ? open : undefined}
                   onclick={() => choices.set(phaseKey, !open)}
                 >
-                  <span class="side-chevron" class:numbered={phase.index > 0}>
-                    {#if info.total}<ChevronRight size={13} />{/if}
-                  </span>
-                  {#if phase.index > 0}<small class="index">
-                      {String(phase.index).padStart(2, '0')}
-                    </small>{/if}
+                  {#if phase.index > 0}
+                    <RowIndicator>
+                      <small class="index">{String(phase.index).padStart(2, '0')}</small>
+                    </RowIndicator>
+                  {:else}
+                    <span class="side-chevron">
+                      {#if info.total}<ChevronRight size={13} />{/if}
+                    </span>
+                  {/if}
                   <span class="ellipsis" title={phase.title || undefined}>
                     {phase.title || t('子代理', 'Subagents')}
                   </span>
@@ -255,9 +259,7 @@
                         title={(worker.name || label) + ' · ' + details}
                         onclick={(e) => inspect(e.currentTarget, worker.id, phaseKey)}
                       >
-                        <AgentSummary {label} task={sample} detail={summary}>
-                          <RunIcon state={worker.state} />
-                        </AgentSummary>
+                        <AgentSummary {label} task={sample} detail={summary} />
                       </button>
                     {/each}
                   </div>
@@ -389,7 +391,7 @@
     margin-inline-start: 22px;
   }
   .phase-title {
-    position: relative;
+    --indicator-width: 14px;
     padding-block: 5px;
     color: var(--muted);
     font-size: 12px;
@@ -399,17 +401,7 @@
     color: var(--ink);
   }
   .index {
-    position: absolute;
-    inset-inline-start: 8px;
-    width: 14px;
-    text-align: center;
     font-variant-numeric: tabular-nums;
-  }
-  /* A phase number and its disclosure share a column so that the worker
-     label is exactly one level deeper, including on narrow panels. */
-  .phase-title:not(:enabled:is(:hover, :focus-visible)) .numbered,
-  .phase-title:enabled:is(:hover, :focus-visible) .index {
-    opacity: 0;
   }
   .phase-title .ellipsis {
     flex: 1;

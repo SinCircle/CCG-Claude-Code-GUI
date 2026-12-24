@@ -281,12 +281,51 @@ try {
           description: 'Finished task ' + i,
           subtype: 'task_notification',
           status: 'completed',
+          usage: { total_tokens: 365700, duration_ms: 1584000 },
         }
       }
     }
     app.tasks = tasks
   })
   await page.setViewportSize({ width: 1050, height: 400 })
+  async function checkIndicator(row) {
+    await row.scrollIntoViewIfNeeded()
+    await page.mouse.move(2, 2)
+    const sample = () =>
+      row.evaluate(async (el) => {
+        const slot = el.querySelector('.row-indicator')
+        const rest = slot.querySelector('.rest')
+        const arrow = slot.querySelector('.arrow')
+        const status = rest.querySelector('.run-icon')
+        const center = (node) => {
+          const rect = node.getBoundingClientRect()
+          return [rect.x + rect.width / 2, rect.y + rect.height / 2]
+        }
+        await Promise.all(
+          slot
+            .getAnimations({ subtree: true })
+            .filter((a) => a instanceof CSSTransition)
+            .map((a) => a.finished),
+        )
+        return {
+          state: getComputedStyle(rest).opacity,
+          arrow: getComputedStyle(arrow).opacity,
+          statusCenter: center(status),
+          arrowCenter: center(arrow),
+          right: el.getBoundingClientRect().right - status.getBoundingClientRect().right,
+          metrics: el.querySelector('.task-metrics')?.getBoundingClientRect().right,
+        }
+      })
+    const before = await sample()
+    assert.deepEqual([before.state, before.arrow], ['1', '0'])
+    assert.deepEqual(before.statusCenter, before.arrowCenter)
+    assert.equal(before.right, 8)
+    await row.hover()
+    const hover = await sample()
+    assert.deepEqual(hover, { ...before, state: '0', arrow: '1' })
+    await page.mouse.move(2, 2)
+    assert.deepEqual(await sample(), before)
+  }
   for (const tab of ['agents', 'tasks', 'monitor']) {
     await page.evaluate(async (tab) => {
       const { app } = (await import('/src/lib/session.svelte.ts')).ui
@@ -322,6 +361,20 @@ try {
     await page.waitForTimeout(240)
     assert.equal(await heading.getAttribute('aria-expanded'), 'true')
     assert.equal((await heading.boundingBox()).width, bounds.width)
+    if (tab === 'agents') {
+      const finished = panel.locator('.past .agent').first()
+      await checkIndicator(finished)
+      await heading.focus()
+      await page.keyboard.press('Tab')
+      await finished.locator('.row-indicator .arrow').evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((a) => a.finished))
+      })
+      assert.equal(await finished.evaluate((el) => el.matches(':focus-visible')), true)
+      assert.equal(
+        await finished.locator('.row-indicator .arrow').evaluate((el) => getComputedStyle(el).opacity),
+        '1',
+      )
+    }
     await heading.press('Space')
     await panel.locator('.past .job, .past .agent').last().waitFor({ state: 'detached' })
     assert.equal(await heading.getAttribute('aria-expanded'), 'false')
@@ -367,6 +420,7 @@ try {
   await pane.locator('.worker').last().waitFor()
   assert.equal(await pane.locator('.run .name').innerText(), workflowName)
   const phase = pane.locator('.phase-title')
+  await checkIndicator(pane.locator('.worker').nth(3))
   const states = [
     ['running', 'loader-circle', 'Running'],
     ['paused', 'pause', 'Paused'],

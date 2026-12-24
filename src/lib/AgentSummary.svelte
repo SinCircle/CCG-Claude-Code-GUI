@@ -1,6 +1,8 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import type { RunState } from './taskState'
+  import RunIcon from './RunIcon.svelte'
   import TaskMetrics, { type Sample } from './TaskMetrics.svelte'
+  import RowIndicator from './RowIndicator.svelte'
   import ToolIcon from './fold/ToolIcon.svelte'
   import RollingText from './fold/RollingText.svelte'
   import { ui } from './session.svelte'
@@ -10,13 +12,13 @@
     task,
     detail,
     glyph,
-    children,
+    statusLabel,
   }: {
     label: string
-    task: Sample
+    task: Sample & { status: RunState }
     detail?: string
     glyph?: string
-    children?: Snippet
+    statusLabel?: string
   } = $props()
 </script>
 
@@ -24,7 +26,9 @@
   <span class="identity">
     <span class="title ellipsis">{label}</span>
     <TaskMetrics {task} />
-    {@render children?.()}
+    <RowIndicator>
+      {#if !detail || !glyph}<RunIcon state={task.status} label={statusLabel} />{/if}
+    </RowIndicator>
   </span>
   {#if detail}
     <span class="sub">

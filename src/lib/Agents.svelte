@@ -323,10 +323,6 @@
   }
 </script>
 
-{#snippet statusIcon(row: AgentView)}
-  <RunIcon state={row.status} label={status(row)} />
-{/snippet}
-
 {#snippet retry()}
   {#if listIssue || (selected && logIssue)}
     <button class="retry" onclick={() => revision++}>
@@ -363,7 +359,7 @@
     {#key row.key}
       <div class="scroll detail" use:keepScroll={row.key}>
         <div class="meta">
-          {@render statusIcon(row)}
+          <RunIcon state={row.status} label={status(row)} />
           {#if roleLabel}<span class="role ellipsis" title={roleLabel}>{roleLabel}</span>{/if}
           <TaskMetrics task={row} />
           {#if prompt || extra || parent}
@@ -474,10 +470,13 @@
               aria-label={[label, status(row), line].filter(Boolean).join(' · ')}
               onclick={() => show(row.key)}
             >
-              <AgentSummary {label} task={row} detail={line} glyph={live?.glyph}>
-                {#if !line || !live?.glyph}{@render statusIcon(row)}{/if}
-                <span class="side-chevron inspect"><ChevronRight size={13} /></span>
-              </AgentSummary>
+              <AgentSummary
+                {label}
+                task={row}
+                detail={line}
+                glyph={live?.glyph}
+                statusLabel={status(row)}
+              />
             </button>
           {/each}
         </section>

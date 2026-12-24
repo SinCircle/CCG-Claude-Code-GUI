@@ -16,6 +16,7 @@
   } from 'lucide-svelte'
   import Segmented from './Segmented.svelte'
   import RunIcon from './RunIcon.svelte'
+  import RowIndicator from './RowIndicator.svelte'
   import { disclose, trackReorder } from './motion'
   import Sidebar from './Sidebar.svelte'
   import { ui, t } from './session.svelte'
@@ -331,10 +332,7 @@
   >
     <div class="project sidebar-row">
       <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
-        <span class="folder-icon">
-          <Folder size={15} />
-          <span class="chevron"><ChevronRight size={14} /></span>
-        </span>
+        <RowIndicator><Folder size={15} /></RowIndicator>
         <span class="ellipsis">{basename(g.cwd) || t('其他', 'Other')}</span>
         <!-- historyPage keeps active sessions in visible, even past the preview limit. -->
         {#if status}{@render groupState(status)}{/if}
@@ -572,6 +570,7 @@
     padding-right: var(--status-inset);
   }
   .folder {
+    --indicator-width: 15px;
     flex: 1;
     min-width: 0;
     justify-content: flex-start;
@@ -591,13 +590,6 @@
   .folder:hover {
     background: none;
   }
-  .folder-icon {
-    position: relative;
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 15px;
-  }
   .chevron {
     display: grid;
     place-items: center;
@@ -607,20 +599,6 @@
   }
   [aria-expanded='true'] .chevron {
     transform: rotate(90deg);
-  }
-  .folder-icon > :global(svg) {
-    transition: opacity 110ms var(--ease-out);
-  }
-  .folder-icon .chevron {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-  }
-  .folder:is(:hover, :focus-visible) .folder-icon > :global(svg) {
-    opacity: 0;
-  }
-  .folder:is(:hover, :focus-visible) .chevron {
-    opacity: 1;
   }
   .create {
     transition:

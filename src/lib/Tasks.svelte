@@ -15,6 +15,7 @@
   import JobOutput from './JobOutput.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
   import SideHeading from './SideHeading.svelte'
+  import RowIndicator from './RowIndicator.svelte'
 
   let { monitor, jobs }: { monitor: boolean; jobs: Job[] } = $props()
   const app = $derived(ui.app)
@@ -146,10 +147,7 @@
         if (!monitor) app.taskSection = job.shell ? 'commands' : 'tasks'
       }}
     >
-      <span class="glyph">
-        <Icon size={15} />
-        {#if expandable}<span class="marker"><ChevronRight size={14} /></span>{/if}
-      </span>
+      <RowIndicator pinned={expanded}><Icon size={15} /></RowIndicator>
       <span class="title" {title}>{title}</span>
       <TaskMetrics task={app.tasks[job.id]} />
       <RunIcon state={job.state} />
@@ -330,33 +328,8 @@
     font-weight: 400;
   }
   .job {
+    --indicator-width: 15px;
     border-radius: 7px;
-  }
-  .glyph {
-    display: grid;
-    height: 20px;
-    color: var(--muted);
-    place-items: center;
-  }
-  .glyph > :global(svg),
-  .marker {
-    grid-area: 1 / 1;
-    transition:
-      opacity 140ms var(--ease-out),
-      transform 180ms var(--ease-out);
-  }
-  .marker {
-    display: flex;
-    opacity: 0;
-  }
-  .job:enabled:is(:hover, :focus-visible, [aria-expanded='true']) .glyph > :global(svg) {
-    opacity: 0;
-  }
-  .job:enabled:is(:hover, :focus-visible, [aria-expanded='true']) .marker {
-    opacity: 1;
-  }
-  .job[aria-expanded='true'] .marker {
-    transform: rotate(90deg);
   }
   .done,
   .past .job {
