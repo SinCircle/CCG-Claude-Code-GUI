@@ -407,6 +407,62 @@ fn no_sidechain_or_request_payloads_on_replay() {
 }
 
 #[test]
+fn goal_replay_follows_the_branch_and_keeps_the_last_check_without_hook_details() {
+    let temp = Temp::new();
+    let path = temp.0.join("log");
+    let rows = [
+        json!({"type":"user","uuid":"root","message":{"content":"start"}}),
+        json!({"type":"attachment","uuid":"old","parentUuid":"root","attachment":{"type":"goal_status","condition":"abandoned","met":false}}),
+        json!({"type":"attachment","uuid":"set","parentUuid":"root","attachment":{"type":"goal_status","condition":"完善世界观","met":false,"sentinel":true}}),
+        json!({"type":"user","uuid":"cmd","parentUuid":"set","message":{"content":"/goal 完善世界观"}}),
+        json!({"type":"assistant","uuid":"done","parentUuid":"cmd","message":{"content":"完成"}}),
+        json!({"type":"system","uuid":"hook","parentUuid":"done","subtype":"stop_hook_summary"}),
+        json!({"type":"attachment","uuid":"met","parentUuid":"hook","attachment":{"type":"goal_status","condition":"完善世界观","met":true,"reason":"private","sentinel":false}}),
+    ];
+    let log = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, log).unwrap();
+    let replay = transcript(&path).unwrap();
+    assert_eq!(replay.len(), 5);
+    assert_eq!(replay[1]["type"], "active_goal");
+    assert_eq!(replay[1]["value"], json!({"condition":"完善世界观"}));
+    assert_eq!(replay[1]["sentinel"], true);
+    assert_eq!(replay[4]["type"], "active_goal");
+    assert_eq!(replay[4].get("value"), Some(&Value::Null));
+    assert!(replay[4].get("sentinel").is_none());
+    assert!(!serde_json::to_string(&replay).unwrap().contains("private"));
+}
+
+#[test]
+fn unknown_and_detached_goal_checks_preserve_the_conversation() {
+    let temp = Temp::new();
+    let path = temp.0.join("log");
+    let rows = [
+        json!({"type":"user","uuid":"root","message":{"content":"start"}}),
+        json!({"type":"attachment","uuid":"unknown","parentUuid":"root","attachment":{"type":"goal_status","met":false,"reason":"private"}}),
+        json!({"type":"assistant","uuid":"reply","parentUuid":"unknown","message":{"content":"answer"}}),
+        json!({"type":"attachment","uuid":"old","parentUuid":"root","attachment":{"type":"goal_status","met":true}}),
+        json!({"type":"attachment","uuid":"orphan","parentUuid":"missing","attachment":{"type":"goal_status","met":true}}),
+        json!({"type":"attachment","uuid":"detached","attachment":{"type":"goal_status","met":true}}),
+    ];
+    fs::write(
+        &path,
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        transcript(&path).unwrap(),
+        [rows[0].clone(), rows[2].clone()]
+    );
+}
+
+#[test]
 fn large_tool_fields_are_shortened_inline_only_and_leave_the_log_untouched() {
     let temp = Temp::new();
     let path = temp.0.join("log");

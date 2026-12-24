@@ -36,6 +36,7 @@ npm run desktop
 - `node scripts/source-preview-smoke.mjs` 检查带行号的文件引用、文本高亮、自动换行和长文件预览。
 - `node scripts/project-removal-smoke.mjs` 用模拟会话检查单条和整组删除、草稿保护、回收失败、分页补位、项目换位及删除后快速切换，不会操作系统回收站。
 - `node scripts/copy-smoke.mjs` 在无头 Edge 中使用内存剪贴板检查图片、PDF 画布、选文、命令、长输出和报错信息的右键复制。
+- `node scripts/pdf-scroll-smoke.mjs` 在无头 Edge 中检查 PDF 连续滚动、横竖页混排、缩放定位、页码同步和画布释放。
 - `node scripts/table-layout-smoke.mjs` 检查不同窗口宽度下的表格、消息与输入框对齐，以及输入框增高后的滚动位置。
 - `node scripts/segments-smoke.mjs` 逐帧检查分段控件的滑动、最终对齐与减少动画设置。
 - `node scripts/send-smoke.mjs` 在无头 Edge 中检查主聊和侧聊的消息气泡是否直接显示，覆盖编辑重发、带图发送、首次滚动、慢回执与失败恢复。

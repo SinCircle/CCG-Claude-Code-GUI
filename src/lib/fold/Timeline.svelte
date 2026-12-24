@@ -34,6 +34,7 @@
     onsession,
     onedit,
     editing,
+    footer,
     children,
   }: {
     events: any[]
@@ -51,10 +52,14 @@
     onsession?: (id: string) => void
     onedit?: (uuid: string) => void
     editing?: string
+    footer?: Snippet<[goal: string]>
     children?: Snippet<[inGroup: boolean, reporting: boolean, Status: typeof ReplyStatus]>
   } = $props()
   const feed = new Feed(untrack(() => embedded))
-  const rows = $derived(feed.display(events, busy))
+  const { rows, goal } = $derived.by(() => {
+    const rows = feed.display(events, busy)
+    return { rows, goal: feed.goal }
+  })
   const commands = $derived.by(() => {
     if (!runningCommands.length) return
     // Let display() index the latest calls before resolving task snapshots.
@@ -281,6 +286,7 @@
   {/each}
   {@render children?.(!!liveGroup, !!liveReply, ReplyStatus)}
 </div>
+{@render footer?.(goal)}
 
 <style>
   .timeline {

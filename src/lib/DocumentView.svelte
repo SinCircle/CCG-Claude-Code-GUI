@@ -158,7 +158,7 @@
     </button>
     {#if ui.app.side === 'document'}{@render expandPanel()}{/if}
   </div>
-  <div class="body" class:code={!!code} bind:this={area}>
+  <div class="body" class:code={!!code} class:pdf={file?.kind === 'pdf'} bind:this={area}>
     {#if error}<p>{documentError(error)}</p>
     {:else if !file}<p class="pending">{t('正在读取…', 'Loading…')}</p>
     {:else if file.kind === 'image'}<button type="button" data-zoomable class="picture">
@@ -171,7 +171,7 @@
       </button>
     {:else if file.kind === 'pdf'}
       {#await import('./PdfPreview.svelte') then viewer}
-        <viewer.default content={file.content} />
+        {#key file}<viewer.default content={file.content} />{/key}
       {:catch}<p>{documentError('read_failed')}</p>{/await}
     {:else if markdown && !source}
       <Markdown text={file.content} lang={ui.app.lang} />
@@ -254,6 +254,12 @@
     min-height: 0;
     padding: 17px 19px 28px;
     user-select: text;
+  }
+  .body.pdf {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
   }
   p {
     color: var(--muted);

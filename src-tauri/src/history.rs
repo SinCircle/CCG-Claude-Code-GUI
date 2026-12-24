@@ -615,6 +615,21 @@ fn active_branch(rows: &[Value]) -> HashSet<usize> {
             }
             cursor = Some(i);
             previous = cursor;
+        } else if v["type"] == "active_goal" {
+            // A final check can follow other hook records. Only extend the
+            // current branch, never switch to a stale or detached check.
+            let mut ancestor = parent;
+            while let Some(j) = ancestor {
+                if Some(j) == cursor {
+                    cursor = Some(i);
+                    previous = cursor;
+                    break;
+                }
+                if Some(j) < cursor {
+                    break;
+                }
+                ancestor = parents[j];
+            }
         }
         parents.push(parent);
         if let Some(id) = v["uuid"].as_str() {
@@ -757,6 +772,32 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
                     }
                 }
             }
+            // A goal check can be the last entry after the final answer.
+            // Project only its public state, never the hook's evaluation.
+            "attachment" if v["attachment"]["type"] == "goal_status" => {
+                let goal = &v["attachment"];
+                // Unknown status formats still link later messages to their
+                // parents. Keep the link even when there is nothing to show.
+                let mut row = json!({
+                    "type": "attachment", "uuid": v["uuid"],
+                    "parentUuid": v["parentUuid"], "logicalParentUuid": v["logicalParentUuid"]
+                });
+                let value = match (goal["met"].as_bool(), goal["condition"].as_str()) {
+                    (Some(true), _) => Some(Value::Null),
+                    (Some(false), Some(condition)) if !condition.trim().is_empty() => {
+                        Some(json!({"condition": condition}))
+                    }
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    row["type"] = json!("active_goal");
+                    row["value"] = value;
+                    if goal["sentinel"] == true {
+                        row["sentinel"] = Value::Bool(true);
+                    }
+                }
+                v = row;
+            }
             "system" | "progress" | "attachment" => {
                 if v["attachment"]["type"] != "queued_command" && v["subtype"] != "compact_boundary"
                 {
@@ -795,6 +836,7 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
         if selected.contains(&i)
             && (row["type"] == "user"
                 || row["type"] == "assistant"
+                || row["type"] == "active_goal"
                 || row["subtype"] == "compact_boundary"
                 || row["attachment"]["type"] == "queued_command")
         {

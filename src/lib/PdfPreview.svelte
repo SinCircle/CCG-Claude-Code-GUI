@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-svelte'
+  import { Minus, Plus } from 'lucide-svelte'
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-dist'
   import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+  import { observePages } from './pdfPages'
   import { t } from './session.svelte'
 
   GlobalWorkerOptions.workerSrc = worker
@@ -10,8 +11,8 @@
   let failed = $state(false)
   let page = $state(1)
   let zoom = $state(1)
-  let width = $state(0)
-  let sheet = $state<HTMLDivElement>()
+  let ratio = $state(1 / Math.SQRT2)
+
   $effect(() => {
     let stale = false
     const task = getDocument({
@@ -22,8 +23,12 @@
       maxImageSize: 24_000_000,
     })
     task.promise
-      .then((value) => {
-        if (!stale) doc = value
+      .then(async (value) => {
+        const first = await value.getPage(1)
+        if (stale) return
+        const size = first.getViewport({ scale: 1 })
+        ratio = size.width / size.height
+        doc = value
       })
       .catch(() => {
         if (!stale) failed = true
@@ -33,50 +38,21 @@
       void task.destroy()
     }
   })
-  $effect(() => {
-    if (!doc || !width || !sheet) return
-    let stale = false
-    let cancel: (() => void) | undefined
-    const size = width * zoom
-    doc
-      .getPage(page)
-      .then(async (entry) => {
-        if (stale) return
-        const natural = entry.getViewport({ scale: 1 })
-        const scale = Math.min(
-          (size * Math.max(1, devicePixelRatio)) / natural.width,
-          4800 / Math.max(natural.width, natural.height),
-        )
-        const viewport = entry.getViewport({ scale })
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.ceil(viewport.width)
-        canvas.height = Math.ceil(viewport.height)
-        canvas.style.width = size + 'px'
-        const render = entry.render({ canvas, viewport })
-        cancel = () => render.cancel()
-        await render.promise
-        if (!stale) sheet?.replaceChildren(canvas)
-      })
-      .catch(() => {
-        if (!stale) failed = true
-      })
-    return () => {
-      stale = true
-      cancel?.()
-    }
-  })
+
+  function preview(node: HTMLDivElement, pdf: PDFDocumentProxy) {
+    return observePages(
+      node,
+      pdf,
+      (current) => (page = current),
+      t('此页无法显示', 'Cannot display this page'),
+    )
+  }
 </script>
 
 {#if failed}<p>{t('无法预览此 PDF。', 'Cannot preview this PDF.')}</p>
 {:else if doc}
   <div class="pages">
-    <button title={t('上一页', 'Previous page')} disabled={page <= 1} onclick={() => page--}>
-      <ChevronLeft size={15} />
-    </button>
     <span>{page} / {doc.numPages}</span>
-    <button title={t('下一页', 'Next page')} disabled={page >= doc.numPages} onclick={() => page++}>
-      <ChevronRight size={15} />
-    </button>
     <button title={t('缩小', 'Zoom out')} disabled={zoom <= 0.75} onclick={() => (zoom -= 0.25)}>
       <Minus size={15} />
     </button>
@@ -87,34 +63,66 @@
       <Plus size={15} />
     </button>
   </div>
-  <div class="sheet" bind:this={sheet} bind:clientWidth={width}></div>
+  <div class="pdf-scroll" use:preview={doc}>
+    <div class="stack" style:width={zoom * 100 + '%'} style:--ratio={ratio}>
+      {#each { length: doc.numPages } as _, i}
+        <div class="sheet" data-page={i + 1}></div>
+      {/each}
+    </div>
+  </div>
 {:else}<p>{t('正在读取…', 'Loading…')}</p>{/if}
 
 <style>
   .pages {
-    position: sticky;
-    top: -17px;
-    left: 0;
-    background: var(--bg);
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    padding: 5px 0;
-    margin: -8px 0 10px;
+    padding: 9px 0 5px;
+  }
+  .pages span {
+    margin-right: 8px;
   }
   .pages,
-  p {
+  p,
+  .sheet {
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: var(--muted);
   }
+  p {
+    margin: 17px 19px;
+  }
   button {
     padding: 5px;
   }
-  .sheet :global(canvas) {
-    display: block;
-    margin: auto;
+  .pdf-scroll {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-gutter: stable;
+    padding: 10px 19px 28px;
+  }
+  .stack {
+    margin-inline: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .sheet {
+    position: relative;
+    width: 100%;
+    aspect-ratio: var(--ratio);
     box-shadow: var(--shadow);
+    background: white;
+    display: grid;
+    place-items: center;
+  }
+  .sheet :global(canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
   }
 </style>

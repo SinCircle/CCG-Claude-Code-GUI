@@ -28,6 +28,21 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('rewinds the goal change along with its command but keeps the previous goal', async () => {
+  const app = await chat()
+  const original = { type: 'active_goal', value: { condition: 'first' } }
+  app.events = [
+    original,
+    { type: 'active_goal', value: null, sentinel: true },
+    { type: 'user', isMeta: true },
+    { type: 'user', uuid: 'clear', message: { content: '/goal clear' } },
+  ]
+  app.checkpoints = [{ id: 'clear', title: '/goal clear' }]
+  vi.mocked(app.control).mockResolvedValue({ rewound: true })
+  await app.rewindConversation('clear', { text: 'continue', files: [] })
+  expect(app.events).toEqual([original])
+})
+
 it('uses the saved default only for new chats without an explicit project', async () => {
   const app = await chat()
   const { ui } = await import('./session.svelte')

@@ -1,7 +1,7 @@
 import { eventTime } from './time'
 import { agentEventParent } from '../agents'
 import { taskNotice, toolReceipt } from '../taskState'
-import { isThought, StreamProgress } from '../streamProgress'
+import { isThought, mainTurnEvent, StreamProgress } from '../streamProgress'
 import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
@@ -148,6 +148,7 @@ export function outputImages(value: unknown): string[] {
 export class Feed {
   constructor(private readonly standaloneAgent = false) {}
   agentProgress?: StreamProgress
+  goal = ''
   private rows: Row[] = []
   private keys = 0
   private touched = new Set<number>()
@@ -223,6 +224,7 @@ export class Feed {
       this.childIds.clear()
       this.streams.clear()
       this.lastReply = ''
+      this.goal = ''
       this.turnEnded = false
       // A rewind can undo late updates to earlier tools. Replay the shared
       // events to rebuild their state, but keep their DOM and disclosures.
@@ -488,6 +490,25 @@ export class Feed {
   }
 
   private assistant(parent: string, event: any, content: any[]) {
+    // Local stream-json acknowledges /goal with a synthetic assistant block.
+    // Only move the receipt, never a quotation or the model's own prose.
+    if (
+      event.message.model === '<synthetic>' &&
+      content.length === 1 &&
+      content[0]?.type === 'text' &&
+      typeof content[0].text === 'string' &&
+      !this.standaloneAgent &&
+      mainTurnEvent(event)
+    ) {
+      const text = content[0].text
+      const set = /^Goal set: ([\s\S]+)$/.exec(text)
+      if (set) {
+        this.goal = set[1].trim()
+        this.lastReply = text
+        return
+      }
+      if (/^(Goal cleared: |No goal set\b)/.test(text)) this.goal = ''
+    }
     const id = event.message?.id
     if (!parent && id) this.finishReport(id)
     const stream = this.streams.get(parent)
@@ -638,6 +659,11 @@ export class Feed {
       return
     }
     switch (e.type) {
+      case 'active_goal':
+        if (this.standaloneAgent || !mainTurnEvent(e)) return
+        if (e.value === null) this.goal = ''
+        else if (typeof e.value?.condition === 'string') this.goal = e.value.condition.trim()
+        break
       case 'stream_event':
         this.stream(parent, e)
         break
@@ -652,6 +678,10 @@ export class Feed {
       }
       case 'result': {
         if (parent) return
+        // Local stream-json can finish the goal loop without a separate
+        // active_goal event. Queries and intermediate results are not final.
+        if (e.terminal_reason === 'completed' && e.stop_reason === 'end_turn' && !e.ccgContinues)
+          this.goal = ''
         // A tool_result ends one call. Only a turn result closes a trailing
         // group without prose, even when the next turn is already queued.
         const last = this.rows.at(-1)

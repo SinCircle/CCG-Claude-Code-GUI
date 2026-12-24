@@ -1948,6 +1948,10 @@ class Workspace {
   }
   consume(m: any) {
     const main = mainTurnEvent(m)
+    if (m.type === 'active_goal') {
+      if (main) this.append(m)
+      return
+    }
     if (m.type === 'command_lifecycle') {
       const id = m.command_uuid
       if (!main || !this.outgoing.has(id)) return
@@ -2296,6 +2300,12 @@ class Workspace {
     const earlier = this.checkpoints.at(-1)?.id !== id
     const previous = this.events.slice(0, index)
     const prefill = editablePrompt(original, this.lang)
+    // Replayed /goal commands store their change immediately before the
+    // prompt, sometimes separated by a hidden CLI message.
+    if (/^\/goal(?:\s|$)/.test(prefill.text)) {
+      const change = previous.findLastIndex((m) => !internalPrompt(m))
+      if (previous[change]?.type === 'active_goal' && previous[change].sentinel) previous.length = change
+    }
     if (earlier) {
       const first = id === this.checkpoints[0]?.id
       const anchor = previous.findLast((m) => m.type === 'assistant' && !m.parent_tool_use_id && m.uuid)

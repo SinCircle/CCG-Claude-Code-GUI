@@ -207,6 +207,42 @@ try {
   await change([0, 0])
   assert.equal(await bar.count(), 0)
 
+  // The local /goal receipt belongs in the same disclosure as the other
+  // activity. A long title must give the other categories room to fit.
+  const goal = category('goal')
+  const condition = '完善世界观，补充角色和场景。'.repeat(12)
+  await page.setViewportSize({ width: 420, height: 650 })
+  await page.evaluate(async (condition) => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = [{ type: 'user', message: { content: '/goal ' + condition } }]
+    app.consume({
+      type: 'assistant',
+      message: { model: '<synthetic>', content: [{ type: 'text', text: 'Goal set: ' + condition }] },
+    })
+  }, condition)
+  await goal.waitFor()
+  assert.equal(await page.locator('.timeline .prompt').innerText(), '/goal ' + condition)
+  assert.doesNotMatch(await page.locator('.timeline').innerText(), /Goal set:/)
+  await change([2, 3, 'en', true], 'settle')
+  assert.equal(await goal.getAttribute('aria-label'), 'Goal ' + condition)
+  assert.ok(
+    await bar
+      .locator('.category')
+      .evaluateAll((nodes) => nodes.every((node) => node.clientWidth >= node.scrollWidth)),
+  )
+  await goal.press('Enter')
+  await bar.locator('.goal-body').waitFor()
+  assert.equal(await bar.locator('.goal-body').innerText(), condition)
+  await change('agents', 'settle')
+  await check('agents', 2)
+  assert.equal(await bar.locator('.goal-body').count(), 0)
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.consume({ type: 'active_goal', value: null })
+  })
+  await goal.waitFor({ state: 'detached' })
+  await change([0, 0], 'settle')
+
   // Drive the real CLI event projections, including the shared agent title,
   // action, and usage. No native calls or archived sessions are involved.
   await page.setViewportSize({ width: 1280, height: 740 })

@@ -28,6 +28,57 @@ const result = (result: string, duration_ms?: number) => ({ type: 'result', resu
 const summary = (rows: TimelineRow[]) =>
   rows.map((r) => (r.kind === 'group' || r.kind === 'process' ? r.kind : r.text))
 
+const synthetic = (text: string) => ({
+  type: 'assistant',
+  message: { model: '<synthetic>', content: [{ type: 'text', text }] },
+})
+
+it('moves only the CLI goal receipt to the footer, outside the work fold', () => {
+  const feed = new Feed()
+  const events: any[] = [user('/goal 完善世界观'), synthetic('Goal set: 完善世界观')]
+  expect(summary(feed.display(events, true))).toEqual(['/goal 完善世界观'])
+  expect(feed.goal).toBe('完善世界观')
+  const end = { terminal_reason: 'completed', stop_reason: 'end_turn' }
+  events.push(read('a'), done('a'), say('进展'), { ...result('进展'), ...end, ccgContinues: true })
+  feed.display(events, false)
+  expect(feed.goal).toBe('完善世界观')
+  events.push(say('完成'), { ...result('完成'), ...end })
+  const final = feed.display(events, false)
+  expect(summary(final)).toEqual(['/goal 完善世界观', 'process', '完成'])
+  expect(summary((final[1] as ProcessRow).rows)).toEqual(['group', '进展'])
+  expect(feed.goal).toBe('')
+})
+
+it('restores, replaces and clears the current goal across history changes', () => {
+  const feed = new Feed()
+  const active = (condition: string) => ({ type: 'active_goal', value: { condition } })
+  const original = [active('first'), user('/goal first')]
+  const next = [...original, active('second'), { ...active('child'), agent_id: 'agent' }]
+  expect(summary(feed.display(next, true))).toEqual(['/goal first'])
+  expect(feed.goal).toBe('second')
+  feed.update([...next, { type: 'active_goal', value: null }])
+  expect(feed.goal).toBe('')
+  feed.update(original)
+  expect(feed.goal).toBe('first')
+  feed.update([...original, synthetic('Goal cleared: first')])
+  expect(feed.goal).toBe('')
+  feed.update(next)
+  feed.update([])
+  expect(feed.goal).toBe('')
+})
+
+it('keeps user and model text and ignores a duplicated goal receipt in the result', () => {
+  const feed = new Feed()
+  const text = 'Goal set: Example'
+  expect(summary(feed.display([user(text), say(text)], true))).toEqual([text, text])
+  expect(feed.goal).toBe('')
+  const receipt = synthetic(text)
+  expect(summary(feed.display([user('/goal Example'), receipt, result(text)], false))).toEqual([
+    '/goal Example',
+  ])
+  expect(summary(new Feed(true).display([receipt], true))).toEqual([text])
+})
+
 it('renders live rows in order until reporting, then stacks both steers above one process', () => {
   const f = new Feed()
   const events: any[] = [user('start'), say('looking'), read('a'), user('steer1', true)]

@@ -205,6 +205,7 @@
               {retrying}
               {compacting}
             >
+              {#snippet footer(goal)}<ActivityBar {goal} />{/snippet}
               {#snippet children(inGroup, reporting, ReplyStatus)}
                 {@const showStatus =
                   !inGroup &&
@@ -227,8 +228,10 @@
             </Timeline>
           {:catch e}<p>{String(e)}</p>{/await}
         </div>
-      {:else}<div class="welcome" out:leaveStatus><Recent /></div>{/if}
-      <ActivityBar />
+      {:else}
+        <div class="welcome" out:leaveStatus><Recent /></div>
+        <ActivityBar />
+      {/if}
     </div>
   </div>
   <div class="dock-rail">
@@ -360,7 +363,10 @@
   }
   .thread {
     --body: 400 var(--message-size)/1.6 var(--sans);
-    padding: 20px 0 12px;
+    padding-top: 20px;
+  }
+  .thread > :global(.timeline) {
+    padding-bottom: 12px;
   }
   .content:has(.status.reporting) {
     --activity-inset: 28px;
@@ -368,7 +374,7 @@
   }
   /* Fit the transient final status into the existing bottom space. Its
      removal should not move a pinned answer by a whole line. */
-  .thread:has(.status.reporting) {
+  .thread > :global(.timeline):has(.status.reporting) {
     padding-bottom: 6px;
   }
   .status.reporting {
