@@ -7,10 +7,12 @@ import { preview } from 'vite'
 // Hold each explicit write until the pending layout has been measured.
 function mockMenu() {
   window.menuCalls = []
+  window.openedLinks = []
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args) {
       if (command === 'cli_info') return { version: '2.1.353', path: 'claude.exe', channel: 'latest' }
       if (command === 'check_cli_update') return '2.1.353'
+      if (command === 'open_link') return void window.openedLinks.push(args.url)
       if (command.endsWith('explorer_menu')) window.menuCalls.push({ command, args })
       if (command !== 'set_explorer_menu') throw Error(command)
       await new Promise((resolve, reject) => {
@@ -90,7 +92,7 @@ async function check(page, zh) {
   })
   assert.equal(background, 'rgba(0, 0, 0, 0)')
   await page.mouse.move(0, 0)
-  await settings.locator('.seg button').last().focus()
+  await settings.locator('.default-project button').last().focus()
   await page.keyboard.press('Tab')
   assert.ok(await toggle.evaluate((el) => el.matches(':focus-visible')))
   await page.keyboard.press('Space')
@@ -117,6 +119,8 @@ async function check(page, zh) {
   const notices = settings.locator('.notifications')
   const notify = notices.getByRole('switch', { name: zh ? '系统通知' : 'System notifications' })
   assert.equal(await notices.locator('button').count(), 1)
+  await notices.scrollIntoViewIfNeeded()
+  const explorerBaseline = await bounds()
   const baseline = [await notices.boundingBox(), await notify.boundingBox()]
   assert.ok(await notify.isChecked())
   assert.equal(baseline[1].x, button.x)
@@ -127,10 +131,31 @@ async function check(page, zh) {
   await notify.press('Space')
   assert.ok(await notify.isChecked())
   assert.deepEqual([await notices.boundingBox(), await notify.boundingBox()], baseline)
-  assert.deepEqual(await bounds(), original)
+  assert.deepEqual(await bounds(), explorerBaseline)
   console.log(zh ? 'zh light' : 'en dark', 'Notification switch passed')
 
   await settings.locator('[data-page="about"]').click()
+  const repo = 'https://github.com/SinCircle/CCG-Claude-Code-GUI'
+  const project = settings.getByRole('link', { name: /CCG-Claude-Code-GUI/i })
+  const star = settings.getByRole('link', { name: /Star/i })
+  const issue = settings.getByRole('link', { name: /Issue/i })
+  assert.equal(await project.getAttribute('href'), repo)
+  assert.equal(await star.getAttribute('href'), repo)
+  const draft = new URL(await issue.getAttribute('href'))
+  assert.equal(draft.origin + draft.pathname, repo + '/issues/new')
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+  assert.ok(draft.searchParams.get('body')?.includes(version))
+  await page.mouse.move(0, 0)
+  await page.screenshot({ path: zh ? '.qa/about-zh.png' : '.qa/about-en.png', animations: 'disabled' })
+  const before = page.url()
+  await page.context().route('https://github.com/**', (route) => route.abort())
+  await project.click()
+  await star.press('Enter')
+  await issue.click()
+  assert.equal(page.url(), before)
+  assert.deepEqual(await page.evaluate(() => window.openedLinks), [repo, repo, draft.href])
+  console.log(zh ? 'zh light' : 'en dark', 'About links passed')
+
   const licenses = settings.locator('details.notices')
   const summary = licenses.locator('summary')
   assert.equal((await summary.textContent()).trim(), zh ? '第三方许可' : 'Third-party licenses')

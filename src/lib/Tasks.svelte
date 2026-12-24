@@ -2,7 +2,7 @@
   import { tick } from 'svelte'
   import { cubicOut } from 'svelte/easing'
   import { fade } from 'svelte/transition'
-  import { disclose } from './motion'
+  import { afterDisclosure, disclose } from './motion'
   import { Activity, ListChecks, ChevronRight, ListTodo } from 'lucide-svelte'
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import StopAction from './StopAction.svelte'
@@ -30,7 +30,12 @@
   let selected = $state<string>()
   const open = $derived(selected ?? (monitor ? current[0]?.id || jobs[0]?.id : ''))
   let showEnded = $state<boolean>()
-  const expandedHistory = $derived(showEnded ?? (!current.length || ended.some((j) => j.id === open)))
+  const readingHistory = $derived(ended.some((job) => job.id === open))
+  const expandedHistory = $derived(readingHistory || (showEnded ?? !current.length))
+  function toggleHistory() {
+    showEnded = !expandedHistory
+    if (readingHistory) selected = ''
+  }
   // A finished task moves to history in the same keyed list. Keep its output,
   // selection and focus instead of mounting a second copy during the outro.
   const rows = $derived.by(() => {
@@ -77,6 +82,28 @@
   })
   let showCommand = $state(false)
   let stopping = $state('')
+  // The scroll range can end at the title until its output unfolds. Keep an
+  // explicit jump aligned as the row grows, unless the reader moves away.
+  let jump = $state.raw<{ row: HTMLElement; top: number }>()
+  $effect(() => {
+    const target = jump
+    if (!target) return
+    if (!active || target.row.dataset.job !== open) {
+      jump = undefined
+      return
+    }
+    const align = () => {
+      if (jump !== target || !target.row.isConnected || scroll.scrollTop !== target.top)
+        return observer.disconnect()
+      scroll.scrollTop = target.row.offsetTop - 50
+      target.top = scroll.scrollTop
+    }
+    const observer = new ResizeObserver(align)
+    observer.observe(target.row)
+    // Expanding history moves the row even when the output hasn't changed.
+    if (readingHistory) afterDisclosure(align)
+    return () => observer.disconnect()
+  })
   $effect(() => {
     const request = app.taskRequest
     if (!active || !request || monitor !== (request.section === 'monitor')) return
@@ -96,6 +123,10 @@
         if (detail) detail.open = true
         const focus = row.querySelector('summary') || row
         focus.focus({ preventScroll: true })
+      }
+      if (row && request.id) {
+        jump = { row, top: scroll.scrollTop }
+        return
       }
       const target = row || heading
       if (target)
@@ -275,7 +306,7 @@
           count={ended.length}
           {separated}
           expanded={expandedHistory}
-          ontoggle={() => (showEnded = !expandedHistory)}
+          ontoggle={toggleHistory}
         />
       {:else}
         {@render jobRow(row)}

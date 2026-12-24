@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChevronDown, Target } from 'lucide-svelte'
   import { ActivityList, categories, type Activity, type Category } from './activity'
+  import { agentHierarchy } from './agents'
   import RollingText from './fold/RollingText.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
   import { cubicOut, sineInOut } from 'svelte/easing'
@@ -47,6 +48,7 @@
     return goal ? [{ id: 'goal' as const, items: [] }, ...groups] : groups
   })
   const active = $derived(groups.find((group) => group.id === expanded))
+  const entries = $derived(agentHierarchy(active?.items ?? []))
   const lang = $derived(app.lang)
   $effect.pre(() => {
     // A later run of the same category starts collapsed.
@@ -149,7 +151,7 @@
                     <div class="clip"><div class="goal-body">{goal}</div></div>
                   </div>
                 {/if}
-                {#each active.items as item, index (item.key)}
+                {#each entries as { row: item, depth }, index (item.key)}
                   {@const id = item.category}
                   {@const fallback =
                     id === 'question' ? t('正在回答', 'Answering') : rowNames[id] + ' ' + (index + 1)}
@@ -162,6 +164,7 @@
                         type="button"
                         class="entry"
                         data-side={id}
+                        style:--depth={Math.min(depth, 3)}
                         aria-label={label}
                         title={label}
                         onclick={() => open(item)}
@@ -258,7 +261,7 @@
   .entry,
   .goal-body {
     width: fit-content;
-    padding-left: 30px;
+    padding-inline-start: calc(30px + 22px * var(--depth, 0));
   }
   .entry {
     gap: 6px;

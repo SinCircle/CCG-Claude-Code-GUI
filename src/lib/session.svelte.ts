@@ -21,7 +21,14 @@ import { afterDisclosure } from './motion'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
 import { ChecklistIndex, currentChecklist } from './checklist'
-import { isAgent, isWorkflow, runningWorkflows, taskRunning, updateTasks } from './agents'
+import {
+  isAgent,
+  isWorkflow,
+  runningWorkflows,
+  taskRunning,
+  updateTasks,
+  type AgentFile,
+} from './agents'
 import { restoreTaskProgress } from './taskState'
 import { sessionActivity } from './activity'
 import { activeJobSection, JobIndex } from './jobs'
@@ -465,16 +472,28 @@ class Workspace {
   )
   private jobIndex = new JobIndex()
   jobs = $derived(this.jobIndex.update(this.events, this.tasks))
+  agentCatalog = $state.raw<{ sessionId: string; files: AgentFile[] }>()
+  agents = $derived.by(() => {
+    const history = this.side === 'agents'
+    if (!history && !this.busy && !Object.keys(this.tasks).length) return []
+    // Both surfaces use the same incremental event index. Only the open
+    // panel requests archives, but their call IDs also resolve live tasks.
+    void this.jobs
+    const files = this.agentCatalog?.sessionId === this.id ? this.agentCatalog.files : undefined
+    return this.jobIndex.agents.rows(this.tasks, { busy: this.busy, history, files })
+  })
   private taskJobs = $derived(Object.keys(this.tasks).length ? this.jobs : [])
   runningCommands = $derived(this.taskJobs.filter((job) => activeJobSection(job) === 'commands'))
-  foregroundCommand = $derived(this.runningCommands.some((command) => !command.background))
+  foregroundCommand = $derived(
+    this.runningCommands.some((command) => !command.background && !command.parent),
+  )
   background = $derived.by(() =>
     sessionActivity(
       this.tasks,
       this.taskJobs,
       this.checklist,
       this.sidePending,
-      this.jobIndex,
+      this.agents,
       this.lang,
       runningWorkflows(this.tasks) ? this.workflows : [],
     ),

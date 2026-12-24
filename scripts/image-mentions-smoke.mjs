@@ -114,8 +114,11 @@ await desktopSmoke(async ({ page, screenshot }) => {
           const number = el.querySelector('.number').getBoundingClientRect()
           const remove = el.querySelector('.remove')?.getBoundingClientRect()
           return (
-            Math.abs(card.right - number.right - 4) < 1 &&
-            Math.abs(number.top - card.top - 4) < 1 &&
+            Math.abs(number.left + number.width / 2 - card.right) < 1 &&
+            Math.abs(number.top + number.height / 2 - card.top) < 1 &&
+            number.top >= el.parentElement.getBoundingClientRect().top - 1 &&
+            (!el.nextElementSibling ||
+              number.right <= el.nextElementSibling.getBoundingClientRect().left) &&
             (!remove ||
               (remove.x === number.x &&
                 remove.y === number.y &&
@@ -314,8 +317,10 @@ await desktopSmoke(async ({ page, screenshot }) => {
           const el = document.querySelector(selector)
           const row = el.getBoundingClientRect()
           const cards = el.querySelectorAll('.file')
-          const edge = (direction < 0 ? cards[0] : cards[cards.length - 1]).getBoundingClientRect()
-          return edge.left >= row.left - 1 && edge.right <= row.right + 1
+          const card = direction < 0 ? cards[0] : cards[cards.length - 1]
+          const edge = card.getBoundingClientRect()
+          const badge = card.querySelector('.corner').getBoundingClientRect()
+          return edge.left >= row.left - 1 && badge.right <= row.right + 1
         },
         { selector, direction },
       )

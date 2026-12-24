@@ -14,6 +14,7 @@
     Shield,
     FilePenLine,
     ListChecks,
+    LoaderCircle,
     Bot,
     CircleSlash,
     ShieldOff,
@@ -151,7 +152,9 @@
   $effect(() => {
     app.rememberToolbar(readyLabel, readyEffort)
   })
-  let canSend = $derived(!!(app.draft.text.trim() || app.draft.files.length))
+  const draftLocked = $derived(app.connectingSend || app.rewindPending)
+  let reading = $state.raw<Promise<void>>()
+  const canSend = $derived(!reading && !!(app.draft.text.trim() || app.draft.files.length))
   let word = $state(''),
     position = $state(0)
   const recall = new PromptRecall(ui.app)
@@ -290,6 +293,7 @@
   let dismissed = $state('')
   const showUsage = $derived(
     command &&
+      !draftLocked &&
       !menu &&
       !word &&
       dismissed !== command.label &&
@@ -498,6 +502,7 @@
     }
   }
   function suggest() {
+    if (draftLocked) return
     menu = ''
     position = area.selectionStart
     if (position !== area.selectionEnd) {
@@ -635,10 +640,10 @@
     oncancel()
   }
   async function send(queue = false) {
-    if (app.rewindPending) return
+    if (draftLocked || reading) return
     const cmd = app.draft.text.trim()
     if (queue && !canSend && app.queue.length) {
-      if (app.stopping || app.status !== 'ready' || app.connectingSend || app.configuring) return
+      if (app.stopping || app.status !== 'ready' || app.configuring) return
       const [first, ...rest] = app.queue
       app.queue = rest
       await app.turn(first, app.busy)
@@ -750,49 +755,60 @@
       if (!e.repeat) await send(queue)
     }
   }
-  async function attach(paths?: string[]) {
+  // Read batches in drop/paste order, then resolve the numbers and current
+  // selection together. The draft can change while image data is in flight.
+  function addFiles(read: () => Promise<(Attachment | string)[]>) {
+    const draft = app.draft
+    const current = () => area?.isConnected && draft === app.draft && !draftLocked
+    const batch = (reading ?? Promise.resolve())
+      .then(async () => {
+        if (!current()) return
+        const items = await read()
+        if (!current() || !items.length) return
+        const added: Attachment[] = []
+        const inline = items.map((item) => {
+          if (typeof item === 'string') return fileMention(item)
+          return imageRef(draft.files.length + added.push(item))
+        })
+        draft.files.push(...added)
+        if (added.length === inline.length) await replaceSelection(inline.join(''))
+        else await insertReference(inline.join(' '))
+      })
+      .catch((error) => {
+        if (current()) app.fail(error)
+      })
+      .finally(() => {
+        if (reading === batch) reading = undefined
+      })
+    reading = batch
+    return batch
+  }
+  function attach(paths?: string[]) {
     menu = ''
-    try {
-      const draft = app.draft
-      const start = area.selectionStart,
-        end = area.selectionEnd
-      const result = paths || (await open({ multiple: true }))
-      if (!result || draft !== app.draft) return
-      resetRecall()
-      const inline: string[] = []
-      const added: Attachment[] = []
-      for (const path of result) {
+    return addFiles(async () => {
+      const result = paths ?? (await open({ multiple: true }))
+      const items: (Attachment | string)[] = []
+      for (const path of new Set(result ?? [])) {
         if (app.draft.files.some((f) => f.path === path)) continue
         const data = /\.(png|webp|jpg|jpeg|gif)$/i.test(path)
           ? await invoke<string>('image_data', { path })
           : undefined
-        if (draft !== app.draft) return
-        if (data) {
-          added.push({ name: basename(path), path, data })
-          inline.push(imageRef(app.draft.files.length + added.length))
-        } else inline.push(fileMention(path))
+        items.push(data ? { name: basename(path), path, data } : path)
       }
-      app.draft.files.push(...added)
-      if (!inline.length) area.focus()
-      else if (added.length === inline.length) await replaceSelection(inline.join(''), start, end)
-      else await insertReference(inline.join(' '), start, end)
-    } catch (e) {
-      app.fail(e)
-    }
+      return items
+    })
   }
-  async function paste(e: ClipboardEvent) {
+  function paste(e: ClipboardEvent) {
     const imgs = [...(e.clipboardData?.files || [])].filter((f) =>
       /^image\/(png|jpeg|webp|gif)$/.test(f.type),
     )
     if (!imgs.length || area.readOnly) return
     e.preventDefault()
-    resetRecall()
-    const draft = app.draft
     const valid = imgs.filter((img) => img.size <= 5242880)
     if (valid.length !== imgs.length) app.fail(t('图片不能大于 5 MB', 'Image larger than 5 MB'))
     if (!valid.length) return
-    try {
-      const added = await Promise.all(
+    return addFiles(() =>
+      Promise.all(
         valid.map(
           (img) =>
             new Promise<Attachment>((resolve, reject) => {
@@ -804,14 +820,8 @@
               reader.readAsDataURL(img)
             }),
         ),
-      )
-      if (!area || draft !== app.draft || area.readOnly) return
-      const insert = added.map((_, i) => imageRef(draft.files.length + i + 1)).join('')
-      draft.files.push(...added)
-      await replaceSelection(insert)
-    } catch (e) {
-      if (draft === app.draft) app.fail(e)
-    }
+      ),
+    )
   }
   onMount(() => {
     area.focus({ preventScroll: true })
@@ -976,10 +986,11 @@
             <History size={16} />{t('项目历史', 'Project history')}
           </button>
         {:else if menu === 'more'}
-          <button onclick={() => attach()}>
+          <button disabled={draftLocked} onclick={() => attach()}>
             <Paperclip size={16} />{t('添加图片或文件', 'Attach images or files')}
           </button>
           <button
+            disabled={draftLocked}
             onclick={async () => {
               await replaceSelection(
                 area.selectionStart && !/\s/.test(area.value[area.selectionStart - 1]) ? ' @' : '@',
@@ -1054,7 +1065,13 @@
   {/if}
   <div class="box">
     {#if app.draft.files.length}
-      <ImageStrip files={app.draft.files} {names} lang={app.lang} onremove={removeImage} />
+      <ImageStrip
+        files={app.draft.files}
+        {names}
+        lang={app.lang}
+        locked={draftLocked}
+        onremove={removeImage}
+      />
     {/if}
     <div class="editor">
       {#if view.files.length}
@@ -1065,7 +1082,7 @@
       <textarea
         bind:this={area}
         value={view.value}
-        readonly={app.connectingSend || app.rewindPending}
+        readonly={draftLocked}
         rows="1"
         placeholder={app.editing
           ? t('编辑消息…', 'Edit message…')
@@ -1090,10 +1107,11 @@
         class="icon"
         data-menu="more"
         aria-expanded={menuAnchor === 'more'}
-        title={t('添加', 'Add')}
+        aria-busy={!!reading}
+        title={reading ? t('正在读取附件', 'Reading attachments') : t('添加', 'Add')}
         onclick={(event) => toggle('more', event)}
       >
-        <Plus size={18} />
+        {#if reading}<LoaderCircle class="spin" size={16} />{:else}<Plus size={18} />{/if}
       </button>
       <button
         title={t('权限模式', 'Permissions') + ' · Shift+Tab / Alt+M'}
@@ -1165,7 +1183,7 @@
       {:else}
         <button
           class="send"
-          disabled={!canSend || app.configuring || app.connectingSend || app.rewindPending || app.busy}
+          disabled={!canSend || app.configuring || draftLocked || app.busy}
           title={t('发送', 'Send')}
           onclick={() => send()}
         >

@@ -3,9 +3,9 @@
   import { ArrowUp, ChevronLeft, ChevronRight, History, RefreshCw, UsersRound } from 'lucide-svelte'
   import {
     agentAnswer,
+    agentHierarchy,
     agentLabel,
     agentReceipt,
-    agentRows,
     agentSections,
     workflowAgent,
     runningAgents,
@@ -66,42 +66,15 @@
       detailsFor = activityFor = ''
       showHistory = undefined
     }
-    if (!workflow) rows = agentRows(app.events, app.tasks, files, app.busy)
+    if (!workflow) rows = app.agents
   })
   const find = (id?: string) =>
     id ? rows.find((row) => row.key === id || row.id === id || row.taskId === id) : undefined
-  // Keep children with their parent when both are in the same section.
-  // Unmatched or cyclic references should never make a row disappear.
-  function hierarchy(items: AgentView[]) {
-    const children = new Map<AgentView, AgentView[]>()
-    const roots: AgentView[] = []
-    const index = new Map<string, AgentView>()
-    for (const row of items) for (const id of [row.key, row.id, row.taskId]) if (id) index.set(id, row)
-    for (const row of items) {
-      const parent = row.parent && index.get(row.parent)
-      if (!parent) roots.push(row)
-      else {
-        if (!children.has(parent)) children.set(parent, [])
-        children.get(parent)!.push(row)
-      }
-    }
-    const ordered: { row: AgentView; depth: number }[] = []
-    const seen = new Set<AgentView>()
-    function append(row: AgentView, depth = 0) {
-      if (seen.has(row)) return
-      seen.add(row)
-      ordered.push({ row, depth })
-      for (const child of children.get(row) ?? []) append(child, depth + 1)
-    }
-    for (const row of roots) append(row)
-    for (const row of items) append(row)
-    return ordered
-  }
   const groups = $derived.by(() => {
     const { live, history } = agentSections(rows)
     return [
-      { history: false, title: t('当前子代理', 'Active subagents'), entries: hierarchy(live) },
-      { history: true, title: t('历史记录', 'History'), entries: hierarchy(history) },
+      { history: false, title: t('当前子代理', 'Active subagents'), entries: agentHierarchy(live) },
+      { history: true, title: t('历史记录', 'History'), entries: agentHierarchy(history) },
     ].filter((group) => group.entries.length)
   })
   const historyOpen = $derived(showHistory ?? groups.length === 1)
@@ -111,7 +84,11 @@
   const parent = $derived(find(selected?.parent))
   const useLive = $derived(selected?.status === 'running' && !!selected.events.length)
   const file = $derived(useLive ? undefined : selected?.file)
-  const transcript = $derived(logs?.events.length && !useLive ? logs.events : (selected?.events ?? []))
+  // The index appends events in place. Snapshot only the open transcript
+  // so the embedded timeline sees new events without copying every agent.
+  const transcript = $derived(
+    logs?.events.length && !useLive ? logs.events : (selected?.events.slice() ?? []),
+  )
   const prompt = $derived.by(() => {
     const first = transcript[0]
     const content = first?.message?.content
@@ -180,7 +157,8 @@
       try {
         const records = await invoke<AgentFile[]>('list_agents', { sessionId, workflowRunId })
         if (stale) return
-        files = records
+        if (workflowRunId == null) app.agentCatalog = { sessionId, files: records }
+        else files = records
         listIssue = false
       } catch {
         if (!stale) listIssue = true
@@ -198,8 +176,8 @@
       ? [app.id, file.id, file.workflowRunId ?? '', file.modified, file.bytes, revision].join('/')
       : '',
   )
-  $effect(() => {
-    if (!active || diskKey === loadedKey) return
+  $effect.pre(() => {
+    if (!active || (diskKey && diskKey === loadedKey)) return
     const key = diskKey
     const [sessionId, agentId, workflowRunId] = key.split('/')
     let stale = false

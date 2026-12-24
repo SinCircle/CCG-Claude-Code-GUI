@@ -369,3 +369,57 @@ it('resolves saved agent outcomes by task or invocation without making a live ta
     expect(row.taskId).toBeUndefined()
   }
 })
+
+it.each(['running', 'paused'])('keeps a removed %s task inactive through delayed progress', (status) => {
+  const snapshot = (tasks: object[]) => ({ subtype: 'background_tasks_changed', tasks })
+  const initial = updateTasks({}, snapshot([{ ...started, status }]))
+  const removed = updateTasks(initial, snapshot([]))
+  expect(removed.task).toMatchObject({ subtype: 'task_notification', inSnapshot: false })
+  const late = updateTasks(removed, { subtype: 'task_progress', task_id: 'task', status: 'running' })
+  expect(runningAgents(late)).toBe(0)
+  expect(late.task.subtype).toBe('task_notification')
+  const finished = updateTasks(late, {
+    subtype: 'task_updated',
+    task_id: 'task',
+    patch: { status: 'completed' },
+  })
+  expect(finished.task.status).toBe('completed')
+  expect(runningAgents(updateTasks(finished, started))).toBe(0)
+  expect(runningAgents(updateTasks(finished, { ...started, run_id: 'v2' }))).toBe(1)
+  expect(runningAgents(updateTasks(removed, snapshot([started])))).toBe(1)
+})
+
+it('joins task snapshots to launches by file ID before building the parent tree', () => {
+  const events = [agent('a'), { ...agent('b'), parent_tool_use_id: 'a' }]
+  const tasks = { task: { ...started, tool_use_id: undefined } }
+  const files = [{ id: 'task', toolUseId: 'a', modified: 1, bytes: 12 }]
+  expect(agentRows(events, tasks, files, true)).toMatchObject([
+    { key: 'a', id: 'task', taskId: 'task', status: 'running' },
+    { key: 'b', parent: 'a', status: 'running' },
+  ])
+})
+
+it('retains the parent of a streamed call when the final envelope omits it', () => {
+  const child = agent('b')
+  const events = [
+    agent('call'),
+    {
+      type: 'stream_event',
+      parent_tool_use_id: 'call',
+      event: { type: 'content_block_start', content_block: child.message.content[0] },
+    },
+    child,
+  ]
+  expect(agentRows(events, { task: started }, [], false)).toMatchObject([
+    { key: 'call', status: 'running' },
+    { key: 'b', parent: 'call', status: 'running' },
+  ])
+})
+
+it('does not let an orphan tool heartbeat mask the saved transcript', () => {
+  const events = [
+    agent('call'),
+    { type: 'tool_progress', parent_tool_use_id: 'call', tool_use_id: 'read' },
+  ]
+  expect(agentRows(events, { task: started }, [], false)[0].events).toHaveLength(0)
+})

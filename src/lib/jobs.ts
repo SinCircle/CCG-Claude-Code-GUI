@@ -1,5 +1,4 @@
-import { agentEventParent, agentLabel, agentResultId, agentTool, isAgent, isWorkflow } from './agents'
-import type { Action } from './fold/feed'
+import { createAgentIndex, isAgent, isWorkflow } from './agents'
 import {
   resultState,
   savedTaskState,
@@ -9,13 +8,13 @@ import {
   type TaskState,
 } from './taskState'
 
-type Call = { name: string; title?: string; command?: string; agentName?: string }
+type Call = { name: string; title?: string; command?: string; parent?: string }
 type Saved = { call?: string; output?: string; state?: Job['state']; background?: boolean }
 export type Job = {
   id: string
   toolUseId?: string
+  parent?: string
   run?: string
-  started?: number
   monitor: boolean
   title?: string
   summary?: string
@@ -26,7 +25,7 @@ export type Job = {
   shell: boolean
   background: boolean
 }
-export type CommandTarget = Pick<Job, 'id' | 'toolUseId' | 'background' | 'started'>
+export type CommandTarget = Pick<Job, 'id' | 'toolUseId' | 'background'>
 
 // Monitor and Bash can both arrive as local_bash. Classify the resolved job
 // once the originating tool is known, and never count a historical receipt.
@@ -43,60 +42,38 @@ function text(value: unknown) {
 // distinguishes them. Never associate tasks by title or open a reported file.
 export class JobIndex {
   private calls = new Map<string, Call>()
-  // Background snapshots carry the task ID but can omit the launching tool.
-  private agentCalls = new Map<string, string>()
-  private steps = new Map<string, Action>()
-
-  // Correlate child actions by invocation, never by a non-unique task title.
-  agent(task: any) {
-    const id = task.tool_use_id || this.agentCalls.get(task.task_id)
-    const call = this.calls.get(id)
-    return { name: call?.agentName, title: call?.title, action: this.steps.get(id) }
-  }
-
+  agents = createAgentIndex()
   private saved = new Map<string, Saved>()
   private count = 0
   private first: unknown
   private last: unknown
 
   private record(e: any) {
+    this.agents.record(e)
     if (e.type === 'system' && e.task_id) {
-      const saved = this.saved.get(e.task_id) ?? {}
-      const call = e.tool_use_id || saved.call
-      if (this.calls.get(call)?.name === 'Monitor') {
-        saved.call = call
+      const prior = this.saved.get(e.task_id)
+      const call = e.tool_use_id || prior?.call
+      const name = this.calls.get(call)?.name
+      if (name === 'Monitor' || name === 'Bash' || name === 'PowerShell') {
+        const saved: Saved = prior && prior.call === call ? prior : { call }
         saved.state = savedTaskState(e) ?? saved.state
         this.saved.set(e.task_id, saved)
       }
       return
-    }
-    const parent = agentEventParent(e)
-    if (parent && (e.agent_id || e.task_description)) {
-      if (e.agent_id) this.agentCalls.set(e.agent_id, parent)
-      // After compaction the first available frame may be from the child.
-      const call = this.calls.get(parent)
-      const title = agentLabel(e.task_description)
-      if (title && !call?.title) this.calls.set(parent, { name: 'Agent', ...call, title })
     }
     if (e.type !== 'user' && e.type !== 'assistant') return
     const content = e.message?.content
     const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }]
     for (const b of blocks) {
       if (b?.type === 'tool_use' && b.id) {
-        const input = b.input
-        if (parent) this.steps.set(parent, agentTool(b))
         this.calls.set(b.id, {
           name: b.name,
-          agentName: b.name === 'Agent' || b.name === 'Task' ? text(input?.name) : undefined,
+          parent: e.parent_tool_use_id,
           title: text(b.input?.description),
           command: text(b.input?.command),
         })
       } else if (b?.type === 'tool_result') {
         const tool = this.calls.get(b.tool_use_id)?.name
-        if (tool === 'Agent' || tool === 'Task') {
-          const agent = agentResultId(e, b)
-          if (agent) this.agentCalls.set(agent, b.tool_use_id)
-        }
         const result = toolReceipt(e, b)
         const id = text(result?.taskId || result?.backgroundTaskId)
         if (id && (tool === 'Monitor' || tool === 'Bash' || tool === 'PowerShell')) {
@@ -122,8 +99,7 @@ export class JobIndex {
   update(events: readonly any[], tasks: Record<string, any>): Job[] {
     if (this.count && (events[0] !== this.first || events[this.count - 1] !== this.last)) {
       this.calls.clear()
-      this.agentCalls.clear()
-      this.steps.clear()
+      this.agents = createAgentIndex()
       this.saved.clear()
       this.count = 0
     }
@@ -134,7 +110,8 @@ export class JobIndex {
     const ids = new Set([...this.saved.keys(), ...Object.keys(tasks)])
     for (const id of ids) {
       const task = Object.hasOwn(tasks, id) ? tasks[id] : undefined
-      const saved = this.saved.get(id)
+      const prior = this.saved.get(id)
+      const saved = task?.tool_use_id && prior?.call !== task.tool_use_id ? undefined : prior
       const toolUseId = task?.tool_use_id || saved?.call
       const call = this.calls.get(toolUseId)
       if (
@@ -155,15 +132,15 @@ export class JobIndex {
       rows.push({
         id,
         toolUseId,
+        parent: call?.parent || task?.parent_tool_use_id,
         run: task?.run_id,
-        started: task?.started,
         monitor,
         title,
         state,
         live: !!task,
         // The CLI also registers long foreground commands as local_bash.
         // Both have inspectable output, but only detached jobs outlive the turn.
-        background: task?.is_backgrounded ?? saved?.background ?? false,
+        background: !!(task?.is_backgrounded || saved?.background),
         shell:
           monitor ||
           task?.task_type === 'local_bash' ||

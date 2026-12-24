@@ -65,8 +65,9 @@ export const isAgent = (task: any) =>
   !isWorkflow(task) &&
   !task.workflow_run_id &&
   !task.workflowRunId &&
-  (task.subagent_type ||
-    ['agent', 'local_agent', 'remote_agent', 'in_process_teammate'].includes(task.task_type))
+  (task.task_type
+    ? ['agent', 'local_agent', 'remote_agent', 'in_process_teammate'].includes(task.task_type)
+    : !!task.subagent_type)
 
 export function runningWorkflows(tasks: Tasks) {
   return Object.values(tasks).filter((task) => isWorkflow(task) && taskRunning(task)).length
@@ -88,7 +89,7 @@ export function agentLabel(...values: unknown[]): string | undefined {
 
 // The footer indexes events incrementally, while the side panel can also
 // replay archives. Resolve the same launch identity and current tool in both.
-export function agentTask(task: any, launch: Pick<AgentView, 'name' | 'title' | 'action'> = {}) {
+function agentTask(task: any, launch: AgentView) {
   const title = agentLabel(launch.title, task.ccgAgentTitle, task.task_description, task.description)
   const lastTool = task.last_tool_name || launch.action?.name
   return {
@@ -100,7 +101,7 @@ export function agentTask(task: any, launch: Pick<AgentView, 'name' | 'title' | 
   }
 }
 
-export function agentTool(block: any): Action {
+function agentTool(block: any): Action {
   return { role: 'tool', depth: 0, name: block.name, toolUseId: block.id, input: block.input }
 }
 
@@ -203,7 +204,7 @@ export function updateTasks(tasks: Tasks, message: any): Tasks {
       )
     }
     for (const [id, old] of Object.entries(tasks)) {
-      if (old.inSnapshot && !present.has(id) && taskRunning(old)) {
+      if (old.inSnapshot && !present.has(id) && old.subtype !== 'task_notification') {
         // Disappearance only ends live tracking. The final result can arrive later.
         next[id] = mergeTask(
           old,
@@ -224,14 +225,24 @@ export function updateTasks(tasks: Tasks, message: any): Tasks {
   const start = message.subtype === 'task_started'
   const changedRun = old?.run_id && message.run_id && old.run_id !== message.run_id
   if (!start && changedRun) return tasks
-  if (!start && old && done(old) && message.subtype !== 'task_notification') return tasks
+  // A heartbeat can arrive after removal from the live snapshot. Only a
+  // launch or a fresh snapshot may restore it. Still accept its final outcome.
+  if (old?.subtype === 'task_notification') {
+    if (start && old.run_id && old.run_id === message.run_id && done(old)) return tasks
+    if (
+      !start &&
+      message.subtype !== 'task_notification' &&
+      (done(old) || !done(message.patch ?? message))
+    )
+      return tasks
+  }
   const restart = start && old && (changedRun || done(old))
   const task = mergeTask(restart ? undefined : old, message, Date.now())
   if (restart) task.inSnapshot = old.inSnapshot
   return { ...tasks, [id]: task }
 }
 
-export function agentResultId(event: any, block: any) {
+function agentResultId(event: any, block: any) {
   const id = toolReceipt(event, block)?.agentId || event.agentId
   if (typeof id === 'string' && id) return id
   const content = block.content
@@ -301,12 +312,9 @@ export function workflowAgent(run: WorkflowView, id: string, files: AgentFile[])
   }
 }
 
-export function agentRows(
-  events: readonly any[],
-  tasks: Tasks,
-  files: AgentFile[],
-  busy: boolean,
-): AgentView[] {
+// The footer consumes this index incrementally. The panel replays the same rules
+// with the local transcript catalog when it is opened.
+export function createAgentIndex() {
   const entries = new Map<string, AgentView>()
   function entry(key: string): AgentView {
     let row = entries.get(key)
@@ -317,13 +325,13 @@ export function agentRows(
     return row
   }
   let turn = 0
-  const invocations = new Map<string, number>()
+  const invocations = new Map<string, number | undefined>()
   const childCalls = new Set<string>()
   const workflowCalls = new Set<string>()
   const byId = new Map<string, AgentView>()
-  for (const event of events) {
+  function record(event: any) {
     const parent = event.parent_tool_use_id
-    if (workflowCalls.has(parent) || event.workflow_run_id || event.workflowRunId) continue
+    if (workflowCalls.has(parent) || event.workflow_run_id || event.workflowRunId) return
     if (event.type === 'system' && event.task_id) {
       const row = entries.get(event.tool_use_id) ?? byId.get(event.task_id)
       if (row) {
@@ -331,13 +339,16 @@ export function agentRows(
         row.status = savedTaskState(event) ?? row.status
         row.usage = taskUsage(event, row.usage)
       }
-      continue
+      return
     }
     if (agentEventParent(event)) {
       const row = entry(parent)
       row.id ||= event.agent_id
+      if (row.id) byId.set(row.id, row)
       row.title ||= agentLabel(event.task_description)
-      row.events.push(event)
+      // A progress frame can carry identity after compaction, but without
+      // the tool it updates there is nothing to render in a live timeline.
+      if (event.type !== 'tool_progress' || childCalls.has(event.tool_use_id)) row.events.push(event)
       if (event.type === 'assistant' && event.message?.model) row.model = event.message.model
     }
     if (event.type === 'result' && !parent) turn++
@@ -354,7 +365,7 @@ export function agentRows(
       blocks = [event.event.content_block]
     else if ((event.type === 'assistant' || event.type === 'user') && Array.isArray(data)) blocks = data
     else if (event.type === 'user' && typeof data === 'string') blocks = [{ type: 'text', text: data }]
-    else continue
+    else return
     for (const block of blocks) {
       if (block?.type === 'tool_use' && block.id) {
         if (block.name === 'Workflow') workflowCalls.add(block.id)
@@ -372,7 +383,7 @@ export function agentRows(
         const input = block.input || {}
         const row = entry(block.id)
         invocations.set(row.key, turn)
-        row.parent = parent
+        row.parent ||= parent
         row.title = agentLabel(input.description, row.title)
         row.name = agentLabel(input.name, row.name)
         row.type = input.subagent_type
@@ -381,8 +392,8 @@ export function agentRows(
         row.background = input.run_in_background
       } else if (block?.type === 'tool_result') {
         const row = entries.get(block.tool_use_id)
-        if (!row) continue
-        invocations.delete(row.key)
+        if (!row || !invocations.has(row.key)) continue
+        invocations.set(row.key, undefined)
         const result = toolReceipt(event, block)
         row.id = agentResultId(event, block) || row.id
         if (row.id) byId.set(row.id, row)
@@ -409,52 +420,129 @@ export function agentRows(
       }
     }
   }
-  for (const row of entries.values()) {
-    if (row.id) byId.set(row.id, row)
-    if (busy && row.status === 'history' && invocations.get(row.key) === turn) row.status = 'running'
+  function rows(
+    tasks: Tasks,
+    {
+      files = [],
+      busy = false,
+      history = false,
+    }: {
+      files?: AgentFile[]
+      busy?: boolean
+      history?: boolean
+    } = {},
+  ) {
+    // A parent_tool_use_id routes progress. It is not proof of an Agent launch:
+    // detached shell commands can also report progress under a parent call.
+    const result = new Map<string, AgentView>()
+    const aliases = new Map<string, AgentView>()
+    // A task snapshot may omit its call ID. Join the catalog before adding
+    // rows so the launch and its task never occupy two separate slots.
+    const launches = new Map<string, string>()
+    for (const file of files) {
+      if (!file.workflowRunId && file.toolUseId) launches.set(file.id, file.toolUseId)
+    }
+    function view(call: string | undefined, id: string) {
+      call ||= launches.get(id)
+      const source = entries.get(call || '') ?? byId.get(id)
+      const key = source?.key ?? (call || id)
+      const existing = result.get(key) ?? aliases.get(id)
+      if (existing) return existing
+      const row: AgentView = source
+        ? { ...source }
+        : { key, status: 'history', toolCount: 0, events: [] }
+      result.set(key, row)
+      if (row.id) aliases.set(row.id, row)
+      return row
+    }
+    for (const [key, pendingTurn] of invocations) {
+      if (history || pendingTurn != null) view(key, key)
+    }
+    for (const task of Object.values(tasks)) {
+      if (
+        !task.task_id ||
+        task.workflow_run_id ||
+        task.workflowRunId ||
+        isWorkflow(task) ||
+        workflowCalls.has(task.parent_tool_use_id)
+      )
+        continue
+      if (!isAgent(task) && (task.task_type || !invocations.has(task.tool_use_id))) continue
+      const row = view(task.tool_use_id, task.task_id)
+      row.taskId = task.task_id
+      row.parent ||= task.parent_task_id || task.parent_tool_use_id || task.parent_agent_id
+      row.type ||= task.subagent_type
+      Object.assign(row, agentTask(task, row))
+      row.prompt ||= task.prompt
+      row.started = task.started
+      row.background = task.is_backgrounded ?? row.background
+      row.usage = taskUsage(task, row.usage)
+      row.status = taskState(task, row.status)
+      aliases.set(task.task_id, row)
+    }
+    for (const file of files) {
+      if (file.workflowRunId) continue
+      const row = view(file.toolUseId, file.id)
+      row.id = file.id
+      aliases.set(file.id, row)
+      row.file = file
+      row.type ||= file.agentType
+      row.title ||= agentLabel(file.description)
+      row.name ||= agentLabel(file.name)
+      row.model ||= file.model
+      row.parent ||= file.parentAgentId
+      // "finished" alone must not mask an explicit failure or cancellation.
+      if (!row.taskId || row.status === 'history') {
+        const state = reportedState(file.status)
+        if (state === 'stopped' || (state === 'failed' && row.status !== 'stopped')) row.status = state
+        else if (state && (row.status === 'history' || row.status === 'running')) row.status = state
+      }
+    }
+    const snapshot = [...result.values()]
+    for (const row of snapshot) {
+      if (row.parent) row.parent = aliases.get(row.parent)?.key ?? row.parent
+    }
+    // A nested call can run synchronously without its own task_started event.
+    // Its lifetime is bounded by the caller, even between main turns.
+    for (const { row } of agentHierarchy(snapshot)) {
+      const call = invocations.get(row.key)
+      if (row.taskId || row.status !== 'history' || call == null) continue
+      if (row.parent ? result.get(row.parent)?.status === 'running' : busy && call === turn)
+        row.status = 'running'
+    }
+    return snapshot
   }
-  for (const task of Object.values(tasks)) {
-    if (
-      task.workflow_run_id ||
-      task.workflowRunId ||
-      isWorkflow(task) ||
-      workflowCalls.has(task.parent_tool_use_id) ||
-      !task.task_id ||
-      (!isAgent(task) && !entries.has(task.tool_use_id))
-    )
-      continue
-    const row =
-      entries.get(task.tool_use_id) || byId.get(task.task_id) || entry(task.tool_use_id || task.task_id)
-    row.taskId = task.task_id
-    row.parent ||= task.parent_task_id
-    row.type ||= task.subagent_type
-    Object.assign(row, agentTask(task, row))
-    row.prompt ||= task.prompt
-    row.started = task.started
-    row.background = task.is_backgrounded ?? row.background
-    row.usage = taskUsage(task, row.usage)
-    row.status = taskState(task, row.status)
-    byId.set(task.task_id, row)
-  }
-  for (const file of files) {
-    if (file.workflowRunId) continue
-    const row =
-      entries.get(file.toolUseId || '') || byId.get(file.id) || entry(file.toolUseId || file.id)
-    row.id = file.id
-    row.file = file
-    row.type ||= file.agentType
-    row.title ||= agentLabel(file.description)
-    row.name ||= agentLabel(file.name)
-    row.model ||= file.model
-    row.parent ||= file.parentAgentId
-    // "finished" alone must not mask an explicit failure or cancellation.
-    if (!row.taskId || row.status === 'history') {
-      const state = reportedState(file.status)
-      if (state === 'stopped' || (state === 'failed' && row.status !== 'stopped')) row.status = state
-      else if (state && (row.status === 'history' || row.status === 'running')) row.status = state
+  return { record, rows }
+}
+
+export function agentRows(events: readonly any[], tasks: Tasks, files: AgentFile[], busy: boolean) {
+  const index = createAgentIndex()
+  for (const event of events) index.record(event)
+  return index.rows(tasks, { files, busy, history: true })
+}
+
+// Parent IDs have been resolved to stable keys. Only indent under a visible
+// parent in the same section, and keep every row even with cyclic metadata.
+export function agentHierarchy<T extends { key: string; parent?: string }>(items: readonly T[]) {
+  const children = new Map<string, T[]>()
+  const keys = new Set(items.map((row) => row.key))
+  const roots: T[] = []
+  for (const row of items) {
+    if (!row.parent || !keys.has(row.parent)) roots.push(row)
+    else {
+      if (!children.has(row.parent)) children.set(row.parent, [])
+      children.get(row.parent)!.push(row)
     }
   }
-  return [...entries.values()]
+  const ordered: { row: T; depth: number }[] = []
+  function append(row: T, depth = 0) {
+    if (!keys.delete(row.key)) return
+    ordered.push({ row, depth })
+    for (const child of children.get(row.key) ?? []) append(child, depth + 1)
+  }
+  for (const row of roots) append(row)
+  if (keys.size) for (const row of items) append(row)
+  return ordered
 }
 
 export function agentSections(rows: readonly AgentView[]) {

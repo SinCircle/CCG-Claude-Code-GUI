@@ -283,7 +283,7 @@ try {
   )
   const agent = page.locator('.agents .agent')
   await agent.locator('.tool-icon.active[data-tool="Bash"]').waitFor()
-  assert.equal(await agent.locator('.run-icon').count(), 0)
+  await agent.locator('.run-icon[data-state="running"] .spin').waitFor()
   const summary = agent.locator('.agent-summary')
   assert.ok((await summary.boundingBox()).height <= 41, 'Agent summary exceeded two lines')
   const titleBox = await summary.locator('.title').boundingBox()
@@ -302,6 +302,96 @@ try {
   assert.equal(await agent.locator('.roll-in').innerText(), 'Reading notes.md')
   assert.equal(await bar.locator('.entry .detail .roll-in').innerText(), 'Reading notes.md')
   assert.equal(await agent.locator('.title').innerText(), title)
+
+  // A routed shell progress event is not an agent. A nested Agent call
+  // belongs below its caller even before the CLI assigns it a task ID.
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    window.beforeNested = { events: app.events, tasks: app.tasks }
+    app.tasks = {
+      ...app.tasks,
+      shell: { ...app.tasks.shell, tool_use_id: 'cmd', description: 'Extract threads' },
+    }
+    app.events = [
+      ...app.events,
+      {
+        type: 'tool_progress',
+        parent_tool_use_id: 'cmd',
+        task_description: 'Extract threads',
+      },
+    ]
+    window.agentStep('Agent', { description: 'Check references' })
+    app.events = [
+      ...app.events,
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'Agent',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'child-read', name: 'Read', input: { file_path: 'notes.md' } },
+          ],
+        },
+      },
+    ]
+  })
+  const footerAgents = bar.locator('.entry[data-side="agents"]')
+  await footerAgents.nth(1).locator('.agent-name').waitFor()
+  assert.deepEqual(await agent.locator('.title').allInnerTexts(), [title, 'Check references'])
+  const spinning = await agent
+    .locator('.run-icon .spin')
+    .evaluateAll((icons) =>
+      icons.map((icon) =>
+        icon
+          .getAnimations()
+          .some((anim) => anim.animationName === 'spin' && anim.playState === 'running'),
+      ),
+    )
+  assert.deepEqual(spinning, [true, true])
+  for (const items of [agent, footerAgents]) {
+    const inset = await items.evaluateAll((nodes) =>
+      nodes.map((node) => parseFloat(getComputedStyle(node).paddingLeft)),
+    )
+    assert.deepEqual(
+      inset.map((value) => value - inset[0]),
+      [0, 22],
+    )
+  }
+  await footerAgents.nth(1).click()
+  assert.equal(await page.locator('.agents h3').innerText(), 'Check references')
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = [
+      ...app.events,
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'Agent',
+        message: { content: [{ type: 'text', text: 'References verified' }] },
+      },
+    ]
+  })
+  await page.locator('.agents .activity').getByText('References verified').waitFor()
+  // Synchronous launches have no registered tasks. The footer must keep both
+  // entries even with the panel closed, and update the panel on reopening.
+  const synchronous = await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.side = ''
+    app.tasks = {}
+    app.busy = true
+    return app.background.map(({ name }) => name)
+  })
+  assert.deepEqual(synchronous, [title, 'Check references'])
+  await page.locator('.agents').waitFor({ state: 'detached' })
+  await footerAgents.nth(1).click()
+  await page.locator('.agents h3').waitFor()
+  assert.equal(await page.locator('.agents h3').innerText(), 'Check references')
+  await page.locator('.agents .back').click()
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.busy = false
+    Object.assign(app, window.beforeNested)
+    delete window.beforeNested
+  })
+  await footerAgents.nth(1).waitFor({ state: 'detached' })
 
   // Put History below a wide output and force a vertical scrollbar on expansion.
   await page.evaluate(async () => {
@@ -547,8 +637,7 @@ try {
   await tools.click()
   const inspect = thread.locator('.tool-row .inspect[aria-label="View background command"]')
   await inspect.first().waitFor()
-  assert.equal(await inspect.count(), 2)
-  assert.equal(await thread.locator('.command-prefix').count(), 0)
+  assert.deepEqual(await inspect.allInnerTexts(), ['Running in background', 'Running in background'])
   async function checkShellMotion(bash, powershell) {
     const moving = await thread
       .locator('.tool-row svg.tool-icon')
@@ -592,6 +681,78 @@ try {
   await worked.click()
   await thread.locator('.fold-body').waitFor({ state: 'detached' })
 
+  // Several monitors can have identical descriptions. Jump by invocation,
+  // even to the bottom of a long list, and keep the selected output on exit.
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const { updateTasks } = await import('/src/lib/agents.ts')
+    const calls = Array.from({ length: 24 }, (_, i) => ({
+      type: 'tool_use',
+      id: 'call-' + i,
+      name: 'Monitor',
+      input: { description: 'Watch files', command: 'echo ' + i },
+    }))
+    app.busy = true
+    app.events = [
+      { type: 'user', message: { content: 'Watch files' } },
+      { type: 'assistant', message: { content: calls } },
+    ]
+    app.tasks = updateTasks(
+      {},
+      {
+        subtype: 'background_tasks_changed',
+        tasks: calls.map(({ id }, i) => ({
+          task_id: 'watch-' + i,
+          tool_use_id: id,
+          task_type: 'local_bash',
+          status: i === 23 ? 'completed' : 'running',
+        })),
+      },
+    )
+  })
+  await tools.click()
+  const monitors = thread.getByRole('button', { name: 'View monitor' })
+  const panel = page.locator('#view-monitor')
+  const history = panel.locator('button.heading')
+  const firstOutput = panel.locator('[data-job="watch-0"] .job-output')
+  await monitors.first().click()
+  assert.equal(await firstOutput.innerText(), 'Output for watch-0')
+  await page.waitForFunction(
+    () => {
+      const output = document.querySelector('#view-monitor [data-job="watch-0"] .job-output')
+      return output && output.getBoundingClientRect().bottom <= innerHeight
+    },
+    null,
+    { timeout: 2000 },
+  )
+  await history.click()
+  await history.click()
+  await panel.locator('.past').waitFor({ state: 'detached' })
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.consume({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'watch-0',
+      status: 'completed',
+    })
+  })
+  await panel.locator('.past [data-job="watch-0"] .job-output').waitFor()
+  await history.click()
+  await firstOutput.waitFor({ state: 'detached' })
+  await monitors.nth(1).click()
+  await panel.locator('[data-job="watch-1"] .job-output').waitFor()
+  await monitors.first().click()
+  await firstOutput.waitFor()
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.side = ''
+    app.tasks = {}
+    app.events = []
+    app.busy = false
+  })
+  await thread.locator('.fold-body').waitFor({ state: 'detached' })
+
   // The CLI tracks both Bash and PowerShell commands as local_bash.
   // Advance the wall clock only, leaving real paint and progress timers running.
   const start = Date.now()
@@ -623,14 +784,6 @@ try {
     { type: 'system', subtype: 'task_started', ...command, is_backgrounded: false },
   )
   await tools.filter({ hasText: 'Inspect directory' }).waitFor()
-  const prefix = tools.locator('.command-prefix')
-  assert.equal(await prefix.count(), 0)
-  await at(2.8)
-  await send({ type: 'system', subtype: 'task_progress', ...command })
-  assert.equal(await prefix.count(), 0)
-  await at(3.1)
-  await prefix.waitFor({ timeout: 4000 })
-  assert.match(await tools.innerText(), /Running ·\s*Inspect directory/)
   const progress = tools.locator('.progress')
   async function checkProgress(seconds, waiting = false) {
     await at(seconds)
@@ -645,12 +798,16 @@ try {
     }
   }
   await checkProgress(65)
+  assert.doesNotMatch(await tools.innerText(), /Running/)
   await tools.click()
   const foreground = thread.getByRole('button', { name: 'View command output' })
-  const line = thread.locator('.tool[data-tool-name="Bash"] .line').last()
-  await line.locator('.command-prefix').waitFor({ timeout: 1000 })
-  assert.match(await line.innerText(), /Running ·\s*Bash\s*Inspect directory/)
-  assert.equal(await foreground.innerText(), '')
+  const shellTool = thread.locator('.tool[data-tool-name="Bash"]').last()
+  const line = shellTool.locator('.line')
+  assert.match(await line.innerText(), /^Bash\s*Inspect directory/)
+  assert.equal(await line.getAttribute('aria-busy'), 'true')
+  await line.click()
+  await shellTool.locator('.body').waitFor({ state: 'attached' })
+  assert.doesNotMatch(await shellTool.textContent(), /Running/)
   await foreground.click()
   assert.equal(
     await page.locator('#view-tasks [data-job="scan"] .job-output').innerText(),
@@ -658,7 +815,7 @@ try {
   )
   await send({ type: 'system', subtype: 'task_notification', ...command, status: 'completed' })
   await foreground.waitFor({ state: 'detached' })
-  assert.equal(await thread.locator('.command-prefix').count(), 0)
+  assert.equal(await line.getAttribute('aria-busy'), null)
   await checkProgress(66)
   await send({
     type: 'user',

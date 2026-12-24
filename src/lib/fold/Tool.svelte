@@ -2,7 +2,6 @@
   import { ChevronDown, PanelRightOpen } from 'lucide-svelte'
   import RunIcon, { runLabel } from '../RunIcon.svelte'
   import ToolIcon from './ToolIcon.svelte'
-  import CommandPrefix from './CommandPrefix.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
   import { outputImages, outputText, type Action, type Lang } from './feed'
   import {
@@ -46,9 +45,7 @@
   let wrap = $state(false)
   let full = $state(false)
   const zh = $derived(lang === 'zh')
-  const commandLabel = $derived(
-    command?.background ? (zh ? '后台运行中' : 'Running in background') : runLabel('running', lang),
-  )
+  const backgroundLabel = $derived(zh ? '后台运行中' : 'Running in background')
   const input = $derived(toolInput(item))
   const name = $derived(toolName(item.name, lang))
   const compact = $derived(!!imagePreview)
@@ -145,6 +142,10 @@
     if (fallback?.src === src) fallback = {}
     else if (snapshots.includes(src)) broken = [...broken, src]
   }
+  function inspectMonitor() {
+    const job = app.jobs.find((job) => job.monitor && (job.toolUseId || job.id) === item.toolUseId)
+    app.openTasks('monitor', job?.id)
+  }
   function toggle(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
     // Dragging over the expanded value also fires a pointer click. Keep the
     // selection intact, but always let Enter and Space toggle the button.
@@ -179,6 +180,7 @@
         type="button"
         class="line fold-toggle"
         aria-expanded={open}
+        aria-busy={command ? true : undefined}
         aria-label={writeLabel}
         onclick={toggle}
         title={open
@@ -189,7 +191,6 @@
       >
         <span class="arrow"><ChevronDown size={13} /></span>
         <span class="icon"><ToolIcon name={glyph} active={active || !!command} /></span>
-        {#if command}<CommandPrefix {command} {lang} />{/if}
         {#if !writing}<span class="name">{name}</span>{/if}
         <span
           class="detail"
@@ -237,7 +238,7 @@
           aria-label={inspect}
           onclick={() => app.openTasks('commands', command.id)}
         >
-          {#if command.background}<span>{commandLabel}</span>{/if}
+          {#if command.background}<span>{backgroundLabel}</span>{/if}
           <PanelRightOpen size={15} />
         </button>
       {:else if item.name === 'Workflow' && item.toolUseId}
@@ -256,7 +257,7 @@
           class="inspect"
           title={zh ? '查看监控' : 'View monitor'}
           aria-label={zh ? '查看监控' : 'View monitor'}
-          onclick={() => (app.side = 'monitor')}
+          onclick={inspectMonitor}
         >
           <PanelRightOpen size={15} />
         </button>
@@ -322,21 +323,15 @@
       {#if image && !compact && fallback && !fallback.src}
         <p>{zh ? '图片无法预览' : 'Image unavailable'}</p>
       {:else if !compact && !image && !output && !images.length && !item.progress && !workflowInfo}
-        <p>
-          {item.error
-            ? zh
-              ? '未返回结果'
-              : 'No result returned'
-            : command
-              ? commandLabel
-              : item.done
-                ? zh
-                  ? '已完成，无输出'
-                  : 'Completed without output'
-                : zh
-                  ? '尚未收到结果'
-                  : 'No result received'}
-        </p>
+        {#if item.error}
+          <p>{zh ? '未返回结果' : 'No result returned'}</p>
+        {:else if command?.background}
+          <p>{backgroundLabel}</p>
+        {:else if !command && item.done}
+          <p>{zh ? '已完成，无输出' : 'Completed without output'}</p>
+        {:else if !command}
+          <p>{zh ? '尚未收到结果' : 'No result received'}</p>
+        {/if}
       {/if}
     </div>
   {/snippet}

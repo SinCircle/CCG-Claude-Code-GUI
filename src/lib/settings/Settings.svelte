@@ -41,7 +41,8 @@
       id: 'about',
       icon: Info,
       title: t('关于', 'About'),
-      terms: 'CCG 关于 版本 第三方 许可 about version licenses notices',
+      terms:
+        'CCG 关于 版本 第三方 许可 项目主页 仓库 反馈 问题 建议 about version licenses notices GitHub repository star issue bugs suggestions feedback',
     },
     {
       id: 'mcp',

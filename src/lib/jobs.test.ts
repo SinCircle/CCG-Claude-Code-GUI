@@ -153,3 +153,21 @@ it('uses archive notifications and ignores status tags embedded in monitor outpu
   events.push({ type: 'system', subtype: 'task_notification', task_id: 'job1', error: 'failed' })
   expect(index.update(events, {})[0].state).toBe('failed')
 })
+
+it('resolves a detached shell from a start record and a later background receipt', () => {
+  const index = new JobIndex()
+  const first = { type: 'system', ...start, is_backgrounded: false }
+  const events = [tool('one', 'Bash'), first]
+  const snapshot = { job1: { task_id: 'job1', task_type: 'local_bash' } }
+  expect(index.update(events, snapshot)).toMatchObject([{ toolUseId: 'one', title: 'Check project' }])
+  const result = {
+    type: 'user',
+    toolUseResult: { backgroundTaskId: 'job1' },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'one' }] },
+  }
+  expect(index.update([...events, result], { job1: first })[0].background).toBe(true)
+  const restarted = { ...first, tool_use_id: 'two', run_id: 'restart' }
+  expect(index.update([...events, result, tool('two', 'Bash')], { job1: restarted })[0].background).toBe(
+    false,
+  )
+})

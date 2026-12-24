@@ -1,7 +1,7 @@
 import { elapsedLabel } from './taskTime'
 import { expect, it } from 'vitest'
 import { ActivityList, agentActivity, categories, sessionActivity } from './activity'
-import { agentRows, updateTasks } from './agents'
+import { agentHierarchy, agentRows, updateTasks } from './agents'
 import { activeJobSection, JobIndex } from './jobs'
 import { WorkflowIndex } from './workflows'
 
@@ -349,12 +349,19 @@ it('joins the named agent and its live child action without exposing a command o
     { ...tool('bash', 'Bash', 'Run the checks', 'node test.js'), parent_tool_use_id: 'b' },
   ]
   const tasks = [start('a', 'local_agent'), start('b', 'local_agent')].reduce(updateTasks, {})
-  const rows = sessionActivity(tasks, index.update(events, tasks), [], '', index, 'en')
+  const rows = sessionActivity(
+    tasks,
+    index.update(events, tasks),
+    [],
+    '',
+    index.agents.rows(tasks),
+    'en',
+  )
   expect(rows).toMatchObject([
     { name: 'Reviewer', detail: 'Reading notes.md' },
     { name: 'Editor', detail: 'Run the checks' },
   ])
-  const next = sessionActivity(tasks, index.update([], tasks), [], '', index, 'zh')
+  const next = sessionActivity(tasks, index.update([], tasks), [], '', index.agents.rows(tasks), 'zh')
   expect(next[0].name).toBeUndefined()
   expect(next[1].detail).toBe('')
 })
@@ -384,15 +391,15 @@ it('keeps a slash in the launch title across child tools without repeating it as
   const events = [tool('a', 'Agent', title, '')]
   const tasks = updateTasks({}, { ...start('a', 'local_agent'), description: title })
   const index = new JobIndex()
-  expect(sessionActivity(tasks, index.update(events, tasks), [], '', index)).toMatchObject([
-    { name: title, detail: '' },
-  ])
+  expect(
+    sessionActivity(tasks, index.update(events, tasks), [], '', index.agents.rows(tasks)),
+  ).toMatchObject([{ name: title, detail: '' }])
   const action = 'Check the report schema and validate the latest data export'
   const child = { ...tool('c', 'Bash', action, 'node test.js'), parent_tool_use_id: 'a' }
   const live = [...events, child]
-  expect(sessionActivity(tasks, index.update(live, tasks), [], '', index)).toMatchObject([
-    { name: title, detail: action },
-  ])
+  expect(
+    sessionActivity(tasks, index.update(live, tasks), [], '', index.agents.rows(tasks)),
+  ).toMatchObject([{ name: title, detail: action }])
   const row = agentRows(live, tasks, [], true)[0]
   expect(agentActivity(row, 'en')).toEqual({ name: title, detail: action, glyph: 'Bash' })
 })
@@ -467,12 +474,14 @@ it('joins a snapshot without tool_use_id via child events and archived launch re
       })),
     },
   )
-  expect(sessionActivity(tasks, index.update(events, tasks), [], '', index)).toMatchObject([
+  expect(
+    sessionActivity(tasks, index.update(events, tasks), [], '', index.agents.rows(tasks)),
+  ).toMatchObject([
     { name: 'Reviewer', detail: 'Check footnotes' },
     { name: 'Editor', detail: 'Review docs' },
   ])
   expect(agentRows(events, tasks, [], true).map((row) => row.name)).toEqual(['Reviewer', 'Editor'])
-  const changed = sessionActivity(tasks, index.update([], tasks), [], '', index)
+  const changed = sessionActivity(tasks, index.update([], tasks), [], '', index.agents.rows(tasks))
   expect(changed.every((row) => row.name === 'Review docs' && row.detail === '')).toBe(true)
 })
 
@@ -503,10 +512,115 @@ it('recovers a launch title from a child message after compaction', () => {
     },
   ]
   const index = new JobIndex()
-  expect(sessionActivity(tasks, index.update(events, tasks), [], '', index)).toMatchObject([
-    { name: 'Review docs', detail: 'Check footnotes' },
-  ])
+  expect(
+    sessionActivity(tasks, index.update(events, tasks), [], '', index.agents.rows(tasks)),
+  ).toMatchObject([{ name: 'Review docs', detail: 'Check footnotes' }])
   expect(agentRows(events, tasks, [], true)).toMatchObject([{ title: 'Review docs' }])
+})
+
+it('keeps shell progress out of live agents and history even when it has a parent invocation', () => {
+  const shell = {
+    ...start('job'),
+    tool_use_id: 'command',
+    description: 'Extract threads',
+    subagent_type: 'general-purpose',
+    is_backgrounded: true,
+  }
+  const events = [
+    tool('command', 'Bash', shell.description, 'echo ready'),
+    { type: 'tool_progress', parent_tool_use_id: 'command', task_description: shell.description },
+    { type: 'system', ...shell },
+  ]
+  const tasks = updateTasks({}, shell)
+  const index = new JobIndex()
+  const jobs = index.update(events, tasks)
+  expect(jobs).toMatchObject([{ id: 'job', shell: true, background: true }])
+  expect(sessionActivity(tasks, jobs, [], '', index.agents.rows(tasks))).toEqual([])
+  expect(agentRows(events, tasks, [], true)).toEqual([])
+  expect(agentRows(events, {}, [], false)).toEqual([])
+})
+
+it('nests synchronous calls under their live caller through registration and completion', () => {
+  const events = [
+    tool('a', 'Agent', 'Review', ''),
+    tool('b', 'Agent', 'Review', ''),
+    { ...tool('c', 'Task', 'Child', ''), parent_tool_use_id: 'a' },
+    { ...tool('d', 'Agent', 'Grandchild', ''), parent_tool_use_id: 'c' },
+  ]
+  const tasks = ['a', 'b']
+    .map((id) => ({
+      ...start('task-' + id, 'local_agent'),
+      tool_use_id: id,
+    }))
+    .reduce(updateTasks, {})
+  const index = new JobIndex()
+  const list = new ActivityList()
+  const rows = (current: typeof tasks) =>
+    sessionActivity(current, index.update(events, current), [], '', index.agents.rows(current))
+  list.update(rows(tasks), 0)
+  list.update(rows(tasks), 120)
+  const layout = () => agentHierarchy(list.rows).map(({ row, depth }) => [row.target, depth])
+  expect(layout()).toEqual([
+    ['task-a', 0],
+    ['c', 1],
+    ['d', 2],
+    ['task-b', 0],
+  ])
+  const registered = updateTasks(tasks, { ...start('task-c', 'local_agent'), tool_use_id: 'c' })
+  expect(list.update(rows(registered), 130)).toBe(0)
+  expect(layout()[1]).toEqual(['task-c', 1])
+  expect(layout()).toHaveLength(4)
+  const finished = updateTasks(registered, {
+    subtype: 'task_notification',
+    task_id: 'task-c',
+    status: 'completed',
+  })
+  list.update(rows(finished), 140)
+  expect(layout()).toEqual([
+    ['task-a', 0],
+    ['task-b', 0],
+  ])
+  expect(
+    agentRows(events, finished, [], false)
+      .filter((row) => row.status === 'running')
+      .map((row) => row.key),
+  ).toEqual(['a', 'b'])
+})
+
+it('resolves late parent task IDs without losing orphaned or cyclic rows', () => {
+  const tasks = ['child', 'other', 'parent']
+    .map((id) => ({
+      ...start(id, 'local_agent'),
+      tool_use_id: id + '-call',
+    }))
+    .reduce(updateTasks, {})
+  const list = new ActivityList()
+  const rows = sessionActivity(tasks, [], [], '')
+  list.update(rows, 0)
+  list.update(rows, 120)
+  const linked = updateTasks(tasks, {
+    subtype: 'task_progress',
+    task_id: 'child',
+    parent_task_id: 'parent',
+  })
+  list.update(sessionActivity(linked, [], [], ''), 130)
+  expect(agentHierarchy(list.rows).map(({ row, depth }) => [row.target, depth])).toEqual([
+    ['other', 0],
+    ['parent', 0],
+    ['child', 1],
+  ])
+  const cycle = [
+    { key: 'orphan', parent: 'missing' },
+    { key: 'a', parent: 'b' },
+    { key: 'b', parent: 'a' },
+  ]
+  expect(agentHierarchy(cycle).map(({ row }) => row.key)).toEqual(['orphan', 'a', 'b'])
+})
+
+it('joins archived files to running snapshots without a tool ID', () => {
+  const task = { task_type: 'local_agent', task_id: 'snapshot' }
+  const file = { id: 'snapshot', toolUseId: 'launch', modified: 12, bytes: 20 }
+  expect(agentRows([], { snapshot: task }, [file], false)).toMatchObject([{ status: 'running', file }])
 })
 
 it('formats the most recent elapsed time without adding cumulative samples', () => {

@@ -76,6 +76,7 @@ try {
                   folder +
                   '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。\n\n' +
                   '`D:\\Download`、`./资料`、`./README`、`D:\\Download`。\n\n' +
+                  '来源：(https://example.org/notice/2/840/view)\n\n' +
                   '| 文件 | 版本 |\n| --- | --- |\n' +
                   decks.map((path, i) => '| `' + path + '` | ' + i + ' |').join('\n'),
               },
@@ -215,6 +216,27 @@ try {
   ])
   assert.ok(links.stable && links.same)
   assert.equal(links.unsafe, 0)
+  // Leave room for the globe alone. It must move with the URL, even when
+  // the URL itself needs more than one line.
+  const web = prose.locator('a.file-link')
+  assert.equal(await web.innerText(), 'https://example.org/notice/2/840/view')
+  const wrapped = await web.evaluate((link) => {
+    const paragraph = link.closest('p')
+    const range = document.createRange()
+    range.selectNodeContents(link.querySelector('.reference-label').lastChild)
+    const results = ['8em', '20em'].map((width) => {
+      paragraph.style.width = width
+      const icon = link.querySelector('svg').getBoundingClientRect()
+      const text = range.getClientRects()[0]
+      const center = (icon.top + icon.bottom) / 2
+      return (
+        center >= text.top && center <= text.bottom && paragraph.scrollWidth <= paragraph.clientWidth
+      )
+    })
+    paragraph.style.width = ''
+    return results
+  })
+  assert.deepEqual(wrapped, [true, true])
   const p = page.locator('.thread .prose p').first()
   assert.equal(
     await page.locator('.thread .prose strong').innerText(),
@@ -406,6 +428,47 @@ try {
   await page.keyboard.insertText('说明')
   assert.equal(await area.inputValue(), token + '说明')
   assert.equal(await page.evaluate(() => app.draft.text), '[Image #1]说明')
+  // A pending send or rewind has already captured the attachments. Keep
+  // previews available without allowing the visible draft to diverge.
+  const previews = page.locator('.composer .previews')
+  for (const lock of ['connectingSend', 'rewindPending']) {
+    await page.evaluate((key) => (app[key] = true), lock)
+    assert.equal(await area.isEditable(), false)
+    assert.equal(await previews.locator('.remove').count(), 0)
+    await previews.locator('.thumb').click()
+    await page.locator('dialog.image-viewer[open] img').waitFor()
+    await page.keyboard.press('Escape')
+    await page.evaluate((key) => (app[key] = false), lock)
+    await previews.locator('.remove').waitFor({ state: 'attached' })
+    assert.equal(await area.inputValue(), token + '说明')
+  }
+  // A second drop can finish while the first batch is still reading.
+  await page.evaluate(async () => {
+    const { currentComposer, dropInto } = await import('/src/lib/composerDrop.ts')
+    const data = document.createElement('canvas').toDataURL()
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (key, params) => {
+      if (key !== 'image_data') return invoke(key, params)
+      if (params.path === 'b.png') await new Promise((resolve) => (window.completeImage = resolve))
+      return data
+    }
+    dropInto(currentComposer(), ['a.png', 'b.png'])
+    while (!window.completeImage) await new Promise(requestAnimationFrame)
+    dropInto(currentComposer(), ['c.png'])
+  })
+  assert.equal(await page.locator('.composer .bar .send').isDisabled(), true)
+  await area.press('Enter')
+  assert.equal(await page.evaluate(() => app.draft.text), '[Image #1]说明')
+  await page.evaluate(() => window.completeImage())
+  await page.waitForFunction(() => app.draft.files.length === 4)
+  const afterDrop = await page.evaluate(() => ({
+    files: app.draft.files.map((f) => f.name),
+    text: app.draft.text,
+  }))
+  assert.deepEqual(afterDrop, {
+    files: ['image.png', 'a.png', 'b.png', 'c.png'],
+    text: '[Image #1]说明[Image #2][Image #3][Image #4]',
+  })
   // Only the two Markdown image tokens should read files, even with repeated paths.
   await page.evaluate(() => {
     const text =
@@ -433,6 +496,30 @@ try {
     buttons.map((b) => [b.offsetWidth, b.offsetHeight, getComputedStyle(b).borderRadius]),
   )
   assert.deepEqual(shapes, Array(3).fill([29, 29, '50%']))
+  // Leave the next delete target barely inside the right edge. Native Tab
+  // scrolling must reveal the whole control, away from the fade.
+  await page.evaluate(() => {
+    const files = Array.from({ length: 12 }, () => ({ ...app.draft.files[0] }))
+    app.draft = { files, text: files.map((_, i) => '[Image #' + (i + 1) + ']').join('') }
+  })
+  const card = previews.locator('.file').nth(7)
+  await card.locator('.thumb').focus()
+  await card.evaluate(async (node) => {
+    await node.querySelector('img').decode()
+    const strip = node.parentElement
+    const remove = node.querySelector('.remove')
+    strip.scrollLeft += remove.getBoundingClientRect().left - strip.getBoundingClientRect().right + 3
+  })
+  await page.keyboard.press('Tab')
+  assert.ok(
+    await card
+      .locator('.remove')
+      .evaluate(
+        (node) =>
+          document.activeElement === node &&
+          node.getBoundingClientRect().right <= node.closest('.strip').getBoundingClientRect().right,
+      ),
+  )
   assert.deepEqual(errors, [])
   console.log(
     'Selection, mixed attachments, drag cancel, session reference, message and sidebar clicks OK',

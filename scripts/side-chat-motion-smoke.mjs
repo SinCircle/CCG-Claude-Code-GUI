@@ -125,7 +125,8 @@ try {
     const { first, second, short, long, reopened } = samples
     for (const [index, frames] of [first, second].entries()) {
       assert.ok(frames.every((f) => f.old && f.questions === index + 2))
-      assert.equal(fading(frames, 'question') >= 2, moving)
+      // Sent questions appear immediately, just like main chat messages.
+      assert.ok(frames.every((frame) => frame.question === 1))
       assert.equal(fading(frames, 'waiting') >= 2, moving)
       assert.ok(frames.every((f) => !f.reporting))
     }

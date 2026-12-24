@@ -27,7 +27,7 @@
     <span class="title ellipsis">{label}</span>
     <TaskMetrics {task} />
     <RowIndicator>
-      {#if !detail || !glyph}<RunIcon state={task.status} label={statusLabel} />{/if}
+      <RunIcon state={task.status} label={statusLabel} />
     </RowIndicator>
   </span>
   {#if detail}

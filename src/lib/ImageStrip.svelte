@@ -8,12 +8,14 @@
     names,
     paths,
     lang,
+    locked = false,
     onremove,
   }: {
     files: (Attachment | string)[]
     names?: (string | undefined)[]
     paths?: (string | undefined)[]
     lang: Lang
+    locked?: boolean
     onremove?: (n: number) => void
   } = $props()
   const zh = $derived(lang === 'zh')
@@ -111,7 +113,7 @@
       </button>
       <span class="corner">
         <span class="number" aria-hidden="true">{i + 1}</span>
-        {#if onremove}
+        {#if onremove && !locked}
           <button
             class="remove"
             type="button"
@@ -138,20 +140,26 @@
 
 <style>
   .strip {
+    /* Leave the overhanging badges inside the scrollport, including the last one. */
+    --corner-space: 14px;
+    --fade: 22px;
     display: flex;
-    gap: 8px;
+    gap: var(--corner-space);
+    padding: var(--corner-space) var(--corner-space) 0 0;
     min-width: 0;
     max-width: 100%;
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
+    /* Tab focus must reveal the whole remove button clear of the edge fade. */
+    scroll-padding-inline: calc(var(--fade) + 2 * var(--corner-space));
     scrollbar-width: none;
   }
   .strip:global(.before) {
-    --left: 22px;
+    --left: var(--fade);
   }
   .strip:global(.after) {
-    --right: 22px;
+    --right: var(--fade);
   }
   .strip:global(.before),
   .strip:global(.after) {
@@ -169,7 +177,7 @@
   }
   .previews {
     --thumb-height: clamp(64px, 11vh, 84px);
-    margin: 0 5px 11px;
+    margin: -8px 5px 11px;
   }
   .images {
     --thumb-height: clamp(80px, 14vh, 110px);
@@ -210,12 +218,13 @@
   }
   .corner {
     position: absolute;
-    top: 4px;
-    right: 4px;
+    top: 0;
+    right: 0;
+    translate: 50% -50%;
     display: grid;
     place-items: center;
-    min-width: 21px;
-    height: 21px;
+    min-width: 20px;
+    height: 20px;
     color: white;
     background: rgb(23 23 22 / 70%);
     border-radius: 20px;
@@ -233,7 +242,7 @@
   .number {
     width: 100%;
     text-align: center;
-    font: 500 11px/21px var(--sans);
+    font: 500 11px/20px var(--sans);
     font-variant-numeric: tabular-nums;
     padding: 0 4px;
     opacity: calc(1 - var(--show-remove, 0));
@@ -250,7 +259,7 @@
     --show-remove: 1;
   }
   @media (hover: hover) {
-    .previews .file:hover {
+    .previews .file:hover:has(.remove) {
       --show-remove: 1;
     }
   }

@@ -1,14 +1,15 @@
-import { agentLabel, agentTask, isAgent, isWorkflow, taskRunning, type AgentView } from './agents'
+import { agentLabel, agentRows, isWorkflow, taskRunning, type AgentView } from './agents'
 import { currentTitle, toolGlyph, toolName } from './fold/detail'
 import type { ChecklistItem } from './checklist'
 import type { Lang } from './claude'
-import { activeJobSection, type Job, type JobIndex } from './jobs'
+import { activeJobSection, type Job } from './jobs'
 import type { WorkflowView } from './workflows'
 
 export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor'] as const
 export type Category = (typeof categories)[number]
 export type Activity = {
   key: string
+  parent?: string
   name?: string
   category: Category
   detail: string
@@ -80,28 +81,29 @@ export function sessionActivity(
   jobs: readonly Job[],
   checklist: readonly ChecklistItem[],
   sidePending: string,
-  index?: JobIndex,
+  agents: readonly AgentView[] = agentRows([], tasks, [], false),
   lang: Lang = 'en',
   workflows: readonly WorkflowView[] = [],
 ): Activity[] {
   const rows: Activity[] = []
   for (const [id, task] of Object.entries(tasks)) {
-    if (!taskRunning(task)) continue
-    const category = isWorkflow(task) ? 'workflows' : isAgent(task) ? 'agents' : null
-    if (!category) continue
-    const { name, detail } =
-      category === 'agents'
-        ? agentActivity(agentTask(task, index?.agent(task)), lang)
-        : workflowActivity(
-            task,
-            workflows.find((run) => run.taskId === id),
-          )
+    if (!taskRunning(task) || !isWorkflow(task)) continue
+    const { name, detail } = workflowActivity(
+      task,
+      workflows.find((run) => run.taskId === id),
+    )
+    rows.push({ key: 'workflows:' + id, category: 'workflows', name, detail, target: id })
+  }
+  for (const agent of agents) {
+    if (agent.status !== 'running') continue
+    const { name, detail } = agentActivity(agent, lang)
     rows.push({
-      key: category + ':' + id,
-      category,
+      key: 'agents:' + agent.key,
+      parent: agent.parent && 'agents:' + agent.parent,
+      category: 'agents',
       name,
       detail,
-      target: id,
+      target: agent.taskId || agent.key,
     })
   }
   for (const item of checklist) {
@@ -172,6 +174,7 @@ export class ActivityList {
         const old = this.rows[i]
         return (
           row.key !== old.key ||
+          row.parent !== old.parent ||
           row.name !== old.name ||
           row.category !== old.category ||
           row.detail !== old.detail ||

@@ -1,8 +1,24 @@
 <script lang="ts">
-  import { ChevronRight } from 'lucide-svelte'
+  import { ArrowUpRight, ChevronRight, CircleDot, Star } from 'lucide-svelte'
   import { version } from '../../../package.json'
   import RunIcon from '../RunIcon.svelte'
   import { t } from '../session.svelte'
+  import { openWebLink } from '../webLink'
+
+  const repo = 'SinCircle/CCG-Claude-Code-GUI'
+  const github = `https://github.com/${repo}`
+  const issue = `${github}/issues/new?body=${encodeURIComponent(`CCG v${version}\n\n`)}`
+  let linkFailed = $state(false)
+
+  async function open(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+    linkFailed = false
+    try {
+      await openWebLink(event, event.currentTarget)
+    } catch {
+      linkFailed = true
+    }
+  }
+
   let notices = $state<Promise<string>>()
   async function loadNotices() {
     const response = await fetch(
@@ -37,7 +53,56 @@
   </details>
 </div>
 
+<h2>GitHub</h2>
+<div class="settings-list">
+  <div class="settings-row">
+    <span class="settings-label">{t('项目主页', 'Repository')}</span>
+    <a class="repo" href={github} onclick={open} onauxclick={open}>
+      <span>{repo}</span><ArrowUpRight size={15} />
+    </a>
+  </div>
+  <div class="settings-row">
+    <span class="settings-label">{t('喜欢 CCG？', 'Enjoying CCG?')}</span>
+    <a class="settings-action" href={github} onclick={open} onauxclick={open}>
+      <Star size={15} />{t('去 GitHub 点个 Star', 'Star on GitHub')}
+    </a>
+  </div>
+  <div class="settings-row">
+    <span class="settings-label">{t('问题与建议', 'Bugs and suggestions')}</span>
+    <a class="settings-action" href={issue} onclick={open} onauxclick={open}>
+      <CircleDot size={15} />{t('新建 Issue', 'New issue')}
+    </a>
+  </div>
+</div>
+{#if linkFailed}
+  <p class="settings-note" role="alert">{t('无法打开 GitHub 链接。', 'Could not open GitHub.')}</p>
+{/if}
+
 <style>
+  a {
+    display: inline-flex;
+    align-items: center;
+    color: inherit;
+    text-decoration: none;
+    transition:
+      background-color 130ms var(--ease-out),
+      color 130ms var(--ease-out);
+  }
+  .repo {
+    min-width: 0;
+    gap: 4px;
+    color: var(--muted);
+    font: var(--ui-font);
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .repo:hover {
+    color: var(--ink);
+  }
+  .repo:hover span {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .app-version {
     color: var(--muted);
     font-variant-numeric: tabular-nums;

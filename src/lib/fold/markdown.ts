@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify'
 import { mount, unmount } from 'svelte'
 import { highlightCode } from '../syntax'
 import { invoke } from '@tauri-apps/api/core'
+import { openWebLink } from '../webLink'
 import { basename } from '../claude'
 import ReferenceIcon from '../ReferenceIcon.svelte'
 import { fileGlyph } from '../FileIcon.svelte'
@@ -328,7 +329,7 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
       if (!slots.has(link) || !node.contains(link) || !folders.has(path)) continue
       // Keep the selection, label and original clipboard path intact.
       link.dataset.directory = 'true'
-      link.querySelector('.reference-icon')?.replaceChildren(...referenceIcon(path + '/').childNodes)
+      link.querySelector('.reference-prefix')?.replaceChildren(...referenceIcon(path + '/').childNodes)
     }
   }
   async function load(link: HTMLElement, slot: ChildNode) {
@@ -421,13 +422,10 @@ export function enhance(node: HTMLElement, options: Message) {
     if (!(e.target instanceof Element)) return
     const link = e.target.closest('a')
     if (link) {
-      e.preventDefault()
-      if (e.type === 'click' && /^https?:\/\//i.test(link.href)) {
-        try {
-          await invoke('open_link', { url: link.href })
-        } catch {
-          link.title = options.lang === 'zh' ? '无法打开链接' : 'Unable to open link'
-        }
+      try {
+        await openWebLink(e, link)
+      } catch {
+        link.title = options.lang === 'zh' ? '无法打开链接' : 'Unable to open link'
       }
       return
     }

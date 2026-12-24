@@ -49,19 +49,27 @@
   const Icon = $derived(quote ? Quote : sessionId ? MessageSquare : Image)
 </script>
 
-<span class="reference-icon" aria-hidden="true" data-slot={editor ? undefined : iconSpace}>
-  {#if path && !sessionId && !quote}<FileIcon {path} size="1em" />{:else}<Icon
-      size="1em"
-      strokeWidth={1.6}
-    />{/if}{editor ? iconSpace : ''}
+<span class="reference-prefix" aria-hidden="true">
+  <span class="reference-icon" data-slot={editor ? undefined : iconSpace}>
+    {#if path && !sessionId && !quote}<FileIcon {path} size="1em" />{:else}<Icon
+        size="1em"
+        strokeWidth={1.6}
+      />{/if}{editor ? iconSpace : ''}
+  </span>
 </span>
 
 <style>
-  /* Reserve the same icon width as the editor without adding clipboard text. */
-  .reference-icon {
+  .reference-prefix {
     white-space: nowrap;
     pointer-events: none;
   }
+  /* Keep opening punctuation and the first word with the icon. Generated
+     word joiners stay out of selections and leave the rest of the URL wrappable. */
+  :global(a.file-link) .reference-prefix::before,
+  :global(a.file-link) .reference-prefix::after {
+    content: '\2060';
+  }
+  /* Match the height of the native text selection and the editor's icon width. */
   .reference-icon[data-slot] {
     display: inline-block;
   }
