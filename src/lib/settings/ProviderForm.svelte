@@ -3,11 +3,13 @@
   import { Check, Eye, EyeOff, Plus, RotateCw } from 'lucide-svelte'
   import { t } from '../session.svelte'
   import { onboarding } from '../onboarding.svelte'
+  import { disclose } from '../motion'
   import RunIcon from '../RunIcon.svelte'
 
   let { configuring = $bindable(false), complete }: { configuring?: boolean; complete: () => void } =
     $props()
   let baseUrl = $state('')
+  let showModels = $state(false)
   let apiKey = $state('')
   let reveal = $state(false)
   let options = $state.raw<string[]>([])
@@ -19,7 +21,7 @@
   }
   let error = $state('')
   const credentials = $derived({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim() })
-  const ready = $derived(!!credentials.baseUrl && !!credentials.apiKey && !busy)
+  const ready = $derived(showModels && !!credentials.baseUrl && !!credentials.apiKey && !busy)
   const id = $derived(query.trim())
   const matches = $derived(options.filter((m) => m.toLowerCase().includes(id.toLowerCase())))
   const manual = $derived(id && !options.includes(id))
@@ -62,6 +64,9 @@
     selected = []
     query = ''
     error = ''
+  }
+  function revealModels() {
+    showModels = !!baseUrl.trim()
   }
   function toggle(model: string) {
     if (error === 'invalid_models' || error === 'no_models' || error === 'network') error = ''
@@ -118,7 +123,12 @@
       placeholder="https://api.anthropic.com"
       spellcheck="false"
       bind:value={baseUrl}
-      oninput={reset}
+      oninput={(event) => {
+        if (!event.currentTarget.value.trim()) showModels = false
+        reset()
+      }}
+      onpointerleave={revealModels}
+      onblur={revealModels}
       disabled={!!busy}
       maxlength={2048}
     />
@@ -145,44 +155,49 @@
       {#if reveal}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
     </button>
   </div>
-  <div class="head">
-    <label for="model-id">{t('模型', 'Models')}</label>
-    <button type="button" class="fetch" disabled={!ready} onclick={fetchModels}>
-      {#if busy === 'fetch'}<RunIcon state="running" label={t('获取中', 'Fetching')} />{:else}<RotateCw
-          size={13}
-        />{/if}
-      {t('获取模型', 'Fetch models')}
-    </button>
-  </div>
-  <div class="field">
-    <input
-      id="model-id"
-      spellcheck="false"
-      placeholder={options.length
-        ? t('搜索或添加模型 ID', 'Find or add a model ID')
-        : t('输入模型 ID 或从服务获取', 'Enter a model ID or fetch models')}
-      bind:value={query}
-      disabled={!!busy}
-      maxlength={512}
-      onkeydown={(e) => {
-        if (e.key === 'Enter' && !e.isComposing) {
-          e.preventDefault()
-          add()
-        }
-      }}
-    />
-    {#if manual}<button
-        class="icon"
-        type="button"
-        disabled={!!busy}
-        aria-label={t('添加模型', 'Add model')}
-        onclick={add}
-      >
-        <Plus size={16} />
-      </button>{/if}
-  </div>
-  {#if matches.length}
-    <div class="models">
+  {#if showModels}
+    <div class="model-input" transition:disclose>
+      <div class="head">
+        <label for="model-id">{t('模型', 'Models')}</label>
+        <button type="button" class="fetch" disabled={!ready} onclick={fetchModels}>
+          {#if busy === 'fetch'}<RunIcon
+              state="running"
+              label={t('获取中', 'Fetching')}
+            />{:else}<RotateCw size={13} />{/if}
+          {t('获取模型', 'Fetch models')}
+        </button>
+      </div>
+      <div class="field">
+        <input
+          id="model-id"
+          spellcheck="false"
+          placeholder={options.length
+            ? t('搜索或添加模型 ID', 'Find or add a model ID')
+            : t('输入模型 ID 或从服务获取', 'Enter a model ID or fetch models')}
+          bind:value={query}
+          disabled={!!busy}
+          maxlength={512}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+              e.preventDefault()
+              add()
+            }
+          }}
+        />
+        {#if manual}<button
+            class="icon"
+            type="button"
+            disabled={!!busy}
+            aria-label={t('添加模型', 'Add model')}
+            onclick={add}
+          >
+            <Plus size={16} />
+          </button>{/if}
+      </div>
+    </div>
+  {/if}
+  {#if showModels && matches.length}
+    <div class="models" transition:disclose>
       {#each matches as model (model)}
         <label>
           <input
@@ -215,19 +230,20 @@
 <style>
   form {
     width: 100%;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     text-align: left;
   }
   .intro {
     text-align: center;
-    margin: 0 0 6px;
+    margin: 0;
     color: var(--muted);
   }
   .head,
   form > label {
     display: flex;
-    margin: 16px 2px 6px;
+    margin: 12px 2px 5px;
     align-items: center;
     justify-content: space-between;
     font-weight: 500;
@@ -264,7 +280,9 @@
     margin: -3px -6px -3px 0;
   }
   .models {
-    max-height: min(24vh, 168px);
+    /* Let the results give up space before the form's actions scroll away. */
+    min-height: 44px;
+    max-height: 168px;
     overflow-y: auto;
     margin-top: 7px;
     padding: 4px;
@@ -322,7 +340,7 @@
     display: flex;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 22px;
+    margin-top: 18px;
   }
   .actions button {
     padding: 10px 16px;

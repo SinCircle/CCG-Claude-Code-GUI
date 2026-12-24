@@ -11,10 +11,13 @@
   import UpdateMeter from './settings/UpdateMeter.svelte'
   import RunIcon from './RunIcon.svelte'
   import mark from './claude-logo.svg'
+  import { moveLogo, pageTurn } from './motion'
 
   let { configuring = $bindable(false) }: { configuring?: boolean } = $props()
   type Step = 'checking' | 'update' | 'install' | 'connection' | 'instructions' | 'error'
   let step = $state<Step>('checking')
+  let logo: HTMLImageElement
+  let checking = $state(false)
   let preparing = $state(false)
   let provider = $state.raw<ReturnType<typeof ProviderForm>>()
   export function canLeave() {
@@ -40,11 +43,35 @@
     }[step],
   )
   onMount(() => {
-    void tick().then(() => (onboarding.entry === 'connection' ? checkClaude() : check()))
+    void tick().then(() => advance(onboarding.entry === 'connection' ? checkClaude : check))
   })
 
-  async function check(force = false) {
-    step = 'checking'
+  async function turn(next: Step) {
+    if (step === next || !logo) return
+    const node = logo
+    const top = node.getBoundingClientRect().top
+    // Preserve the outgoing scroll viewport when it leaves the grid.
+    const page = node.parentElement?.querySelector<HTMLElement>('.page:not([inert])')
+    if (page) page.style.height = getComputedStyle(page).height
+    step = next
+    await tick()
+    moveLogo(node, top)
+  }
+
+  // Keep the current page visible while resolving the next step. A short
+  // configuration probe after installation is not a trip back to Welcome.
+  async function advance(resolve: () => Promise<Step>) {
+    if (checking) return
+    checking = true
+    let next: Step
+    try {
+      next = await resolve()
+    } finally {
+      checking = false
+    }
+    await turn(next)
+  }
+  async function check(force = false): Promise<Step> {
     // A slow release endpoint should not block a working local installation.
     // The shared check continues and can still light the Settings indicator.
     const update = appUpdate.check(force ? 'force' : onboarding.entry === 'about' ? 'cached' : 'daily')
@@ -52,33 +79,24 @@
       ? update
       : Promise.race([update, new Promise((resolve) => setTimeout(resolve, 4000))])
     await Promise.all([pending, kernel.refresh()])
-    if (appUpdate.release?.available || appUpdate.error) step = 'update'
-    else await detect()
+    return appUpdate.release?.available || appUpdate.error ? 'update' : detect()
   }
   async function checkClaude() {
-    step = 'checking'
     await kernel.refresh()
-    await detect()
+    return detect()
   }
-  async function detect() {
-    if (kernel.missing) {
-      step = 'install'
-      return
-    }
-    if (!kernel.info) {
-      step = 'error'
-      return
-    }
-    step = 'checking'
+  async function detect(): Promise<Step> {
+    if (kernel.missing) return 'install'
+    if (!kernel.info) return 'error'
     try {
-      step = (await invoke<boolean>('claude_configured')) ? 'instructions' : 'connection'
+      return (await invoke<boolean>('claude_configured')) ? 'instructions' : 'connection'
     } catch {
-      step = 'error'
+      return 'error'
     }
   }
   async function install() {
     await kernel.update(true)
-    if (!kernel.missing) await detect()
+    return detect()
   }
   async function optimize() {
     preparing = true
@@ -91,100 +109,117 @@
   }
 </script>
 
-<section class="welcome" aria-labelledby="welcome-title">
-  <div class="setup" class:compact={step === 'connection'}>
-    <img alt="" src={mark} />
-    <h1 id="welcome-title" aria-live="polite">{heading}</h1>
-    {#if step === 'checking'}
-      <p class="checking">
-        <RunIcon state="running" label={t('检测中', 'Checking')} />{t(
-          '正在检查本机环境和更新…',
-          'Checking your setup and updates…',
-        )}
-      </p>
-    {:else if step === 'update'}
-      {#if appUpdate.error}
-        <p role="alert">{t(appUpdate.error[0], appUpdate.error[1])}</p>
-      {:else if appUpdate.release}
-        <p>{t('发现新版本', 'New version available')} · CCG v{appUpdate.release?.latest}</p>
-      {/if}
-      {#if appUpdate.busy}
-        <UpdateMeter
-          progress={appUpdate.progress}
-          fallback={appUpdate.committing ? 'restarting' : 'downloading'}
-        />
-      {:else}
-        <div class="actions">
-          <button class="soft" onclick={detect}>{t('稍后再说', 'Not now')}</button>
-          {#if appUpdate.installed}
-            <button class="primary" onclick={() => appUpdate.restart()}>
-              <RotateCw size={16} />{t('重新启动', 'Restart CCG')}
-            </button>
-          {:else if appUpdate.release?.available}
-            <button class="primary" onclick={() => appUpdate.download()}>
-              <Download size={16} />{t('更新并重启', 'Update and restart')}
-            </button>
+<section class="welcome" aria-label={t('首次启动引导', 'First-run setup')}>
+  <div class="stack">
+    <img bind:this={logo} alt="" src={mark} />
+    {#key step}
+      <div class="page" in:pageTurn={'right'} out:pageTurn={'left'}>
+        <div class="setup">
+          <h1 aria-live="polite">{heading}</h1>
+          {#if step === 'checking'}
+            <p class="checking">
+              <RunIcon state="running" label={t('检测中', 'Checking')} />{t(
+                '正在检查本机环境和更新…',
+                'Checking your setup and updates…',
+              )}
+            </p>
+          {:else if step === 'update'}
+            {#if appUpdate.error}
+              <p role="alert">{t(appUpdate.error[0], appUpdate.error[1])}</p>
+            {:else if appUpdate.release}
+              <p>{t('发现新版本', 'New version available')} · CCG v{appUpdate.release?.latest}</p>
+            {/if}
+            <div class="actions">
+              {#if appUpdate.busy || checking}
+                <UpdateMeter
+                  progress={appUpdate.progress}
+                  fallback={checking ? 'checking' : appUpdate.committing ? 'restarting' : 'downloading'}
+                />
+              {:else}
+                <button class="soft" onclick={() => advance(detect)}>{t('稍后再说', 'Not now')}</button>
+                {#if appUpdate.installed}
+                  <button class="primary" onclick={() => appUpdate.restart()}>
+                    <RotateCw size={16} />{t('重新启动', 'Restart CCG')}
+                  </button>
+                {:else if appUpdate.release?.available}
+                  <button class="primary" onclick={() => appUpdate.download()}>
+                    <Download size={16} />{t('更新并重启', 'Update and restart')}
+                  </button>
+                {:else}
+                  <button
+                    class="primary"
+                    disabled={!!appUpdate.limitedUntil}
+                    onclick={() => advance(() => check(true))}
+                  >
+                    <RotateCw size={16} />{t('重试', 'Retry')}
+                  </button>
+                {/if}
+              {/if}
+            </div>
+          {:else if step === 'connection'}
+            <ProviderForm bind:this={provider} bind:configuring complete={() => turn('instructions')} />
+          {:else if step === 'install' || step === 'error'}
+            <p>
+              {step === 'install'
+                ? t(
+                    'CCG 通过 Claude Code 运行会话。将从 Anthropic 下载并安装到当前用户目录。',
+                    'CCG uses Claude Code to run chats. It will be downloaded from Anthropic and installed for your account.',
+                  )
+                : t(
+                    '请检查本机安装和登录状态。已有配置会保留。',
+                    'Check your installation and sign-in. Your existing settings will be preserved.',
+                  )}
+            </p>
+            {#if !checking && kernel.message && kernel.retry}
+              <p role="alert">{t(kernel.message[0], kernel.message[1])}</p>
+            {/if}
+            <div class="actions">
+              {#if checking}
+                <UpdateMeter progress={kernel.progress} fallback="checking" />
+              {:else}
+                <button class="soft" onclick={() => onboarding.finish('connection')}>
+                  {t('稍后设置', 'Set up later')}
+                </button>
+                {#if step === 'install'}
+                  <button class="primary" onclick={() => advance(install)}>
+                    <Download size={16} />{t('安装 Claude Code', 'Install Claude Code')}
+                  </button>
+                {:else}
+                  <button class="primary" onclick={() => advance(checkClaude)}>
+                    <RotateCw size={16} />{t('重新检测', 'Check again')}
+                  </button>
+                {/if}
+              {/if}
+            </div>
           {:else}
-            <button class="primary" disabled={!!appUpdate.limitedUntil} onclick={() => check(true)}>
-              <RotateCw size={16} />{t('重试', 'Retry')}
-            </button>
+            <p>
+              {t(
+                '在新会话中请 Claude 优化个人 CLAUDE.md，让文件链接、图片预览和进度汇报更好用。保留你已有的指令。',
+                'Ask Claude in a new chat to improve file links, image previews and progress updates in your personal CLAUDE.md. Your existing instructions stay in place.',
+              )}
+            </p>
+            {#if failed}<p role="alert">
+                {t(
+                  '无法打开个人指令目录，请重试。',
+                  'Couldn’t open the instructions folder. Try again.',
+                )}
+              </p>{/if}
+            <div class="actions">
+              <button
+                class="soft"
+                disabled={preparing}
+                onclick={() => onboarding.finish('instructions')}
+              >
+                {t('跳过', 'Skip')}
+              </button>
+              <button class="primary" disabled={preparing} onclick={optimize}>
+                {t('开始优化', 'Optimize now')}<ArrowRight size={16} />
+              </button>
+            </div>
           {/if}
         </div>
-      {/if}
-    {:else if step === 'connection'}
-      <ProviderForm bind:this={provider} bind:configuring complete={() => (step = 'instructions')} />
-    {:else if step === 'install' || step === 'error'}
-      <p>
-        {step === 'install'
-          ? t(
-              'CCG 通过 Claude Code 运行会话。将从 Anthropic 下载并安装到当前用户目录。',
-              'CCG uses Claude Code to run chats. It will be downloaded from Anthropic and installed for your account.',
-            )
-          : t(
-              '请检查本机安装和登录状态。已有配置会保留。',
-              'Check your installation and sign-in. Your existing settings will be preserved.',
-            )}
-      </p>
-      {#if kernel.updating}
-        <UpdateMeter progress={kernel.progress} fallback="installing" />
-      {:else}
-        {#if kernel.message && kernel.retry}<p role="alert">
-            {t(kernel.message[0], kernel.message[1])}
-          </p>{/if}
-        <div class="actions">
-          <button class="soft" onclick={() => onboarding.finish('connection')}>
-            {t('稍后设置', 'Set up later')}
-          </button>
-          {#if step === 'install'}
-            <button class="primary" onclick={install}>
-              <Download size={16} />{t('安装 Claude Code', 'Install Claude Code')}
-            </button>
-          {:else}
-            <button class="primary" onclick={checkClaude}>
-              <RotateCw size={16} />{t('重新检测', 'Check again')}
-            </button>
-          {/if}
-        </div>
-      {/if}
-    {:else}
-      <p>
-        {t(
-          '在新会话中请 Claude 优化个人 CLAUDE.md，让文件链接、图片预览和进度汇报更好用。保留你已有的指令。',
-          'Ask Claude in a new chat to improve file links, image previews and progress updates in your personal CLAUDE.md. Your existing instructions stay in place.',
-        )}
-      </p>
-      {#if failed}<p role="alert">
-          {t('无法打开个人指令目录，请重试。', 'Couldn’t open the instructions folder. Try again.')}
-        </p>{/if}
-      <div class="actions">
-        <button class="soft" disabled={preparing} onclick={() => onboarding.finish('instructions')}>
-          {t('跳过', 'Skip')}
-        </button>
-        <button class="primary" disabled={preparing} onclick={optimize}>
-          {t('开始优化', 'Optimize now')}<ArrowRight size={16} />
-        </button>
       </div>
-    {/if}
+    {/key}
   </div>
 </section>
 
@@ -195,12 +230,38 @@
     z-index: 20;
     background: var(--bg);
     display: flex;
+    overflow: clip;
+    /* Balance the title bar above the content with equal space below. */
+    padding: 16px 0 64px;
+  }
+  .stack {
+    position: relative;
+    margin: auto;
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    justify-items: center;
+    gap: 14px;
+    width: min(100%, 492px);
+    max-height: 100%;
+  }
+  .page {
+    grid-area: 2 / 1;
+    width: 100%;
+    min-height: 0;
     overflow-y: auto;
-    padding: 22px 24px max(38px, 10vh);
+    scrollbar-gutter: stable both-edges;
+    padding: 4px 20px;
+  }
+  /* The second row's midpoint is fixed even when its height changes.
+     Center the outgoing page on it at its own height. */
+  .page:global([inert]) {
+    position: absolute;
+    align-self: center;
   }
   .setup {
     width: min(100%, 408px);
-    margin: auto;
+    max-height: 100%;
+    margin-inline: auto;
     display: flex;
     align-items: center;
     flex-direction: column;
@@ -208,8 +269,10 @@
     gap: 16px;
   }
   img {
-    width: 46px;
-    height: 46px;
+    width: 48px;
+    height: 48px;
+    user-select: none;
+    -webkit-user-drag: none;
   }
   h1 {
     margin: 2px 0 0;
@@ -233,6 +296,9 @@
     color: var(--red);
   }
   .actions {
+    width: 100%;
+    min-height: 40px;
+    align-items: center;
     margin-top: 12px;
     display: flex;
     flex-wrap: wrap;
@@ -240,17 +306,8 @@
     justify-content: center;
   }
   .actions button {
-    padding: 10px 20px;
+    min-height: 40px;
+    padding: 0 20px;
     border-radius: 12px;
-  }
-  .compact {
-    gap: 10px;
-  }
-  .compact img {
-    width: 35px;
-    height: 35px;
-  }
-  .compact h1 {
-    font-size: 22px;
   }
 </style>

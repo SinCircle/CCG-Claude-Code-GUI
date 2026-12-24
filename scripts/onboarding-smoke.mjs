@@ -57,6 +57,9 @@ function desktop({ scenario, version, latest, home, secret }) {
         case 'default_workspace':
           return 'C:\\Users\\Mock User\\.ccg\\default-workspace'
         case 'list_sessions':
+          return scenario === 'legacy'
+            ? [{ id: 'recent', title: 'Existing chat', cwd: 'D:\\Mock', updated: Date.now() }]
+            : []
         case 'take_launches':
           return []
         case 'check_ccg_update':
@@ -118,6 +121,7 @@ async function run(browser, base, scenario) {
   const page = await browser.newPage({
     locale: zh ? 'zh-CN' : 'en-US',
     colorScheme: scenario === 'connection' ? 'dark' : 'light',
+    reducedMotion: scenario === 'connection' ? 'reduce' : 'no-preference',
     viewport: scenario === 'connection' ? { width: 440, height: 600 } : { width: 1024, height: 760 },
     serviceWorkers: 'block',
   })
@@ -128,8 +132,46 @@ async function run(browser, base, scenario) {
     route.request().url().startsWith(base) ? route.continue() : route.abort(),
   )
   await page.addInitScript(desktop, { scenario, version, latest, home, secret: provider.apiKey })
-  const welcome = page.locator('.welcome')
+  const welcome = page.locator('section.welcome')
+  const settled = () =>
+    page.waitForFunction(() => {
+      const pages = document.querySelectorAll('section.welcome .page')
+      return (
+        pages.length === 1 &&
+        !pages[0].getAnimations().length &&
+        !document.querySelector('section.welcome img').getAnimations().length
+      )
+    })
+  const centered = async () => {
+    const panel = await welcome.locator('.stack').boundingBox()
+    const { width, height } = page.viewportSize()
+    assert.ok(Math.abs(panel.x + panel.width / 2 - width / 2) < 1)
+    assert.ok(Math.abs(panel.y + panel.height / 2 - height / 2) < 1)
+  }
   const button = (name) => welcome.getByRole('button', { name, exact: true })
+  const greeting = page.locator('.landing .greeting')
+  const enterHome = async (action) => {
+    // Start sampling before the click so Playwright sees the first greeting frame.
+    const [first] = await Promise.all([
+      page.waitForFunction(() => {
+        const el = document.querySelector('.landing .greeting')
+        if (!el) return
+        const masked = el.querySelectorAll('span[data-glyph]')
+        return {
+          text: el.textContent,
+          label: el.getAttribute('aria-label'),
+          masked: Array.from(masked, (span) => span.textContent).join(''),
+        }
+      }),
+      button(action).click(),
+    ])
+    const text = 'Nice to meet you!'
+    assert.deepEqual(await first.jsonValue(), {
+      text,
+      label: text,
+      masked: scenario === 'skip' ? text.replaceAll(' ', '') : '',
+    })
+  }
   const dot = page.locator('.settings-link .unread-dot')
   const fixture = () => page.evaluate(() => window.fixture)
   const stage = () => page.evaluate(() => localStorage.getItem('cf:onboarding'))
@@ -139,11 +181,13 @@ async function run(browser, base, scenario) {
   }
   await page.goto(base, { timeout: 45000 })
   if (scenario === 'rerun') {
-    await page.locator('.landing .open-project').waitFor()
+    await page.locator('.landing .center img').waitFor()
     assert.equal(await welcome.count(), 0)
     assert.ok(!(await fixture()).calls.includes('claude_configured'))
   } else if (scenario === 'legacy') {
     await dot.waitFor()
+    await page.locator('.landing .recent-item').waitFor()
+    assert.equal(await page.locator('.greeting').count(), 0)
     assert.equal(await welcome.count(), 0)
     assert.ok(!(await fixture()).calls.includes('claude_configured'))
     await page.locator('.settings-link').click()
@@ -176,12 +220,69 @@ async function run(browser, base, scenario) {
     assert.deepEqual((await fixture()).starts, [])
   } else if (scenario === 'install') {
     await button('安装 Claude Code').waitFor()
+    await settled()
+    const mark = welcome.locator('img')
+    const origin = await mark.boundingBox()
+    // Sample live frames between screenshots, which disable animations.
+    const horizontalTurn = async (trigger, next) => {
+      await welcome.evaluate((root) => {
+        const img = root.querySelector('img')
+        const outgoing = root.querySelector('.page')
+        const startX = outgoing.getBoundingClientRect().x
+        const frames = (window.turnFrames = [])
+        function sample() {
+          if (!outgoing.isConnected) return
+          const incoming = root.querySelector('.page:not([inert])')
+          const left = outgoing.getBoundingClientRect().x - startX
+          const right = incoming.getBoundingClientRect().x - startX
+          const oldY = outgoing.querySelector('h1').getBoundingClientRect().y
+          const newY = incoming.querySelector('h1').getBoundingClientRect().y
+          const mark = img.getBoundingClientRect().toJSON()
+          frames.push({ left, right, oldY, newY, inert: outgoing.inert, mark })
+          requestAnimationFrame(sample)
+        }
+        sample()
+      })
+      await trigger()
+      await next.waitFor()
+      await settled()
+      const finalY = (await welcome.locator('h1').boundingBox()).y
+      const frames = await page.evaluate(() => window.turnFrames)
+      assert.ok(frames.some((f) => f.inert && f.left < -10 && f.right > 10))
+      for (const { mark, oldY, newY, inert } of frames) {
+        // The logo may move vertically. Each heading keeps its own screen Y.
+        for (const key of ['x', 'width', 'height']) {
+          assert.ok(Math.abs(mark[key] - origin[key]) < 0.01, `Logo ${key} changed to ${mark[key]}`)
+        }
+        assert.ok(Math.abs(oldY - frames[0].oldY) < 0.1, `Outgoing Y ${frames[0].oldY} → ${oldY}`)
+        if (inert) assert.ok(Math.abs(newY - finalY) < 0.1, `Incoming Y ${newY} → ${finalY}`)
+      }
+      await centered()
+    }
+    await centered()
     assert.ok(!(await fixture()).calls.includes('install_cli'))
     await capture('install')
     await button('安装 Claude Code').click()
     await welcome.getByRole('progressbar').filter({ hasText: '42%' }).waitFor()
-    await page.evaluate(() => window.fixture.finishInstall())
-    await welcome.locator('#base-url').fill(provider.baseUrl)
+    assert.deepEqual(await mark.boundingBox(), origin)
+    const url = welcome.locator('#base-url')
+    await horizontalTurn(() => page.evaluate(() => window.fixture.finishInstall()), url)
+    const modelInput = welcome.locator('#model-id')
+    assert.equal(await modelInput.count(), 0)
+    await url.hover()
+    await url.fill('   ')
+    await page.mouse.move(0, 0)
+    assert.equal(await modelInput.count(), 0)
+    await url.hover()
+    await url.fill(provider.baseUrl)
+    assert.equal(await modelInput.count(), 0)
+    await page.mouse.move(0, 0)
+    await modelInput.waitFor()
+    await url.clear()
+    await modelInput.waitFor({ state: 'detached' })
+    await url.fill(provider.baseUrl)
+    await url.press('Tab')
+    await modelInput.waitFor()
     const key = welcome.locator('#api-key')
     assert.equal(await key.getAttribute('type'), 'password')
     await key.fill('rejected')
@@ -200,9 +301,10 @@ async function run(browser, base, scenario) {
     await choices.nth(1).uncheck()
     await choices.nth(2).check()
     assert.ok(await welcome.locator('.models').evaluate((el) => el.scrollWidth <= el.clientWidth))
+    assert.ok(await welcome.locator('.page').evaluate((el) => el.scrollHeight <= el.clientHeight))
     await capture('models')
-    await welcome.locator('button[type=submit]').click()
-    await button('开始优化').waitFor()
+    await centered()
+    await horizontalTurn(() => welcome.locator('button[type=submit]').click(), button('开始优化'))
     const { fetched, saved, starts, leaked, calls } = await fixture()
     assert.equal(calls.filter((c) => c === 'install_cli').length, 1)
     assert.deepEqual(fetched, [{ ...provider, apiKey: 'rejected' }, provider])
@@ -217,13 +319,17 @@ async function run(browser, base, scenario) {
     )
   } else if (scenario === 'connection') {
     await welcome.locator('#base-url').waitFor()
+    await settled()
     assert.ok(!(await fixture()).calls.includes('install_cli'))
     assert.ok(await welcome.evaluate((el) => el.scrollWidth <= el.clientWidth))
     await capture('connection')
     // A deferred setup stays reachable from Settings, including with a
     // provider that doesn't expose a models endpoint.
-    await button('Set up later').click()
+    await enterHome('Set up later')
     assert.equal(await stage(), 'connection')
+    await greeting.waitFor()
+    assert.equal(await greeting.locator('[data-glyph]').count(), 0)
+    assert.equal(await greeting.evaluate((el) => el.getAnimations({ subtree: true }).length), 0)
     await page.keyboard.press('Control+,')
     await page.getByRole('button', { name: 'Resume setup' }).click()
     await welcome.locator('#base-url').fill(provider.baseUrl)
@@ -233,6 +339,8 @@ async function run(browser, base, scenario) {
     await welcome.locator('#model-id').fill('manual')
     await welcome.locator('button[type=submit]').click()
     await button('Optimize now').waitFor()
+    assert.equal(await welcome.locator('.page').count(), 1)
+    assert.equal(await welcome.locator('.page').evaluate((el) => el.getAnimations().length), 0)
     assert.deepEqual((await fixture()).saved, [{ ...provider, models: ['manual'] }])
     await button('Skip').click()
     await page.locator('.settings').waitFor()
@@ -246,10 +354,15 @@ async function run(browser, base, scenario) {
     assert.ok(!calls.includes('install_cli') && !calls.includes('configure_claude'))
     if (scenario === 'skip') {
       await capture('optimize')
-      await button('Skip').click()
+      await enterHome('Skip')
       await dot.waitFor()
       assert.equal(await stage(), 'instructions')
-      await page.locator('.landing .open-project').waitFor()
+      await page.locator('.landing .center img').waitFor()
+      await page.getByRole('heading', { name: 'Nice to meet you!' }).waitFor()
+      assert.equal(await page.locator('.history-button').getAttribute('aria-expanded'), 'true')
+      assert.equal(await page.locator('.landing button').count(), 0)
+      await greeting.locator('[data-glyph]').first().waitFor({ state: 'detached' })
+      assert.equal(await greeting.textContent(), 'Nice to meet you!')
       await capture('home')
       await page.reload()
       await dot.waitFor()

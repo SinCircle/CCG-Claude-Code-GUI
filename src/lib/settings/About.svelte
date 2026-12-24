@@ -58,15 +58,17 @@
 <h2>GitHub</h2>
 <div class="settings-list">
   <div class="settings-row">
-    <span class="settings-label">{t('项目主页', 'Repository')}</span>
-    <a class="repo" href={github} onclick={open} onauxclick={open}>
+    <a
+      class="settings-label repo"
+      href={github}
+      title={t('项目主页', 'Repository')}
+      onclick={open}
+      onauxclick={open}
+    >
       <span>{repo}</span><ArrowUpRight size={15} />
     </a>
-  </div>
-  <div class="settings-row">
-    <span class="settings-label">{t('喜欢 CCG？', 'Enjoying CCG?')}</span>
     <a class="settings-action" href={github} onclick={open} onauxclick={open}>
-      <Star size={15} />{t('去 GitHub 点个 Star', 'Star on GitHub')}
+      <Star size={15} />{t('点个 Star', 'Star on GitHub')}
     </a>
   </div>
   <div class="settings-row">
@@ -91,15 +93,11 @@
       color 130ms var(--ease-out);
   }
   .repo {
-    min-width: 0;
     gap: 4px;
-    color: var(--muted);
-    font: var(--ui-font);
-    text-align: right;
-    overflow-wrap: anywhere;
   }
-  .repo:hover {
-    color: var(--ink);
+  .repo :global(svg) {
+    flex: none;
+    color: var(--muted);
   }
   .repo:hover span {
     text-decoration: underline;

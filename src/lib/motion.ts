@@ -1,8 +1,30 @@
-import { cubicOut, quadOut } from 'svelte/easing'
-import { slide } from 'svelte/transition'
+import { cubicInOut, cubicOut, quadOut } from 'svelte/easing'
+import { fly, slide } from 'svelte/transition'
 
 function instant() {
   return document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+const turnDuration = 360
+
+// Shared travel and easing keep consecutive pages side by side throughout the turn.
+export function pageTurn(node: HTMLElement, side: 'left' | 'right') {
+  return fly(node, {
+    x: side === 'left' ? '-100%' : '100%',
+    duration: instant() ? 0 : turnDuration,
+    easing: cubicInOut,
+  })
+}
+
+export function moveLogo(node: HTMLElement, previousTop: number) {
+  if (!node.isConnected || instant()) return
+  for (const animation of node.getAnimations()) animation.cancel()
+  const delta = previousTop - node.getBoundingClientRect().top
+  if (Math.abs(delta) < 1) return
+  node.animate(
+    { translate: ['0 ' + delta + 'px', '0 0'] },
+    { duration: turnDuration, easing: 'cubic-bezier(.8,0,.2,1)' },
+  )
 }
 
 // A live thought and the status line can hand the same mark to each other

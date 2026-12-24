@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { disclose, showMark } from './motion'
+  import Greeting from './Greeting.svelte'
   import RunIcon from './RunIcon.svelte'
-  import { MessageSquare, ChevronRight, FolderOpen, SquarePen } from 'lucide-svelte'
+  import { MessageSquare, ChevronRight, FolderOpen } from 'lucide-svelte'
   import { ui, desktop, t } from './session.svelte'
   const app = $derived(ui.app)
   import { basename, normalize } from './claude'
@@ -16,8 +17,13 @@
       : all.filter((s) => normalize(s.cwd) === normalize(app.cwd)),
   )
   const global = $derived(landing ? !app.scope : local.length === 0)
-  const home = $derived(landing && global)
   const rows = $derived((global ? all : local).slice(0, 3))
+  const emptyHome = $derived(landing && global && !app.sessions.length)
+  // Wait for the first history result, then keep the greeting mounted through refreshes.
+  let historyReady = $state(false)
+  $effect(() => {
+    if (!app.booting && !app.historyLoading) historyReady = true
+  })
   function stamp(u: number) {
     const diff = Math.max(0, Date.now() - u),
       min = Math.floor(diff / 60000),
@@ -38,20 +44,8 @@
 </script>
 
 <div class="center">
-  {#if home}
-    <h1>
-      {#if !app.booting}<img src={mark} alt="" use:showMark />{/if}CCG
-    </h1>
-    <div class="actions">
-      <button class="primary" onclick={() => app.newChat()}>
-        <SquarePen size={16} />{t('新建会话', 'New chat')}
-      </button>
-      <button class="secondary open-project" onclick={() => app.pick()}>
-        <FolderOpen size={16} />{t('打开项目', 'Open project')}
-      </button>
-    </div>
-  {:else if !app.booting}
-    <img src={mark} alt="Claude" use:showMark />
+  {#if !app.booting && (!emptyHome || historyReady)}
+    <img src={mark} alt="CCG" use:showMark />
   {/if}
   {#if rows.length}
     <div class="recent" out:disclose={!ui.retiring}>
@@ -87,6 +81,8 @@
         </button>
       {/each}
     </div>
+  {:else if emptyHome && historyReady}
+    <Greeting text={t('很高兴认识你！', 'Nice to meet you!')} />
   {/if}
   {#if landing && app.scope}
     <button class="open-project" onclick={() => app.enter(app.scope)}>
@@ -114,28 +110,6 @@
     height: 48px;
     user-select: none;
     -webkit-user-drag: none;
-  }
-  h1 {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 32px;
-    font-weight: var(--heading-weight);
-    line-height: 1.2;
-    letter-spacing: -0.035em;
-  }
-  h1 img {
-    width: 38px;
-    height: 38px;
-  }
-  .actions {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
-    width: min(314px, 100%);
-    gap: 10px;
-  }
-  .actions button {
-    min-height: 40px;
   }
   .recent {
     width: 100%;
