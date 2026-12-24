@@ -1,4 +1,5 @@
 import { kernel } from './kernel.svelte'
+import { onboarding, type InstructionChat } from './onboarding.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
 import {
   archivedSessions,
@@ -97,6 +98,7 @@ type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer:
 const navigation = $state({
   lang: (load('lang') as Lang) || ((navigator.language.startsWith('zh') ? 'zh' : 'en') as Lang),
   defaultProject: load('defaultProject'),
+  workspace: '',
   theme: load('theme') || 'system',
   notifications: load('notifications') !== '0',
   foreground: true,
@@ -292,7 +294,10 @@ class Workspace {
     navigation.scope = v
   }
   get defaultProject() {
-    return navigation.defaultProject
+    return navigation.defaultProject || navigation.workspace
+  }
+  get customProject() {
+    return !!navigation.defaultProject
   }
   set defaultProject(path: string) {
     save('defaultProject', path)
@@ -779,7 +784,7 @@ class Workspace {
           )
         : String((e as any)?.message || e)
   }
-  async boot() {
+  async boot(welcome?: Promise<InstructionChat | undefined>) {
     if (!desktop) {
       this.booting = false
       this.loading = false
@@ -790,6 +795,9 @@ class Workspace {
       if (e.key === 'cf:lang' && (e.newValue === 'zh' || e.newValue === 'en')) this.lang = e.newValue
     })
     const launchArgs = invoke<Launch>('launch_args')
+    void invoke<string>('default_workspace', { create: false })
+      .then((path) => (navigation.workspace = path || ''))
+      .catch(() => {})
     // WebView2 can retain DOM focus through minimize/restore. Use native
     // foreground changes, invalidating stale IPC reads when they arrive.
     let activation = 0
@@ -834,8 +842,10 @@ class Workspace {
       void drain()
     })
     const launch = await launchArgs
-    if (launch.mode !== 'continue' && !launch.id) this.booting = false
-    await this.openLaunch(launch, true)
+    const chat = await welcome
+    if (!chat && launch.mode !== 'continue' && !launch.id) this.booting = false
+    if (!chat || launch.mode !== 'global') await this.openLaunch(launch, true)
+    if (chat) await active.enter(chat.cwd, chat)
     this.booting = false
     ready = true
     await drain()
@@ -917,10 +927,20 @@ class Workspace {
       if (seq === this.launchSeq && this === active) this.fail(e)
     }
   }
-  newChat() {
-    if (this.defaultProject) return this.switchProject(this.defaultProject)
-    const project = this.cwd || this.scope
-    return project ? this.enter(project) : this.pick()
+  async newChat() {
+    if (this.customProject) return this.switchProject(this.defaultProject)
+    const seq = this.launchSeq
+    try {
+      const folder = await invoke<string>('default_workspace', { create: true })
+      if (seq !== this.launchSeq || active !== this) return
+      navigation.workspace = folder
+      return this.enter(folder)
+    } catch {
+      if (seq === this.launchSeq && active === this)
+        return this.pick(
+          t('无法创建默认目录，请选择文件夹', 'Cannot create the default folder. Choose a folder'),
+        )
+    }
   }
   history(scope = '') {
     if (this.view === 'native') return
@@ -1411,7 +1431,7 @@ class Workspace {
   private recordLandingVersion() {
     const version = this.caps.claude_code_version
     if (this.landingPath && typeof version === 'string' && version && !kernel.updating)
-      kernel.info = { ...kernel.info, path: this.landingPath, version }
+      kernel.recordLanding(this.landingPath, version)
   }
   async manageCli(action: 'open' | 'check' | 'install' | 'update') {
     const reconnect = kernel.missing || this.setupHint
@@ -2479,7 +2499,7 @@ let requested = false
 let pendingNotice = ''
 async function drain() {
   requested = true
-  if (!ready || draining || active.view === 'native' || active.panel) return
+  if (!ready || draining || active.view === 'native' || active.panel || onboarding.active) return
   draining = true
   try {
     while (requested) {

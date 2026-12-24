@@ -2,6 +2,7 @@
   import { ArrowUpRight, ChevronRight, CircleDot, Star } from 'lucide-svelte'
   import { version } from '../../../package.json'
   import RunIcon from '../RunIcon.svelte'
+  import SetupRow from './SetupRow.svelte'
   import { t } from '../session.svelte'
   import { openWebLink } from '../webLink'
 
@@ -34,6 +35,7 @@
     <span class="settings-label">CCG</span>
     <span class="app-version">v{version}</span>
   </div>
+  <SetupRow />
   <details
     class="notices"
     ontoggle={(e) => {

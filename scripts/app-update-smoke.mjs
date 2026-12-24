@@ -15,9 +15,15 @@ const install = ['install_ccg_update', latest]
 const restart = ['restart_ccg', latest]
 
 function desktop({ version, latest }) {
+  localStorage.setItem('cf:onboarding', 'done')
+  const scenario = sessionStorage.getItem('scenario') ?? 'hold'
+  sessionStorage.setItem('scenario', 'available')
   const callbacks = []
   const events = {}
   const test = (window.fixture = {
+    hold: scenario === 'hold',
+    current: scenario === 'current',
+    offline: scenario === 'offline',
     calls: [],
     cliCalls: [],
     cliLatest: '1.2.3',
@@ -54,6 +60,8 @@ function desktop({ version, latest }) {
           return true
         case 'launch_args':
           return { mode: 'new', cwd: 'D:\\Mock\\Project' }
+        case 'default_workspace':
+          return 'D:\\Mock\\Project'
         case 'take_launches':
         case 'list_sessions':
           return []
@@ -63,6 +71,7 @@ function desktop({ version, latest }) {
         case 'install_cli':
         case 'check_cli_update':
           test.cliCalls.push(command)
+          if (test.offline) throw 'network'
           return test.cliLatest
         case 'start_cli':
           reply(args.generation, 'ccg-init')
@@ -75,6 +84,7 @@ function desktop({ version, latest }) {
           return
         case 'check_ccg_update':
           test.calls.push([command])
+          if (test.offline) throw 'network'
           if (test.hold) await new Promise((resolve) => (test.release = resolve))
           return test.current ? { latest: version, available: false } : { latest, available: true }
         case 'download_ccg_update':
@@ -110,7 +120,7 @@ try {
   await page.route('**/*', (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort(),
   )
-  await page.clock.install()
+  await page.clock.install({ time: new Date(2026, 0, 1, 2) })
   await page.addInitScript(desktop, { version, latest })
   const editor = page.locator('.composer textarea')
   const action = page.locator('.ccg-update')
@@ -130,8 +140,11 @@ try {
     await page.keyboard.press('Control+,')
     await action.waitFor()
   }
-  const reset = async () => {
-    await page.evaluate(() => localStorage.clear())
+  const reset = async (scenario = 'available') => {
+    await page.evaluate((scenario) => {
+      localStorage.clear()
+      sessionStorage.setItem('scenario', scenario)
+    }, scenario)
     await page.reload()
     await editor.waitFor()
   }
@@ -144,14 +157,14 @@ try {
     await page.screenshot({ path: process.env.CCG_SCREENSHOTS + '/' + name + '.png' })
   }
 
-  // No background checks by default. Opening General checks once, even if reopened mid-request.
+  // The first foreground visit probes both products without installing.
+  // Opening General during that probe must not start a second request.
   await page.goto(base)
   await editor.waitFor()
-  await page.clock.fastForward(13 * hour)
-  assert.deepEqual(await calls(), [])
-  await page.evaluate(() => (window.fixture.hold = true))
-  await open()
   await page.waitForFunction(() => !!window.fixture.release)
+  await page.waitForFunction(() => window.fixture.cliCalls.length > 0)
+  await checks(1)
+  await open()
   assert.equal((await page.locator('.ccg-version').innerText()).trim(), 'v' + version)
   assert.equal(await auto.getAttribute('aria-checked'), 'false')
   await page.keyboard.press('Escape')
@@ -163,6 +176,9 @@ try {
   await auto.click()
   await page.evaluate(() => window.fixture.release())
   await offer.waitFor()
+  assert.equal(await page.locator('.ccg-name .unread-dot').count(), 1)
+  assert.equal(await page.locator('.kernel-name .unread-dot').count(), 0)
+  assert.equal(await page.locator('[data-page="general"] .unread-dot').count(), 1)
   assert.deepEqual(await calls(), [check])
   await page.reload()
   await open()
@@ -200,14 +216,14 @@ try {
   assert.deepEqual(await calls(), [download, install, restart])
 
   // Successful checks are cached across Settings and General remounts for ten minutes.
-  await reset()
-  await page.evaluate(() => (window.fixture.current = true))
+  await reset('current')
   await open()
   const expectCurrent = async () => {
     await action.filter({ hasText: 'Up to date' }).waitFor()
     await page.locator('.kernel-update').filter({ hasText: 'Up to date' }).waitFor()
   }
   await expectCurrent()
+  assert.equal(await page.locator('.settings .unread-dot').count(), 0)
   await checks(1)
   await page.keyboard.press('Escape')
   await action.waitFor({ state: 'detached' })
@@ -261,11 +277,55 @@ try {
   await revisitGeneral(1)
   await offer.waitFor()
   await page.locator('.kernel-update').filter({ hasText: '1.2.4' }).waitFor()
+  assert.equal(await page.locator('.kernel-name .unread-dot').count(), 1)
+  assert.equal(await page.locator('.ccg-name .unread-dot').count(), 1)
   await checks(3)
 
+  // Keep an offer visible across a long same-day tray stay and a full
+  // restart. The first foreground event on the next local date rechecks it.
+  await page.keyboard.press('Escape')
+  await action.waitFor({ state: 'detached' })
+  await page.evaluate(() => window.fixture.focus(false))
+  await page.clock.fastForward(13 * hour)
+  await page.evaluate(() => window.fixture.focus(true))
+  await checks(3)
+  await page.evaluate(() => localStorage.setItem('cf:historyVisible', '1'))
+  await page.reload()
+  await editor.waitFor()
+  await page.locator('.settings-link .unread-dot').waitFor()
+  await checks(0)
+  await page.evaluate(() => {
+    window.fixture.current = true
+    window.fixture.focus(false)
+  })
+  await page.clock.fastForward(12 * hour)
+  await checks(0)
+  await page.evaluate(() => window.fixture.focus(true))
+  await page.waitForFunction(() => window.fixture.cliCalls.length === 1)
+  await checks(1)
+  await page.locator('.settings-link .unread-dot').waitFor({ state: 'detached' })
+
+  // An outage must not appear as an update or cause repeated probes on
+  // every focus event. A deliberate Settings visit may retry immediately.
+  await reset('offline')
+  await page.waitForFunction(() => window.fixture.cliCalls.length === 1)
+  await page.evaluate(() => window.fixture.focus(false))
+  await page.evaluate(() => window.fixture.focus(true))
+  await checks(1)
+  assert.equal(await page.locator('.settings-link .unread-dot, .toast:visible').count(), 0)
+  await page.evaluate(() => {
+    window.fixture.offline = false
+    window.fixture.current = true
+    window.fixture.cliLatest = '1.2.4'
+  })
+  await open()
+  await page.locator('.kernel-name .unread-dot').waitFor()
+  assert.equal(await page.locator('.ccg-name .unread-dot').count(), 0)
+  assert.equal(await page.locator('[data-page="general"] .unread-dot').count(), 1)
+  await checks(2)
+
   // Preserve a fresh result across restarts, then perform one automatic update while idle.
-  await reset()
-  await page.evaluate(() => (window.fixture.current = true))
+  await reset('current')
   await open()
   await action.filter({ hasText: 'Up to date' }).waitFor()
   await auto.click()
@@ -346,7 +406,7 @@ try {
   assert.deepEqual(await calls(), [check, download, install, restart])
   assert.deepEqual(errors, [])
   console.log(
-    'CCG and CLI 10-minute checks, manual refresh, taskbar title, opt-out, 12-hour schedule, idle restart, parked task, drafts and immediate update passed',
+    'Daily CCG and CLI checks, update dots, offline retry, 10-minute cache, manual refresh, taskbar title, opt-out, 12-hour schedule, idle restart, parked task, drafts and immediate update passed',
   )
 } finally {
   await browser?.close()

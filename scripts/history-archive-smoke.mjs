@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
 function mockDesktop() {
+  localStorage.setItem('cf:onboarding', 'done')
   const sessions = ['Alpha', 'Beta', 'Gamma', 'Delta', 'draft:fresh'].map((id, i) => ({
     id,
     cwd: 'D:\\Mock\\' + id,
@@ -21,6 +22,8 @@ function mockDesktop() {
       switch (command) {
         case 'launch_args':
           return { mode: 'global', cwd: 'D:\\Mock' }
+        case 'default_workspace':
+          return 'C:\\Users\\Mock\\.ccg\\default-workspace'
         case 'take_launches':
           return []
         case 'list_sessions':
@@ -44,6 +47,7 @@ function mockDesktop() {
 }
 
 const server = await createServer({
+  cacheDir: '.qa/history-archive-vite',
   server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
   logLevel: 'error',
 })

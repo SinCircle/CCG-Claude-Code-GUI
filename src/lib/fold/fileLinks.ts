@@ -133,6 +133,8 @@ export function proseFiles(text: string) {
   for (const candidate of text.matchAll(start)) {
     const index = candidate.index
     if (matches.length && index < matches.at(-1)!.end) continue
+    // A bare host such as www.example.md is prose, even with a document suffix.
+    if (/^www\..+\./i.test(candidate[0])) continue
     const before = text
       .slice(Math.max(0, index - 120), index)
       .split(/\r?\n/)

@@ -8,6 +8,7 @@ const cwd = 'D:\\Mock\\Alpha'
 const other = cwd + '\\Notebook'
 const ids = ['first', 'second', 'hidden', 'pinned', 'archived']
 function mockDesktop({ cwd, other, ids }) {
+  localStorage.setItem('cf:onboarding', 'done')
   const rows = [...ids, 'kept', 'keep-pin', 'keep-archive'].map((id, i) => ({
     id,
     cwd: ids.includes(id) ? cwd : other,
@@ -33,6 +34,8 @@ function mockDesktop({ cwd, other, ids }) {
       switch (command) {
         case 'launch_args':
           return { mode: 'global', cwd: 'D:\\Mock' }
+        case 'default_workspace':
+          return 'C:\\Users\\Mock\\.ccg\\default-workspace'
         case 'take_launches':
         case 'read_session':
           return []

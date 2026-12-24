@@ -1,23 +1,18 @@
 <script lang="ts">
-  import { invoke } from '@tauri-apps/api/core'
   import { Check } from 'lucide-svelte'
   import { onDestroy, untrack } from 'svelte'
   import { t, ui } from '../session.svelte'
   import RunIcon from '../RunIcon.svelte'
   import Modal from '../Modal.svelte'
-  import zh from './instructions.zh.md?raw'
-  import en from './instructions.en.md?raw'
+  import { instructionChat, instructionPrompt } from './instructionChat'
+  import { onboarding } from '../onboarding.svelte'
 
   let { path }: { path: string } = $props()
   const app = untrack(() => ui.app)
   const title = $derived(t('CCG 适配提示词', 'CCG instructions'))
   // The clipboard contains a bundled template and its destination only.
   // Never read or include the user's current instructions.
-  const prompt = $derived(
-    t(zh, en)
-      .trim()
-      .replace('{{file}}', () => path),
-  )
+  const prompt = $derived(instructionPrompt(app.lang, path))
   let opened = $state(false)
   let copied = $state(false)
   let busy = $state<'' | 'copy' | 'open'>('')
@@ -45,11 +40,12 @@
       await navigator.clipboard.writeText(text)
       written = true
       if (action === 'open') {
-        const cwd = await invoke<string>('prepare_instruction_directory', { path })
+        const chat = await instructionChat(app.lang, path)
         if (disposed || app !== ui.app || app.panel !== 'settings') return
-        await app.enter(cwd, { prompt: text })
+        await app.enter(chat.cwd, chat)
         if (app === ui.app) throw Error('session_unavailable')
       }
+      onboarding.acknowledgeInstructions()
       copied = true
       opened = false
     } catch {
@@ -71,7 +67,10 @@
 <div class="settings-list">
   <div class="settings-row">
     <div>
-      <div class="settings-label">{t('CCG 适配', 'CCG integration')}</div>
+      <div class="settings-label">
+        {t('CCG 适配', 'CCG integration')}
+        {#if onboarding.instructions}<span class="unread-dot" aria-hidden="true"></span>{/if}
+      </div>
       <div class="settings-note">
         {t(
           '让 Claude Code 及时回应、汇报进度、说明关键决策并附上文件链接。',
@@ -97,7 +96,20 @@
     {#if error}<div class="settings-error" role="alert">{error}</div>{/if}
     <pre>{prompt}</pre>
     {#snippet actions()}
-      <button class="cancel" disabled={!!busy} onclick={cancel}>{t('取消', 'Cancel')}</button>
+      {#if onboarding.instructions}
+        <button
+          class="cancel"
+          disabled={!!busy}
+          onclick={() => {
+            onboarding.acknowledgeInstructions()
+            cancel()
+          }}
+        >
+          {t('不再提醒', 'Dismiss reminder')}
+        </button>
+      {:else}
+        <button class="cancel" disabled={!!busy} onclick={cancel}>{t('取消', 'Cancel')}</button>
+      {/if}
       <button class="secondary" disabled={!!busy} onclick={() => apply('copy')}>
         {#if busy === 'copy'}<RunIcon state="running" />{/if}{t('仅复制', 'Copy only')}
       </button>

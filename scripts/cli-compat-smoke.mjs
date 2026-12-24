@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
+import { existingProfile } from './desktop-smoke.mjs'
 
 if (process.platform !== 'win32') throw Error('This test requires Windows PowerShell and WebView2.')
 const app = resolve(process.argv[2] || 'src-tauri/target/release/ccg.exe')
@@ -80,6 +81,7 @@ public class CompatCLI {
   public static void Main(string[] args) {
     const string version = "${version}";
     if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine(version); return; }
+    if (Array.IndexOf(args, "auth") >= 0) return;
     if (Array.IndexOf(args, "--help") >= 0) {
       Console.WriteLine("Usage: claude [options] [command] [prompt]\n  --input-format\n  --output-format");
       return;
@@ -195,6 +197,7 @@ public class CompatCLI {
       'No CCG page',
     )
     page.setDefaultTimeout(10000)
+    await existingProfile(page)
     const recent = page.locator('.landing .recent-item').filter({ hasText: 'Compatibility test' })
     await recent.waitFor()
     assert.equal(await page.locator('.composer, dialog[open], .settings').count(), 0)

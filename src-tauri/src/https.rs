@@ -1,4 +1,4 @@
-//! A bounded HTTPS GET. WinHTTP uses the OS trust store and proxy settings.
+//! Bounded GETs. WinHTTP uses the OS trust store and proxy settings.
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
@@ -95,27 +95,61 @@ pub(crate) fn get_with_progress(
     mut received: impl FnMut(usize),
 ) -> Result<Vec<u8>, Error> {
     request(
-        host,
-        path,
+        Endpoint::Public(host, path),
         limit,
         Instant::now() + Duration::from_secs(seconds),
         &mut received,
     )
 }
 
+// The public updater may follow a signed GitHub asset URL. Provider requests
+// always remain on the configured origin, even if that origin is github.com.
+enum Endpoint<'a> {
+    Public(&'a str, &'a str),
+    Models(&'a tauri::Url, &'a str),
+}
+
+pub(crate) fn models(url: &tauri::Url, headers: &str) -> Result<Vec<u8>, Error> {
+    request(
+        Endpoint::Models(url, headers),
+        2 * 1024 * 1024,
+        Instant::now() + Duration::from_secs(15),
+        &mut |_| {},
+    )
+}
+
 fn request(
-    domain: &str,
-    path: &str,
+    endpoint: Endpoint,
     limit: usize,
     deadline: Instant,
     received: &mut dyn FnMut(usize),
 ) -> Result<Vec<u8>, Error> {
+    let model_path;
+    let (domain, port, path, secure, headers) = match endpoint {
+        Endpoint::Public(host, path) => (host, 443, path, true, HSTRING::new()),
+        Endpoint::Models(url, headers) => {
+            model_path = format!("{}?limit=1000", url.path());
+            (
+                url.host_str().ok_or("invalid")?,
+                url.port_or_known_default().ok_or("invalid")?,
+                model_path.as_str(),
+                url.scheme() == "https",
+                HSTRING::from(headers),
+            )
+        }
+    };
     // All handles are synchronous, scoped to this worker, and closed in reverse
     // order. The HTTP status and body buffers remain live for their entire call.
     unsafe {
         let session = Handle::new(WinHttpOpen(
             w!("CCG"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            // Plain HTTP is allowed only for loopback providers. Never hand
+            // those credentials or the local connection off to a proxy.
+            if secure {
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+            } else {
+                WINHTTP_ACCESS_TYPE_NO_PROXY
+            },
             null(),
             null(),
             0,
@@ -126,7 +160,7 @@ fn request(
         let host = Handle::new(WinHttpConnect(
             session.0,
             HSTRING::from(domain).as_ptr(),
-            443,
+            port,
             0,
         ))?;
         let req = Handle::new(WinHttpOpenRequest(
@@ -136,7 +170,7 @@ fn request(
             null(),
             null(),
             null(),
-            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
+            WINHTTP_FLAG_REFRESH | if secure { WINHTTP_FLAG_SECURE } else { 0 },
         ))?;
         let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         if WinHttpSetOption(
@@ -145,7 +179,19 @@ fn request(
             (&raw const policy).cast(),
             size_of::<u32>() as u32,
         ) == 0
-            || WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0
+            || WinHttpSendRequest(
+                req.0,
+                if headers.is_empty() {
+                    null()
+                } else {
+                    headers.as_ptr()
+                },
+                headers.len() as u32,
+                null(),
+                0,
+                0,
+                0,
+            ) == 0
             || WinHttpReceiveResponse(req.0, null_mut()) == 0
         {
             return Err(transport_error());
@@ -163,7 +209,7 @@ fn request(
         {
             return Err(transport_error());
         }
-        if domain == "github.com" && status == 302 {
+        if matches!(endpoint, Endpoint::Public("github.com", _)) && status == 302 {
             let mut location = [0u16; 4096];
             size = size_of_val(&location) as u32;
             if WinHttpQueryHeaders(
@@ -180,7 +226,15 @@ fn request(
             let location =
                 String::from_utf16(&location[..size as usize / 2]).map_err(|_| "invalid")?;
             let path = release_path(&location).ok_or("invalid")?;
-            return request(RELEASE_HOST, path, limit, deadline, received);
+            return request(
+                Endpoint::Public(RELEASE_HOST, path),
+                limit,
+                deadline,
+                received,
+            );
+        }
+        if matches!(endpoint, Endpoint::Models(..)) && matches!(status, 401 | 403) {
+            return Err("unauthorized".into());
         }
         if status != 200 {
             let header = |name: &str| {

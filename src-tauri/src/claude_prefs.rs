@@ -1,4 +1,6 @@
-//! Only expose and update the two Claude settings managed by the preferences UI.
+//! Narrow edits to Claude settings without exposing the full configuration to the UI.
+pub mod provider;
+
 use crate::settings::files;
 use serde::{de::IgnoredAny, Serialize};
 use serde_json::Deserializer;

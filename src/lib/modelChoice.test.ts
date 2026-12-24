@@ -88,6 +88,7 @@ it('starts a fresh chat with the live mode, raw model and requested effort after
   first.status = 'off'
   await first.enter('D:/Alpha')
   const previous = ui.app
+  previous.defaultProject = previous.cwd
   previous.status = 'ready'
   previous.permission = 'plan'
   previous.draft.text = 'unrelated draft'
@@ -117,6 +118,7 @@ it('never inherits unconfirmed bypass from a CLI mode or a toolbar label', async
   first.status = 'off'
   await first.enter('D:/Alpha')
   const previous = ui.app
+  previous.defaultProject = previous.cwd
   previous.permission = 'bypassPermissions'
   previous.status = 'ready'
   vi.spyOn(previous, 'control').mockResolvedValue({ applied: { model: 'provider/raw' } })

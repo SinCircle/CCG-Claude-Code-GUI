@@ -1,5 +1,15 @@
 export type Release = { latest: string; available: boolean; checked: number }
 export const settingsCacheTtl = 10 * 60 * 1000
+export type Lifetime = number | 'today'
+
+// Opening the app follows the local calendar, independent of the shorter
+// Settings cache and the optional 12-hour automatic installation schedule.
+export function freshCheck(checked: number, ttl: Lifetime, now = Date.now()) {
+  if (!Number.isSafeInteger(checked) || checked > now) return false
+  return ttl === 'today'
+    ? new Date(checked).toDateString() === new Date(now).toDateString()
+    : now - checked < ttl
+}
 
 export function releaseForVersion(
   installed: string,
@@ -17,19 +27,16 @@ export function releaseForVersion(
 export function releaseCache(
   key: string,
   source: { version: string; path?: string; channel?: string | null },
-  ttl = settingsCacheTtl,
 ) {
   return {
-    read(now = Date.now()) {
+    read(now = Date.now(), ttl: Lifetime = settingsCacheTtl) {
       try {
         const entry = JSON.parse(localStorage.getItem(key) || 'null')
         if (
           entry?.version === source.version &&
           entry.path === source.path &&
           entry.channel === source.channel &&
-          Number.isSafeInteger(entry.checked) &&
-          entry.checked <= now &&
-          now - entry.checked < ttl
+          freshCheck(entry.checked, ttl, now)
         )
           return releaseForVersion(source.version, entry.latest, entry.checked)
       } catch {

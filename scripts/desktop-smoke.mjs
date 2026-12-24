@@ -7,6 +7,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 
+// Only called on a disposable WebView profile. First-run paths are exercised
+// separately by onboarding-smoke so the other suites can test ordinary launches.
+export async function seedProfile(page, project) {
+  await page.locator('.layout').waitFor({ state: 'attached' })
+  return page.evaluate((cwd) => {
+    if (localStorage.getItem('cf:onboarding') === 'done') return false
+    localStorage.setItem('cf:onboarding', 'done')
+    if (cwd) localStorage.setItem('cf:defaultProject', cwd)
+    return true
+  }, project)
+}
+
+export async function existingProfile(page, project) {
+  if (await seedProfile(page, project)) await page.reload()
+}
+
 export async function desktopSmoke(run) {
   mkdirSync('.qa', { recursive: true })
   const profile = mkdtempSync(join(tmpdir(), 'ccg-ui-'))
@@ -71,6 +87,7 @@ export async function desktopSmoke(run) {
     page.on('console', (m) => {
       if (['error', 'warning'].includes(m.type())) console.log('console', m.text().slice(0, 260))
     })
+    await existingProfile(page, cwd)
     await run({ page, screenshot, cwd, profile, env })
     assert.equal(errors.length, 0)
     console.log('UI smoke checks complete.')

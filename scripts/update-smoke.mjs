@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
+import { existingProfile } from './desktop-smoke.mjs'
 
 if (process.platform !== 'win32') throw Error('This test requires Windows PowerShell and WebView2.')
 const app = process.argv[2]
@@ -222,16 +223,14 @@ async function checkSettings(page, compiled) {
     await verify(latest, count)
   }
 
-  await page.locator('header .history-button').waitFor()
-  assert.equal(await page.locator('.composer').count(), 0, 'Expected global history only')
   // Stub just the version lookup. Local version discovery and updates still use
   // the real Rust bridge and the disposable CLI above.
-  await page.evaluate((latest) => {
+  await page.addInitScript((latest) => {
     const original = window.fetch
-    const endpoint = window.__TAURI_INTERNALS__.convertFileSrc('check_cli_update', 'ipc')
     window.lookups = []
     window.available = latest
     window.fetch = async (url, init) => {
+      const endpoint = window.__TAURI_INTERNALS__?.convertFileSrc('check_cli_update', 'ipc')
       if (String(url) !== endpoint) return original(url, init)
       window.lookups.push(JSON.parse(init.body))
       // Hold the manual lookup while WebView renders its busy state, including
@@ -246,6 +245,9 @@ async function checkSettings(page, compiled) {
       })
     }
   }, latest)
+  await existingProfile(page)
+  await page.locator('header .history-button').waitFor()
+  assert.equal(await page.locator('.composer').count(), 0, 'Expected global history only')
   if (process.argv.includes('--english')) await page.setViewportSize({ width: 520, height: 800 })
   await open()
   await settings

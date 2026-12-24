@@ -114,8 +114,8 @@ await desktopSmoke(async ({ page, screenshot }) => {
           const number = el.querySelector('.number').getBoundingClientRect()
           const remove = el.querySelector('.remove')?.getBoundingClientRect()
           return (
-            Math.abs(number.left + number.width / 2 - card.right) < 1 &&
-            Math.abs(number.top + number.height / 2 - card.top) < 1 &&
+            Math.abs(number.left + number.width / 2 - (card.right - 4)) < 1 &&
+            Math.abs(number.top + number.height / 2 - (card.top + 4)) < 1 &&
             number.top >= el.parentElement.getBoundingClientRect().top - 1 &&
             (!el.nextElementSibling ||
               number.right <= el.nextElementSibling.getBoundingClientRect().left) &&

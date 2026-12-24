@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { existingProfile } from './desktop-smoke.mjs'
 
 if (process.platform !== 'win32') throw Error('This test requires Windows and WebView2.')
 const exe = process.argv[2]
@@ -150,6 +151,7 @@ async function launch(check, hidden = false) {
       'The release app page did not appear',
     )
     page.setDefaultTimeout(10000)
+    await existingProfile(page)
     page.on('pageerror', (error) => errors.push(error.message))
     const history = page.locator('.history')
     const folder = (name) => history.locator('.project .folder').filter({ hasText: name })

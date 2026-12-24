@@ -46,6 +46,9 @@
   import UpdateMeter from './UpdateMeter.svelte'
   import { kernel } from '../kernel.svelte'
   import { appUpdate } from '../appUpdate.svelte'
+  import { dailyUpdates } from '../dailyUpdates.svelte'
+  import { onboarding } from '../onboarding.svelte'
+  import SetupRow from './SetupRow.svelte'
   import { chatWidth, messageSize } from '../appearance.svelte'
   import { desktop, ui, t } from '../session.svelte'
 
@@ -125,6 +128,18 @@
   {label}
 {/snippet}
 
+{#snippet product(name: string, available: boolean)}
+  <span class="product">
+    {name}
+    {#if available}<span class="unread-dot" aria-hidden="true"></span>{/if}
+  </span>
+{/snippet}
+
+{#if onboarding.connection}
+  <div class="settings-list">
+    <SetupRow resume />
+  </div>
+{/if}
 <h2>{t('界面', 'Interface')}</h2>
 <div class="settings-list">
   <div class="settings-row">
@@ -169,16 +184,9 @@
   <div class="settings-row default-project">
     <div>
       <div class="settings-label">{t('默认项目文件夹', 'Default project folder')}</div>
-      {#if app.defaultProject}
-        <div class="settings-note ellipsis" title={app.defaultProject}>{app.defaultProject}</div>
-      {:else}
-        <div class="settings-note">
-          {t(
-            '沿用当前项目，未打开项目时选择文件夹。',
-            'Use the current project or choose a folder if none is open.',
-          )}
-        </div>
-      {/if}
+      <div class="settings-note ellipsis" title={app.defaultProject}>
+        {app.defaultProject || '~/.ccg/default-workspace'}
+      </div>
       {#if folderError}
         <div class="settings-note" role="alert">
           {t('无法设置默认文件夹。', 'Could not set the default folder.')}
@@ -186,7 +194,7 @@
       {/if}
     </div>
     <div class="menu-controls">
-      {#if app.defaultProject}
+      {#if app.customProject}
         <button
           class="icon"
           title={resetFolder}
@@ -199,7 +207,7 @@
       {/if}
       <button class="settings-action" disabled={choosingFolder} onclick={() => changeFolder()}>
         <FolderOpen size={15} />
-        {app.defaultProject ? t('更改', 'Change') : t('选择文件夹', 'Choose folder')}
+        {t('更改', 'Change')}
       </button>
     </div>
   </div>
@@ -243,7 +251,7 @@
 <div class="settings-list">
   <div class="settings-row ccg">
     <div class="ccg-name">
-      CCG
+      {@render product('CCG', dailyUpdates.ccg)}
       <span class="ccg-version ellipsis">v{version}</span>
     </div>
     <button
@@ -325,7 +333,7 @@
   </div>
   <div class="settings-row kernel">
     <div class="kernel-name">
-      Claude Code
+      {@render product('Claude Code', dailyUpdates.cli)}
       <span class="kernel-version ellipsis" title={kernel.info?.path}>
         {kernel.info?.version.replace(/\s*\(Claude Code\)$/i, '') ||
           (kernel.missing ? t('未检测到', 'Not found') : kernel.reading ? '…' : '')}
@@ -411,6 +419,11 @@
   }
   .ccg-detail + .ccg-auto {
     box-shadow: inset 0 1px var(--line);
+  }
+  .product {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .ccg-name,
   .kernel-name {

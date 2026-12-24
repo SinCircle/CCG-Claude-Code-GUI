@@ -112,7 +112,7 @@
         />
       </button>
       <span class="corner">
-        <span class="number" aria-hidden="true">{i + 1}</span>
+        <span class="number" aria-hidden="true"><span>{i + 1}</span></span>
         {#if onremove && !locked}
           <button
             class="remove"
@@ -141,7 +141,8 @@
 <style>
   .strip {
     /* Leave the overhanging badges inside the scrollport, including the last one. */
-    --corner-space: 14px;
+    --inset: 4px;
+    --corner-space: calc(14px - var(--inset));
     --fade: 22px;
     display: flex;
     gap: var(--corner-space);
@@ -177,7 +178,7 @@
   }
   .previews {
     --thumb-height: clamp(64px, 11vh, 84px);
-    margin: -8px 5px 11px;
+    margin: calc(6px - var(--corner-space)) 5px 11px;
   }
   .images {
     --thumb-height: clamp(80px, 14vh, 110px);
@@ -218,8 +219,8 @@
   }
   .corner {
     position: absolute;
-    top: 0;
-    right: 0;
+    top: var(--inset);
+    right: var(--inset);
     translate: 50% -50%;
     display: grid;
     place-items: center;
@@ -241,11 +242,17 @@
   }
   .number {
     width: 100%;
-    text-align: center;
-    font: 500 11px/20px var(--sans);
-    font-variant-numeric: tabular-nums;
-    padding: 0 4px;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    font: 500 11px/1 var(--sans);
+    font-variant-numeric: lining-nums tabular-nums;
+    padding-inline: 3px;
     opacity: calc(1 - var(--show-remove, 0));
+  }
+  .number span {
+    /* Center the digits themselves, without the font's descender space. */
+    text-box: trim-both cap alphabetic;
   }
   .remove {
     width: 100%;

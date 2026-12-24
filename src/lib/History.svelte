@@ -20,6 +20,8 @@
   import { disclose, trackReorder } from './motion'
   import Sidebar from './Sidebar.svelte'
   import { ui, t } from './session.svelte'
+  import { dailyUpdates } from './dailyUpdates.svelte'
+  import { onboarding } from './onboarding.svelte'
   const app = $derived(ui.app)
   import { historyRows, historyPage } from './historyRows'
   import { dragSession } from './sessionDrag'
@@ -448,7 +450,12 @@
   </div>
   <footer>
     <button class="settings-link" aria-keyshortcuts="Control+," onclick={() => app.show('settings')}>
-      <Settings size={16} />{t('设置', 'Settings')}<kbd>Ctrl ,</kbd>
+      <Settings size={16} />{t('设置', 'Settings')}
+      {#if dailyUpdates.available || onboarding.instructions || onboarding.connection}
+        <span class="unread-dot" role="img" aria-label={t('有待处理的设置', 'Settings need attention')}
+        ></span>
+      {/if}
+      <kbd>Ctrl ,</kbd>
     </button>
   </footer>
 </Sidebar>

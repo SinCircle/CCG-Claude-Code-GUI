@@ -3,6 +3,26 @@ use std::time::SystemTime;
 
 const ID: &str = "01234567-89ab-4cde-a012-abcdef012345";
 
+#[test]
+fn first_run_update_preserves_the_unopened_destination() {
+    for args in [
+        vec!["--global"],
+        vec!["--new", "first project"],
+        vec!["--cwd", "测试", "--continue"],
+        vec!["--resume", ID],
+        vec!["--resume", "session title"],
+        vec!["--resume"],
+    ] {
+        let original = parse_at(args.into_iter().map(String::from), Path::new(r"D:\start"));
+        let expected = (original.mode, original.cwd.clone(), original.id.clone());
+        let next = parse_at(original.into_args().into_iter(), Path::new(r"C:\other"));
+        assert_eq!((next.mode, next.id), (expected.0, expected.2));
+        if next.mode != "global" {
+            assert_eq!(next.cwd, expected.1);
+        }
+    }
+}
+
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {

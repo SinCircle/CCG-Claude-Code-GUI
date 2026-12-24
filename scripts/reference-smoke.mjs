@@ -76,7 +76,8 @@ try {
                   folder +
                   '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。\n\n' +
                   '`D:\\Download`、`./资料`、`./README`、`D:\\Download`。\n\n' +
-                  '来源：(https://example.org/notice/2/840/view)\n\n' +
+                  '来源：([https://example.org/notice/2/840/view](https://example.org/notice/2/840/view))，同页还有其他版本。\n\n' +
+                  '原文：(https://example.org/notice/2/840/view)，同页还有其他版本。\n\n' +
                   '| 文件 | 版本 |\n| --- | --- |\n' +
                   decks.map((path, i) => '| `' + path + '` | ' + i + ' |').join('\n'),
               },
@@ -219,7 +220,16 @@ try {
   // Leave room for the globe alone. It must move with the URL, even when
   // the URL itself needs more than one line.
   const web = prose.locator('a.file-link')
+  assert.equal(await web.count(), 1)
   assert.equal(await web.innerText(), 'https://example.org/notice/2/840/view')
+  assert.equal(await web.getAttribute('href'), await web.innerText())
+  assert.equal(await web.locator('.lucide-globe').count(), 1)
+  const plain = prose.locator('p').filter({ hasText: '原文：' })
+  assert.equal(await plain.locator('a,button,svg').count(), 0)
+  assert.equal(
+    await plain.innerText(),
+    '原文：(https://example.org/notice/2/840/view)，同页还有其他版本。',
+  )
   const wrapped = await web.evaluate((link) => {
     const paragraph = link.closest('p')
     const range = document.createRange()
@@ -502,6 +512,27 @@ try {
     const files = Array.from({ length: 12 }, () => ({ ...app.draft.files[0] }))
     app.draft = { files, text: files.map((_, i) => '[Image #' + (i + 1) + ']').join('') }
   })
+  const corners = previews.locator('.corner')
+  await corners.nth(11).waitFor()
+  const aligned = await corners.evaluateAll((badges) =>
+    badges.every((badge) => {
+      const rect = badge.getBoundingClientRect()
+      const frame = badge.closest('.file').getBoundingClientRect()
+      const cx = rect.left + rect.width / 2
+      const cy = rect.top + rect.height / 2
+      return (
+        Math.abs(frame.right - cx - 4) < 1 &&
+        Math.abs(cy - frame.top - 4) < 1 &&
+        ['.number span', '.remove svg'].every((selector) => {
+          const box = badge.querySelector(selector).getBoundingClientRect()
+          return (
+            Math.abs(cx - box.left - box.width / 2) < 1 && Math.abs(cy - box.top - box.height / 2) < 1
+          )
+        })
+      )
+    }),
+  )
+  assert.ok(aligned, 'The image index and remove glyph must share one inset center')
   const card = previews.locator('.file').nth(7)
   await card.locator('.thumb').focus()
   await card.evaluate(async (node) => {

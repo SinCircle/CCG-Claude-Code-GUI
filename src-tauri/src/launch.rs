@@ -4,6 +4,7 @@ use std::{
     ffi::OsStr,
     hash::{DefaultHasher, Hash, Hasher},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -14,6 +15,25 @@ use windows_sys::Win32::{
         TH32CS_SNAPPROCESS,
     },
 };
+
+// Only the built-in folder can be provisioned. Never recreate a missing
+// user-selected directory or change Claude's trust decision for it.
+fn workspace_at(home: &Path, create: bool) -> Result<PathBuf, &'static str> {
+    if !home.is_absolute() {
+        return Err("invalid_path");
+    }
+    let path = home.join(".ccg").join("default-workspace");
+    if create {
+        std::fs::create_dir_all(&path).map_err(|_| "write_failed")?;
+    }
+    Ok(path)
+}
+
+#[tauri::command(async)]
+pub fn default_workspace(create: bool) -> Result<PathBuf, &'static str> {
+    let home = std::env::var_os("USERPROFILE").ok_or("invalid_path")?;
+    workspace_at(Path::new(&home), create)
+}
 
 // The plugin uses the application identifier for its Windows mutex. Explicit
 // WebView2 profiles (including the GUI tests) must not control the user's app.
@@ -123,6 +143,19 @@ fn is_shell(exe: &[u16]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_workspace_is_lazy_and_preserves_existing_files() {
+        let home = tempfile::tempdir().unwrap();
+        let path = workspace_at(home.path(), false).unwrap();
+        assert_eq!(path, home.path().join(".ccg").join("default-workspace"));
+        assert!(!path.exists());
+        assert_eq!(workspace_at(home.path(), true).unwrap(), path);
+        std::fs::write(path.join("note"), "keep").unwrap();
+        workspace_at(home.path(), true).unwrap();
+        assert_eq!(std::fs::read_to_string(path.join("note")).unwrap(), "keep");
+        assert!(workspace_at(Path::new("."), true).is_err());
+    }
 
     #[test]
     fn isolated_profiles_do_not_forward_to_the_default_window() {

@@ -136,6 +136,7 @@ pub(super) fn launch(
     hash: &str,
     cwd: Option<&str>,
     session: Option<&str>,
+    pending_startup: bool,
 ) -> Result<(), &'static str> {
     // Deny concurrent replacement while verifying and creating the process.
     let _image = fs::File::options()
@@ -146,12 +147,16 @@ pub(super) fn launch(
     if portable::file_hash(exe).as_deref() != Some(hash) {
         return Err("verify");
     }
-    let args = startup_args(cwd, session);
+    let mut command = Command::new(exe);
+    if pending_startup {
+        command.args(crate::history::launch_args().into_args());
+    } else {
+        command.args(startup_args(cwd, session));
+    }
     let window = app.get_webview_window("main").ok_or("restart_failed")?;
     let state = WindowState::capture(window.hwnd().map_err(|_| "restart_failed")?.0)?;
     let json = serde_json::to_string(&state).map_err(|_| "restart_failed")?;
-    Command::new(exe)
-        .args(args)
+    command
         .env(WINDOW, json)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()

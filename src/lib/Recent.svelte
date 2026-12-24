@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { disclose, showMark } from './motion'
   import RunIcon from './RunIcon.svelte'
-  import { MessageSquare, ChevronRight, FolderOpen } from 'lucide-svelte'
+  import { MessageSquare, ChevronRight, FolderOpen, SquarePen } from 'lucide-svelte'
   import { ui, desktop, t } from './session.svelte'
   const app = $derived(ui.app)
   import { basename, normalize } from './claude'
@@ -16,6 +16,7 @@
       : all.filter((s) => normalize(s.cwd) === normalize(app.cwd)),
   )
   const global = $derived(landing ? !app.scope : local.length === 0)
+  const home = $derived(landing && global)
   const rows = $derived((global ? all : local).slice(0, 3))
   function stamp(u: number) {
     const diff = Math.max(0, Date.now() - u),
@@ -37,7 +38,21 @@
 </script>
 
 <div class="center">
-  {#if !app.booting}<img src={mark} alt="Claude" use:showMark />{/if}
+  {#if home}
+    <h1>
+      {#if !app.booting}<img src={mark} alt="" use:showMark />{/if}CCG
+    </h1>
+    <div class="actions">
+      <button class="primary" onclick={() => app.newChat()}>
+        <SquarePen size={16} />{t('新建会话', 'New chat')}
+      </button>
+      <button class="secondary open-project" onclick={() => app.pick()}>
+        <FolderOpen size={16} />{t('打开项目', 'Open project')}
+      </button>
+    </div>
+  {:else if !app.booting}
+    <img src={mark} alt="Claude" use:showMark />
+  {/if}
   {#if rows.length}
     <div class="recent" out:disclose={!ui.retiring}>
       <div class="row head">
@@ -73,11 +88,9 @@
       {/each}
     </div>
   {/if}
-  {#if landing}
-    <button class="open-project" onclick={() => (app.scope ? app.enter(app.scope) : app.pick())}>
-      <FolderOpen size={15} />{app.scope
-        ? t('在当前项目新建会话', 'New chat in this project')
-        : t('打开项目文件夹', 'Open a project folder')}
+  {#if landing && app.scope}
+    <button class="open-project" onclick={() => app.enter(app.scope)}>
+      <FolderOpen size={15} />{t('在当前项目新建会话', 'New chat in this project')}
     </button>
   {/if}
 </div>
@@ -102,10 +115,32 @@
     user-select: none;
     -webkit-user-drag: none;
   }
+  h1 {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 32px;
+    font-weight: var(--heading-weight);
+    line-height: 1.2;
+    letter-spacing: -0.035em;
+  }
+  h1 img {
+    width: 38px;
+    height: 38px;
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+    width: min(314px, 100%);
+    gap: 10px;
+  }
+  .actions button {
+    min-height: 40px;
+  }
   .recent {
     width: 100%;
   }
-  .open-project {
+  .center > .open-project {
     color: var(--muted);
     font-size: 13px;
     padding: 6px 10px;

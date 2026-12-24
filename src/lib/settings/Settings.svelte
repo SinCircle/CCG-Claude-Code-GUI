@@ -13,6 +13,8 @@
     X,
   } from 'lucide-svelte'
   import { t, ui } from '../session.svelte'
+  import { dailyUpdates } from '../dailyUpdates.svelte'
+  import { onboarding } from '../onboarding.svelte'
   import { surface } from '../motion'
   import Toast from '../Toast.svelte'
   import Sidebar from '../Sidebar.svelte'
@@ -42,7 +44,7 @@
       icon: Info,
       title: t('关于', 'About'),
       terms:
-        'CCG 关于 版本 第三方 许可 项目主页 仓库 反馈 问题 建议 about version licenses notices GitHub repository star issue bugs suggestions feedback',
+        'CCG 关于 版本 首次启动引导 重新运行 安装 配置 第三方 许可 项目主页 仓库 反馈 问题 建议 about version setup OOBE onboarding first run licenses notices GitHub repository star issue bugs suggestions feedback',
     },
     {
       id: 'mcp',
@@ -145,7 +147,7 @@
 {#if saved}
   <Toast kind="success" message={t('已保存', 'Saved')} />
 {/if}
-<div class="settings" transition:surface|global={'dialog'}>
+<div class="settings" inert={onboarding.active} transition:surface|global={'dialog'}>
   <Sidebar
     bind:this={sidebar}
     label={t('设置', 'Settings')}
@@ -169,6 +171,9 @@
               onclick={() => select(page.id)}
             >
               <page.icon size={16} /><span>{page.title}</span>
+              {#if (page.id === 'general' && (dailyUpdates.available || onboarding.connection)) || (page.id === 'instructions' && onboarding.instructions)}
+                <span class="unread-dot" aria-hidden="true"></span>
+              {/if}
             </button>
           {/each}
         </div>
@@ -203,6 +208,9 @@
 </div>
 
 <style>
+  .settings[inert] {
+    visibility: hidden;
+  }
   .settings {
     position: fixed;
     inset: 48px 0 0;
@@ -222,6 +230,7 @@
     padding: 6px 10px;
   }
   .section-link {
+    position: relative;
     justify-content: flex-start;
     padding: 0 10px;
     gap: 10px;
@@ -380,8 +389,13 @@
   }
   @media (max-width: 699px) {
     .legend,
-    .section-link span {
+    .section-link span:not(.unread-dot) {
       display: none;
+    }
+    .section-link .unread-dot {
+      position: absolute;
+      top: 4px;
+      right: 4px;
     }
     .section-link {
       justify-content: center;

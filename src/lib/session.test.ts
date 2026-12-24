@@ -62,8 +62,10 @@ it('uses the saved default only for new chats without an explicit project', asyn
   await ui.app.openLaunch({ mode: 'new', cwd: 'D:/Explicit' })
   expect(ui.app.cwd).toBe('D:/Explicit')
   ui.app.defaultProject = ''
+  vi.mocked(invoke).mockResolvedValueOnce('C:/Users/user/.ccg/default-workspace')
   await ui.app.newChat()
-  expect(ui.app.cwd).toBe('D:/Explicit')
+  expect(invoke).toHaveBeenCalledWith('default_workspace', { create: true })
+  expect(ui.app.cwd).toBe('C:/Users/user/.ccg/default-workspace')
 })
 
 it('asks for a folder if the default goes missing and never silently starts elsewhere', async () => {

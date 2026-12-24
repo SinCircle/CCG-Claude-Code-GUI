@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
+import { existingProfile } from './desktop-smoke.mjs'
 
 if (process.platform !== 'win32') throw Error('This test requires Windows PowerShell and WebView2.')
 const app = resolve(process.argv[2] || 'src-tauri/target/release/ccg.exe')
@@ -76,6 +77,7 @@ public class LandingCLI {
   public static void Main(string[] args) {
     const string version = "${version}";
     if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine(version); return; }
+    if (Array.IndexOf(args, "auth") >= 0) return;
     var model = Array.IndexOf(args, "--safe-mode") >= 0 ? "landing-model" : "project-model";
     var json = new JavaScriptSerializer();
     var root = AppDomain.CurrentDomain.BaseDirectory;
@@ -158,20 +160,6 @@ try {
   await prepare()
   child = spawn(app, ['--global'], { cwd: launch, env, windowsHide: true, stdio: 'ignore' })
   await once(child, 'spawn')
-  // No debugging connection, focus event or input can trigger this first handshake.
-  const initial = await waitFor(async () => {
-    assert.equal(child.exitCode, null, 'The isolated instance exited early')
-    return (await traces()).find((t) => t.requests.includes('get_settings'))
-  }, 'No CLI settings request on the untouched global history page')
-  assert.deepEqual(initial.requests.slice(0, 2), ['initialize', 'get_settings'])
-  assert.notEqual(initial.cwd.toLowerCase(), launch.toLowerCase())
-  assert.notEqual(initial.cwd.toLowerCase(), project.toLowerCase())
-  assert.ok(initial.args.includes('--safe-mode'))
-  assert.ok(initial.args.includes('--no-session-persistence'))
-  assert.equal(initial.args[initial.args.indexOf('--setting-sources') + 1], 'user')
-  assert.equal(initial.args[initial.args.indexOf('--tools') + 1], '')
-  assert.ok(!initial.args.includes('--resume'))
-
   browser = await waitFor(async () => {
     const file = join(profile, 'EBWebView', 'DevToolsActivePort')
     const [port, route] = (await readFile(file, 'utf8').catch(() => '')).trim().split(/\r?\n/)
@@ -187,6 +175,21 @@ try {
     'No CCG page',
   )
   page.setDefaultTimeout(10000)
+  await existingProfile(page)
+  // Wait for the handshake without any focus event or user input.
+  const initial = await waitFor(async () => {
+    assert.equal(child.exitCode, null, 'The isolated instance exited early')
+    return (await traces()).find((t) => t.requests.includes('get_settings'))
+  }, 'No CLI settings request on the untouched global history page')
+  assert.deepEqual(initial.requests.slice(0, 2), ['initialize', 'get_settings'])
+  assert.notEqual(initial.cwd.toLowerCase(), launch.toLowerCase())
+  assert.notEqual(initial.cwd.toLowerCase(), project.toLowerCase())
+  assert.ok(initial.args.includes('--safe-mode'))
+  assert.ok(initial.args.includes('--no-session-persistence'))
+  assert.equal(initial.args[initial.args.indexOf('--setting-sources') + 1], 'user')
+  assert.equal(initial.args[initial.args.indexOf('--tools') + 1], '')
+  assert.ok(!initial.args.includes('--resume'))
+
   const recent = page.locator('.landing .recent-item').filter({ hasText: 'Landing test' })
   await recent.waitFor()
   assert.equal(await page.locator('.composer, dialog[open], .settings').count(), 0)

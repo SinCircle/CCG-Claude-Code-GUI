@@ -42,7 +42,7 @@ afterEach(() => {
   vi.resetModules()
 })
 
-it('stays offline by default, allows a forced refresh and only installs the selected release once', async () => {
+it('never polls in the background by default and only installs the selected release once', async () => {
   const { updater, invoke, store } = await fixture()
   updater.start(idle)
   await vi.advanceTimersByTimeAsync(interval * 2)
@@ -67,18 +67,55 @@ it('stays offline by default, allows a forced refresh and only installs the sele
   expect(invoke.mock.calls).toEqual([check, check, download, install, restart])
 })
 
-it('uses the cached result only for the same version and the remainder of the 12-hour interval', async () => {
+it('keeps a daily offer across restarts past 12 hours, but never across version changes', async () => {
   const { updater, invoke, store } = await fixture()
-  store.set(cache, JSON.stringify({ version, latest, checked: Date.now() - interval + 2 }))
+  vi.setSystemTime(new Date(2026, 5, 1, 15))
+  store.set(cache, JSON.stringify({ version, latest, checked: Date.now() - interval - 1 }))
   const stop = updater.start(idle)
+  await updater.check('daily')
   expect(updater.release?.available).toBe(true)
-  await vi.advanceTimersByTimeAsync(2)
-  expect(updater.release).toBeUndefined()
   stop()
   store.set(cache, JSON.stringify({ version: '0.0.0', latest, checked: Date.now() }))
   updater.start(idle)
   expect(updater.release).toBeUndefined()
   expect(invoke).not.toHaveBeenCalled()
+})
+
+it('uses local midnight for daily checks and shares the in-flight request with setup and Settings', async () => {
+  const { updater, invoke } = await fixture()
+  vi.setSystemTime(new Date(2026, 5, 1, 23, 59))
+  invoke.mockResolvedValueOnce(current).mockResolvedValueOnce(update).mockResolvedValueOnce(current)
+  updater.start(idle)
+  const setup = updater.check('cached')
+  await updater.check('daily')
+  expect(updater.release?.available).toBe(false)
+  await setup
+  await updater.check('daily')
+  expect(invoke.mock.calls).toEqual([check])
+  await vi.advanceTimersByTimeAsync(60_000)
+  await updater.check('daily')
+  await updater.check('cached')
+  expect(invoke.mock.calls).toEqual([check, check])
+  expect(updater.release?.available).toBe(true)
+  await vi.advanceTimersByTimeAsync(interval)
+  await updater.check('daily')
+  expect(updater.release?.available).toBe(true)
+  expect(invoke.mock.calls).toEqual([check, check])
+  await updater.check('cached')
+  expect(invoke.mock.calls).toEqual([check, check, check])
+  expect(updater.release?.available).toBe(false)
+})
+
+it('does not retry an offline welcome check on entry but keeps manual checks available', async () => {
+  const { updater, invoke } = await fixture()
+  invoke.mockRejectedValueOnce('network').mockResolvedValueOnce(current)
+  updater.start(idle)
+  await updater.check('daily')
+  await updater.check('daily')
+  expect(invoke.mock.calls).toEqual([check])
+  await updater.check()
+  expect(invoke.mock.calls).toEqual([check, check])
+  expect(updater.error).toBeUndefined()
 })
 
 it('tracks transfer bytes per attempt and discards late progress after failure or completion', async () => {
@@ -257,6 +294,9 @@ it('leaves an installed update for manual relaunch if restart fails', async () =
   expect(updater.committing).toBe(false)
   await vi.advanceTimersByTimeAsync(interval * 2)
   expect(invoke.mock.calls).toEqual([check, download, install, restart])
+  await Promise.all([updater.restart(), updater.restart()])
+  expect(invoke.mock.calls).toEqual([check, download, install, restart, restart])
+  expect(updater.error).toBeUndefined()
 })
 
 it('cancels a deferred automatic install when the switch is turned off', async () => {

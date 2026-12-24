@@ -8,6 +8,7 @@ import { createServer } from 'vite'
 const dir = '.qa/portable0429'
 
 function mockDesktop({ scenario, mode }) {
+  localStorage.setItem('cf:onboarding', 'done')
   const callbacks = []
   let installed = scenario !== 'missing'
   let onEvent
@@ -35,6 +36,8 @@ function mockDesktop({ scenario, mode }) {
           return args.handler
         case 'launch_args':
           return { mode, cwd: 'D:\\demo' }
+        case 'default_workspace':
+          return 'D:\\demo'
         case 'take_launches':
         case 'list_sessions':
           return []
@@ -147,8 +150,9 @@ async function run(browser, base, zh, scenario) {
   if (scenario === 'unreadable') {
     // Failure to read a local version is not evidence that the CLI is absent.
     await button.filter({ hasText: /重试|retry/i }).waitFor()
+    const reads = await page.evaluate(() => window.fixture.reads)
     await button.click()
-    await page.waitForFunction(() => window.fixture.reads === 2)
+    await page.waitForFunction((reads) => window.fixture.reads === reads + 1, reads)
     assert.deepEqual(await calls(), [])
     assert.deepEqual(await page.evaluate(() => window.fixture.updates), [])
   } else if (scenario === 'installed') {

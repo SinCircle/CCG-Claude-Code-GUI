@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright-core'
+import { existingProfile } from './desktop-smoke.mjs'
 
 if (process.platform !== 'win32') throw Error('Requires Windows PowerShell and WebView2.')
 const exe = resolve(process.argv[2] || 'src-tauri/target/release/ccg.exe')
@@ -93,6 +94,7 @@ public class PermissionCLI {
   public static void Main(string[] args) {
     const string version = "9.9.123";
     if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine(version); return; }
+    if (Array.IndexOf(args, "auth") >= 0) return;
     var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid() + ".trace");
     int flag = Array.IndexOf(args, "--permission-mode");
     var mode = flag < 0 ? Environment.GetEnvironmentVariable("CCG_MOCK_MODE") : args[flag + 1];
@@ -287,6 +289,7 @@ async function launch(mode, run, folder = project) {
       'No CCG page',
     )
     page.setDefaultTimeout(10000)
+    await existingProfile(page, project)
     const errors = []
     page.on('pageerror', (error) => errors.push(error.message))
     await run(page)

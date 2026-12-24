@@ -107,6 +107,9 @@ export function createParser(zh: boolean) {
   const plain = new Renderer()
   return new Marked(markedCjkFriendly(), {
     gfm: true,
+    // GFM can consume adjacent Chinese prose or the next Markdown link
+    // as part of a bare URL. Leave both forms of autolink in the text.
+    tokenizer: { url: () => undefined, autolink: () => undefined },
     hooks: { preprocess: repairFences },
     extensions: [math('inline'), math('block')],
     walkTokens(token) {
@@ -145,14 +148,15 @@ export function createParser(zh: boolean) {
         }
         return html + render(token.text.slice(cursor))
       },
-      link({ tokens, href }) {
+      link({ tokens, href, raw }) {
         if (insideLink) return this.parser.parseInline(tokens)
         insideLink = true
         try {
           const text = this.parser.parseInline(tokens)
           const ref = fileReference(href, true)
           if (ref) return fileButton(ref, { labelHtml: text })
-          if (!/^https?:\/\//i.test(href)) return text
+          // Marked also sends [label][reference] here. Only [label](url) is clickable.
+          if (!raw.endsWith(')') || !/^https?:\/\//i.test(href) || !text.trim()) return text
           return '<a href="' + escape(href) + '" rel="noreferrer noopener">' + text + '</a>'
         } finally {
           insideLink = false

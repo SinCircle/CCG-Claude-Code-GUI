@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { invokeUpdate, type UpdateProgress } from './updateProgress'
+import { freshCheck, settingsCacheTtl } from './releaseCheck'
 import {
   cachedRelease,
   installedVersion,
@@ -51,6 +52,8 @@ class Kernel {
   checkFailed = $state(false)
   release = $state.raw<Release>()
   private generation = 0
+  private lookup?: Promise<CliInfo | undefined>
+  private detected?: number
   private resetFeedback?: number
   result = $state<keyof typeof messages | ''>('')
   get message() {
@@ -70,31 +73,60 @@ class Kernel {
       this.release?.available === false
     )
   }
-  markMissing() {
-    if (this.updating) return
+  private invalidate() {
     this.generation++
     this.checking = this.checkFailed = false
-    this.info = this.release = undefined
-    this.missing = true
+    this.detected = this.release = undefined
     this.result = ''
   }
-  async refresh(check: 'none' | 'cached' | 'force' = 'none') {
-    if (this.reading || this.updating || this.checking) return
-    if (check === 'cached' && this.info && this.release && cachedRelease(this.info)) return
+  markMissing() {
+    if (this.updating) return
+    this.invalidate()
+    this.info = undefined
+    this.missing = true
+  }
+  // A new launcher can report its version before a probe of the old one
+  // returns. Keep the channel and offer only for the same installation.
+  recordLanding(path: string, version: string) {
+    if (this.info?.path === path && installedVersion(this.info) === installedVersion({ path, version }))
+      return
+    this.invalidate()
+    this.info = { path, version }
+  }
+  async refresh(check: 'none' | 'daily' | 'cached' | 'force' = 'none') {
+    if (this.updating || this.checking) return
+    const ttl = check === 'cached' ? settingsCacheTtl : 'today'
+    if (
+      (check === 'cached' || check === 'daily') &&
+      this.info &&
+      this.release &&
+      freshCheck(this.release.checked, ttl)
+    )
+      return
+    // A foreground event can race the first-run detection or the Settings
+    // page. Share the local lookup without losing a pending version check.
+    const info =
+      check === 'daily' && this.info && this.detected && freshCheck(this.detected, 'today')
+        ? this.info
+        : await (this.lookup ??= this.detect())
+    if (!info || this.info !== info || this.checking || this.updating) return
+    this.release = cachedRelease(info, Date.now(), ttl)
+    if (check === 'force' || (check !== 'none' && !this.release)) {
+      this.result = ''
+      void this.check(info)
+    }
+  }
+  private async detect() {
     this.reading = true
     try {
       const info = await invoke<CliInfo>('cli_info')
       if (!info.version || !info.path) throw Error()
-      if (info.version !== this.info?.version || info.path !== this.info?.path || check === 'force')
-        this.result = ''
+      if (info.version !== this.info?.version || info.path !== this.info?.path) this.result = ''
       this.missing = false
       this.info = info
-      this.release = cachedRelease(info)
+      this.detected = Date.now()
       this.checkFailed = false
-      if (check === 'force' || (check === 'cached' && !this.release)) {
-        this.result = ''
-        void this.check(info)
-      }
+      return info
     } catch (e) {
       if (e === 'missing') this.markMissing()
       else {
@@ -105,6 +137,7 @@ class Kernel {
         this.result = e === 'timeout' ? 'timeout' : 'verify'
       }
     } finally {
+      this.lookup = undefined
       this.reading = false
     }
   }

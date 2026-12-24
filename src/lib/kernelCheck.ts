@@ -1,4 +1,4 @@
-import { releaseCache, releaseForVersion, type Release } from './releaseCheck'
+import { releaseCache, releaseForVersion, type Lifetime, type Release } from './releaseCheck'
 
 export type { Release }
 export type CliInfo = { path: string; version: string; channel?: 'latest' | 'stable' | null }
@@ -16,8 +16,8 @@ function cliCache(info: CliInfo) {
   return releaseCache(key, { version: installedVersion(info), path: info.path, channel: info.channel })
 }
 
-export function cachedRelease(info: CliInfo, now = Date.now()): Release | undefined {
-  if (info.channel) return cliCache(info).read(now)
+export function cachedRelease(info: CliInfo, now = Date.now(), ttl?: Lifetime): Release | undefined {
+  if (info.channel) return cliCache(info).read(now, ttl)
 }
 
 export function saveRelease(info: CliInfo, release?: Release) {

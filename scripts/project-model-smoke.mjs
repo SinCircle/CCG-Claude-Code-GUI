@@ -9,6 +9,8 @@ const a = { cwd: 'D:\\Projects\\Alpha', model: 'provider/alpha', effort: 'high' 
 const b = { cwd: 'D:\\Projects\\Beta', model: 'provider/beta', effort: 'low' }
 
 function mockDesktop({ a, b, folders, useDefaults }) {
+  localStorage.setItem('cf:onboarding', 'done')
+  const workspace = 'C:\\Users\\Mock\\.ccg\\default-workspace'
   const events = {}
   const callbacks = []
   const queue = []
@@ -65,11 +67,13 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           return b.cwd
         case 'is_project_folder':
           fixture.probes.push(args.path)
-          return args.path === a.cwd || args.path === b.cwd
+          return args.path === a.cwd || args.path === b.cwd || args.path === workspace
         case 'cli_trust':
           return cwd !== fixture.untrusted
         case 'launch_args':
           return { mode: folders ? 'new' : 'global', cwd: a.cwd }
+        case 'default_workspace':
+          return workspace
         case 'take_launches':
           return queue.splice(0)
         case 'list_sessions':
@@ -86,6 +90,7 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           if (cwd) {
             fixture.starts++
             fixture.launches.push({
+              cwd,
               model: args.model,
               permission: args.permission,
               effort: args.effort,
@@ -247,6 +252,14 @@ async function run(browser, base, folders, useDefaults) {
       'Switching changed CLI settings',
     )
     if (!folders && !useDefaults) {
+      // The first global new chat changes projects. Verify inheritance
+      // between two fresh chats in the same default workspace.
+      const previous = await page.evaluate(() => window.fixture.starts)
+      await page.keyboard.press('Control+n')
+      await page.waitForFunction((n) => window.fixture.starts > n, previous)
+      await picker.waitFor()
+      const workspace = 'C:\\Users\\Mock\\.ccg\\default-workspace'
+      assert.equal(await page.evaluate(() => window.fixture.launches.at(-1).cwd), workspace)
       const starts = await page.evaluate(async () => {
         const { ui } = await import('/src/lib/session.svelte.ts')
         await ui.app.configure('permission', 'plan')
@@ -257,6 +270,7 @@ async function run(browser, base, folders, useDefaults) {
       await page.waitForFunction((n) => window.fixture.starts > n, starts)
       await picker.waitFor()
       assert.deepEqual(await page.evaluate(() => window.fixture.launches.at(-1)), {
+        cwd: workspace,
         model: b.model,
         permission: 'plan',
         effort: 'max',

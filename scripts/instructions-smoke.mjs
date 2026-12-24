@@ -6,8 +6,10 @@ import { createServer } from 'vite'
 
 const project = 'C:\\Work\\Current project'
 const config = 'D:\\Custom profile\\个人配置'
+const workspace = 'C:\\Users\\Mock\\.ccg\\default-workspace'
 
-function desktop({ project, config }) {
+function desktop({ project, config, workspace }) {
+  localStorage.setItem('cf:onboarding', 'done')
   const events = {}
   const callbacks = []
   const test = (window.fixture = { copies: [], starts: [], turns: [], files: [], prepared: [] })
@@ -71,6 +73,10 @@ function desktop({ project, config }) {
           return true
         case 'launch_args':
           return { mode: 'new', cwd: project }
+        case 'default_workspace':
+          return workspace
+        case 'is_project_folder':
+          return args.path === project || args.path === workspace
         case 'read_session':
         case 'take_launches':
         case 'list_sessions':
@@ -103,7 +109,7 @@ function desktop({ project, config }) {
           if (test.rejectFolder) throw 'invalid_path'
           return config
         case 'cli_trust':
-          return args.cwd === project
+          return args.cwd === project || args.cwd === workspace
         case 'start_cli':
           test.starts.push(args)
           reply(args.generation, 'ccg-init')
@@ -131,7 +137,7 @@ try {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
-  await page.addInitScript(desktop, { project, config })
+  await page.addInitScript(desktop, { project, config, workspace })
   await page.goto(base)
   const draft = 'Keep this draft in the original project'
   const editor = page.locator('.composer textarea')
@@ -385,14 +391,17 @@ try {
   assert.equal((await fixture()).turns.length, 1)
   await pen.click()
   await page.waitForFunction(() => window.fixture.starts.length === 4)
+  assert.equal((await fixture()).starts.at(-1).cwd, workspace)
   assert.deepEqual((await fixture()).starts.at(-1).promptKeys, [])
   assert.deepEqual((await fixture()).files, [])
-  await page.evaluate(async (cwd) => {
+  // The original folder stays open when a new chat uses the default workspace.
+  const restored = await page.evaluate(async (cwd) => {
     const { ui } = await import('/src/lib/session.svelte.ts')
     await ui.app.enter(cwd, { id: 'same-chat', cwd, title: 'Test', updated: Date.now() })
+    return { cwd: ui.app.cwd, id: ui.app.id, promptKeys: [...ui.app.promptKeys] }
   }, project)
-  await page.waitForFunction(() => window.fixture.starts.length === 5)
-  assert.deepEqual((await fixture()).starts.at(-1).promptKeys, ['user/Notes.md'])
+  assert.deepEqual(restored, { cwd: project, id: 'same-chat', promptKeys: ['user/Notes.md'] })
+  assert.equal((await fixture()).starts.length, 4)
   assert.equal(await trigger.locator('.roll-out').count(), 0)
   await page.setViewportSize({ width: 1060, height: 760 })
   await page.emulateMedia({ colorScheme: 'light' })
@@ -403,7 +412,7 @@ try {
   await picker.getByText('Clear all').click()
   await checkRoll('ex1', '')
   await editor.click()
-  await page.waitForFunction(() => window.fixture.starts.length === 6)
+  await page.waitForFunction(() => window.fixture.starts.length === 5)
   assert.deepEqual((await fixture()).starts.at(-1).promptKeys, [])
   assert.equal((await fixture()).starts.at(-1).resume, 'same-chat')
   assert.equal((await fixture()).turns.length, 1)

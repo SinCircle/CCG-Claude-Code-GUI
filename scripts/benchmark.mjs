@@ -1,7 +1,9 @@
 // node scripts/benchmark.mjs [path-to-custom-protocol-build]
 // Windows only. Real, read-only sessions; no prompts, clicks, keystrokes or snapshots.
-// Each sample uses a fresh WebView2 data folder. OS disk caches are not flushed.
+// Each sample uses a dedicated WebView2 profile with onboarding already complete.
+// The preparation launch is not timed. OS disk caches are not flushed.
 import { chromium } from 'playwright-core'
+import { seedProfile } from './desktop-smoke.mjs'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { copyFile, mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
@@ -87,9 +89,9 @@ async function observe(page, mode) {
   )
 }
 
-async function sample(mode, n) {
+async function sample(mode, n, prepare = false) {
   const profile = join(scratch, `${mode}-${n}`)
-  await mkdir(profile)
+  if (prepare) await mkdir(profile)
   const env = {
     ...process.env,
     WEBVIEW2_USER_DATA_FOLDER: profile,
@@ -120,6 +122,7 @@ async function sample(mode, n) {
       if (!page) await sleep(6)
     }
     if (!page) throw Error('Missing embedded release page. Build with --features custom-protocol.')
+    if (prepare) return await seedProfile(page)
     const metrics = await observe(page, mode)
     const nav = metrics.origin - start
     const result = {
@@ -190,7 +193,10 @@ try {
   await copyFile(source, exe)
   const samples = []
   for (let n = 1; n <= 3; n++) {
-    for (const mode of ['global', 'new']) samples.push(await sample(mode, n))
+    for (const mode of ['global', 'new']) {
+      await sample(mode, n, true)
+      samples.push(await sample(mode, n))
+    }
   }
   for (const mode of ['global', 'new']) {
     const rows = samples.filter((s) => s.mode === mode)

@@ -31,6 +31,26 @@ pub struct Launch {
     id: Option<String>,
 }
 
+impl Launch {
+    // A first-run update can precede the initial navigation. Forward only
+    // that parsed destination, including relative paths resolved at startup.
+    pub(crate) fn into_args(self) -> Vec<String> {
+        if self.mode == "global" {
+            return vec!["--global".into()];
+        }
+        let mut args = vec!["--cwd".into(), self.cwd];
+        match self.mode {
+            "continue" => args.push("--continue".into()),
+            "resume" => {
+                args.push("--resume".into());
+                args.extend(self.id);
+            }
+            _ => {}
+        }
+        args
+    }
+}
+
 #[tauri::command]
 pub fn launch_args() -> Launch {
     let mut args = env::args_os()

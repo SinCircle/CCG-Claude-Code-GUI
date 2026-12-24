@@ -98,6 +98,37 @@ it('only installs on explicit request after a missing launcher, with a single re
   expect(kernel.current).toBe(true)
 })
 
+it('shares detection with setup and keeps verified daily offers until local midnight', async () => {
+  const { kernel, invoke } = await fixture()
+  vi.setSystemTime(new Date(2026, 5, 1, 8))
+  invoke.mockResolvedValueOnce(info).mockResolvedValueOnce('2.1.10')
+  await Promise.all([kernel.refresh(), kernel.refresh('daily'), kernel.refresh('cached')])
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual(['cli_info', 'check_cli_update'])
+  expect(kernel.release?.available).toBe(true)
+  await vi.advanceTimersByTimeAsync(15 * 3_600_000)
+  await kernel.refresh('daily')
+  expect(invoke).toHaveBeenCalledTimes(2)
+  invoke.mockResolvedValueOnce(info).mockResolvedValueOnce('2.1.9')
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  await kernel.refresh('daily')
+  expect(invoke).toHaveBeenCalledTimes(4)
+  expect(kernel.release?.available).toBe(false)
+})
+
+it('restores only matching same-day CLI offers and still refreshes after ten minutes in Settings', async () => {
+  const { kernel, invoke } = await fixture()
+  vi.setSystemTime(new Date(2026, 5, 1, 18))
+  saveRelease(info, releaseFor(info, '2.1.10', Date.now() - 15 * 3_600_000))
+  invoke.mockResolvedValueOnce(info)
+  await kernel.refresh('daily')
+  expect(kernel.release?.available).toBe(true)
+  expect(invoke.mock.calls).toEqual([['cli_info']])
+  invoke.mockResolvedValueOnce(info).mockRejectedValueOnce('network')
+  await kernel.refresh('cached')
+  expect(kernel.release).toBeUndefined()
+  expect(kernel.checkFailed).toBe(true)
+})
+
 it('rechecks a launcher installed elsewhere and never overwrites an unreadable installation', async () => {
   const { kernel, invoke } = await fixture()
   kernel.markMissing()
@@ -163,4 +194,21 @@ it('coalesces pending checks and ignores a late response after a successful upda
   expect(cachedRelease(info)).toBeUndefined()
   await kernel.update()
   expect(invoke).toHaveBeenCalledTimes(3)
+})
+
+it('keeps an offer for a matching landing CLI but discards a stale response for another installation', async () => {
+  const { kernel, invoke } = await fixture()
+  invoke.mockResolvedValueOnce(info).mockResolvedValueOnce('2.1.10')
+  await kernel.refresh('daily')
+  kernel.recordLanding(info.path, '2.1.9')
+  expect(kernel.release?.available).toBe(true)
+  let done!: (value: string) => void
+  const delayed = new Promise<string>((resolve) => (done = resolve))
+  invoke.mockResolvedValueOnce(info).mockReturnValueOnce(delayed)
+  await kernel.refresh('force')
+  kernel.recordLanding('D:/Tools/claude.exe', '2.1.11')
+  done('2.1.10')
+  await delayed
+  expect(kernel.checking).toBe(false)
+  expect(kernel.release).toBeUndefined()
 })

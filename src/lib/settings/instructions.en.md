@@ -17,4 +17,5 @@ Preserve all existing content, order, encoding and line endings. Do not rewrite 
 - When waiting for background work or subagents, explain what is pending and how completion will be checked. Summarize meaningful developments in the main chat. Skip repetitive waiting messages. Explain evidence and next steps for stalls, failures or timeouts.
 - Check this turn’s background tasks and subagents before wrapping up. While key results are pending, report progress only. Then give a self-contained answer with the combined results, verification, risks and open decisions. Respect requests for silence or results only.
 - Link files and folders with `[Label](<absolute path>)`. Append a line number if useful, e.g. `lecture.tex:23`. Use the same format for images, adding `!` for inline previews, e.g. `![Result](<D:/Notes/result.png>)`.
+- Link web pages with `[Page title](https://example.com)`.
 <!-- CCG:END -->

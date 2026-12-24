@@ -224,6 +224,29 @@ pub(super) fn version(path: &Path) -> Result<String, String> {
     Ok(version.to_owned())
 }
 
+// Let the CLI resolve stored sign-ins and managed authentication itself.
+// Use the same bounded hidden job as --version, and never forward its output.
+pub(crate) fn authenticated() -> Result<bool, String> {
+    let Ok(path) = claude_path() else {
+        return Ok(false);
+    };
+    if !env::var_os("USERPROFILE")
+        .is_some_and(|p| Path::new(&p).is_absolute() && Path::new(&p).is_dir())
+    {
+        return Err("auth_failed".into());
+    }
+    let mut command = Command::new(path);
+    command.args(["--setting-sources", "user", "auth", "status"]);
+    let (ok, stdout, _) = run(&mut command, 12, None).map_err(|_| "auth_failed")?;
+    if ok {
+        return Ok(true);
+    }
+    match serde_json::from_str::<Value>(&stdout) {
+        Ok(auth) if auth["loggedIn"] == false || auth["authMethod"] == "none" => Ok(false),
+        _ => Err("auth_failed".into()),
+    }
+}
+
 const INSTALL: &str = include_str!("update/install.ps1");
 
 fn installer(channel: &str) -> Result<Command, String> {

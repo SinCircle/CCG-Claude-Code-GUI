@@ -6,6 +6,9 @@
   import { trackReferenceSelection } from './lib/ReferenceIcon.svelte'
   import { fileDrops } from './lib/fileDrop'
   import { appUpdate } from './lib/appUpdate.svelte'
+  import { dailyUpdates } from './lib/dailyUpdates.svelte'
+  import { onboarding } from './lib/onboarding.svelte'
+  import Welcome from './lib/Welcome.svelte'
   import { surface } from './lib/motion'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import {
@@ -23,6 +26,9 @@
   import { ui, t, desktop, historyIsDrawer } from './lib/session.svelte'
   import { kernel } from './lib/kernel.svelte'
   const app = $derived(ui.app)
+  const firstRun = desktop && onboarding.firstRun ? onboarding.start() : undefined
+  let configuring = $state(false)
+  let welcome = $state.raw<ReturnType<typeof Welcome>>()
   import { basename, normalize } from './lib/claude'
   import History from './lib/History.svelte'
   import Recent from './lib/Recent.svelte'
@@ -34,7 +40,10 @@
   let settingsPage = $state.raw<ReturnType<typeof Settings>>()
   const settings = $derived(app.panel === 'settings')
   const updatePrompt = $derived(appUpdate.phase === 'prompt')
-  const restartBlocked = $derived(ui.blocksRestart || !!settingsPage?.blocksRestart())
+  const canExitSetup = $derived(
+    onboarding.active && onboarding.entry !== 'startup' && !updatePrompt && !!welcome?.canLeave(),
+  )
+  const restartBlocked = $derived(configuring || ui.blocksRestart || !!settingsPage?.blocksRestart())
   $effect(() => {
     if (!appUpdate.waiting) return
     // Track only changes between occupied and idle, not task progress ticks.
@@ -54,7 +63,7 @@
   import ImageViewer from './lib/ImageViewer.svelte'
   import { resumeLaunches } from './lib/session.svelte'
   $effect(() => {
-    if (!app.panel) resumeLaunches()
+    if (!app.panel && !onboarding.active) resumeLaunches()
   })
   const osTheme = matchMedia('(prefers-color-scheme:dark)')
   let dark = $state(osTheme.matches)
@@ -94,7 +103,8 @@
   })
   const sideLabel = $derived(app.side ? t('收起侧栏', 'Close panel') : t('侧聊', 'Side chat'))
   function openLink(event: MouseEvent) {
-    if (!(event.target instanceof Element) || event.defaultPrevented || app.panel) return
+    if (!(event.target instanceof Element) || event.defaultPrevented || app.panel || onboarding.active)
+      return
     const link = event.target.closest<HTMLElement>('.file-link[data-file-path]')?.dataset
     if (link?.filePath) app.openDocument(link.filePath, Number(link.fileLine) || undefined)
   }
@@ -163,6 +173,7 @@
           zh: app.lang === 'zh',
           notifications: app.notifications,
           blocked:
+            onboarding.active ||
             updatePrompt ||
             appUpdate.committing ||
             !!app.panel ||
@@ -182,18 +193,27 @@
     const stopUpdates = desktop
       ? appUpdate.start({
           blocked: () => restartBlocked,
-          context: () => ui.restartContext,
+          context: () => (firstRun && app.booting ? { pendingStartup: true } : ui.restartContext),
         })
       : undefined
     const drop = fileDrops()
-    const drops = win?.onDragDropEvent(({ payload }) => void drop(payload))
+    const drops = win?.onDragDropEvent(({ payload }) => {
+      if (!onboarding.active) void drop(payload)
+    })
     const menu = desktop
       ? listen<string>('tray-action', ({ payload }) => {
           if (payload === 'notifications') {
             app.setNotifications(!app.notifications)
             return
           }
-          if (app.panel || app.view === 'native' || app.rewindPending || app.booting) return
+          if (
+            app.panel ||
+            onboarding.active ||
+            app.view === 'native' ||
+            app.rewindPending ||
+            app.booting
+          )
+            return
           if (payload === 'new') void app.newChat()
           if (payload === 'search') searchChats()
           if (payload === 'settings') app.show('settings')
@@ -206,12 +226,21 @@
     }
     if (win) void refreshMaximized().catch(() => {})
     const unlisten = win?.onResized(refreshMaximized)
-    app.boot().catch((e) => {
-      app.fail(e)
-      app.loading = false
-      app.booting = false
-    })
+    let stopDaily: (() => void) | undefined
+    let disposed = false
+    app
+      .boot(firstRun)
+      .catch((e) => {
+        app.fail(e)
+        app.loading = false
+        app.booting = false
+      })
+      .finally(() => {
+        if (desktop && !disposed) stopDaily = dailyUpdates.start()
+      })
     return () => {
+      disposed = true
+      stopDaily?.()
       stopUpdates?.()
       osTheme.removeEventListener('change', update)
       void unlisten?.then((f) => f())
@@ -220,6 +249,14 @@
     }
   })
   function shortcuts(e: KeyboardEvent) {
+    if (onboarding.active) {
+      if (canExitSetup && e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
+        e.preventDefault()
+        onboarding.finish()
+      }
+      if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) e.preventDefault()
+      return
+    }
     if (updatePrompt || appUpdate.committing || e.isComposing || e.defaultPrevented || e.keyCode === 229)
       return
     if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) {
@@ -279,13 +316,23 @@
 <div
   class="layout"
   inert={appUpdate.committing}
-  class:invisible={app.booting}
+  class:invisible={app.booting && !onboarding.active}
   class:withHistory={history}
   class:overlay
   class:config={settings}
 >
   <header data-tauri-drag-region>
-    {#if settings}
+    {#if onboarding.active}
+      {#if onboarding.entry === 'startup'}
+        <button class="language" onclick={() => app.setLang(app.lang === 'zh' ? 'en' : 'zh')}>
+          {t('English', '简体中文')}
+        </button>
+      {:else}
+        <button class="back exit-setup" disabled={!canExitSetup} onclick={() => onboarding.finish()}>
+          <ArrowLeft size={16} />{t('返回设置', 'Back to settings')}
+        </button>
+      {/if}
+    {:else if settings}
       <div class="settings-top" data-tauri-drag-region>
         <button class="back" onclick={() => settingsPage?.close()}>
           <ArrowLeft size={16} />{t('返回应用', 'Back to app')}
@@ -334,7 +381,7 @@
       {/if}
     {/if}
     <div class="drag" data-tauri-drag-region></div>
-    {#if !settings && app.view === 'chat'}
+    {#if !settings && !onboarding.active && app.view === 'chat'}
       <button
         class="icon side-button"
         aria-expanded={!!app.side}
@@ -376,7 +423,7 @@
       {@const Native = component.default}<Native />
     {:catch e}<p>{String(e)}</p>{/await}
   {:else}
-    <main inert={settings}>
+    <main inert={settings || onboarding.active}>
       {#if history}
         {#if overlay}<button
             class="scrim"
@@ -400,6 +447,9 @@
   {/if}
   {#if settings}
     <Settings bind:this={settingsPage} />
+  {/if}
+  {#if onboarding.active}
+    <Welcome bind:this={welcome} bind:configuring />
   {/if}
 </div>
 {#if app.panel && !settings}{#key app.panel}<Dialog />{/key}{/if}
@@ -431,11 +481,13 @@
     {/snippet}
   </Modal>
 {/if}
-<ContextMenu />
-<ImageViewer />
-{#if app.error && !app.panel}
+{#if !onboarding.active}
+  <ContextMenu />
+  <ImageViewer />
+{/if}
+{#if app.error && !app.panel && !onboarding.active}
   <Toast kind="error" message={app.error} close={() => (app.error = '')} />
-{:else if app.setupHint && kernel.missing && !kernel.updating && !app.panel}
+{:else if app.setupHint && kernel.missing && !kernel.updating && !app.panel && !onboarding.active}
   <Toast
     kind="setup"
     message={t('未检测到 Claude Code', 'Claude Code not found')}
@@ -448,6 +500,12 @@
 {/if}
 
 <style>
+  .language {
+    margin-left: 12px;
+    padding: 6px 10px;
+    color: var(--muted);
+    font: var(--ui-font);
+  }
   .update-note {
     margin: 6px 0 0;
     font: var(--ui-font);

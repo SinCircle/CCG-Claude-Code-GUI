@@ -1,13 +1,19 @@
 import { invoke } from '@tauri-apps/api/core'
 import { version } from '../../package.json'
-import { releaseCache, releaseForVersion, settingsCacheTtl, type Release } from './releaseCheck'
+import {
+  freshCheck,
+  releaseCache,
+  releaseForVersion,
+  settingsCacheTtl,
+  type Release,
+} from './releaseCheck'
 import { invokeUpdate, type UpdateProgress } from './updateProgress'
 
 const preference = 'cf:ccgAutoUpdate'
 const interval = 12 * 60 * 60 * 1000
 const retryDelays = [60_000, 5 * 60_000, 15 * 60_000]
 const idleDelay = 5 * 60 * 1000
-const cache = releaseCache('cf:ccgUpdateCheck', { version }, interval)
+const cache = releaseCache('cf:ccgUpdateCheck', { version })
 type Result = Pick<Release, 'latest' | 'available'>
 const messages = {
   network: [
@@ -39,7 +45,7 @@ const messages = {
 
 type RestartGuard = {
   blocked: () => boolean
-  context: () => { cwd?: string; sessionId?: string }
+  context: () => { cwd?: string; sessionId?: string; pendingStartup?: boolean }
 }
 
 // The download stays with the native process. Only a confirmed or idle
@@ -58,6 +64,8 @@ class AppUpdate {
   private retries = 0
   private guard?: RestartGuard
   private timer?: number
+  private checking?: Promise<void>
+  private lastAttempt?: number
 
   get committing() {
     return this.phase === 'installing' || this.phase === 'restarting'
@@ -76,7 +84,7 @@ class AppUpdate {
     } catch {
       this.automatic = false
     }
-    this.release = cache.read()
+    this.release = cache.read(Date.now(), this.automatic ? interval : 'today')
     this.resume()
     return () => {
       this.guard = undefined
@@ -98,14 +106,15 @@ class AppUpdate {
 
   private resume() {
     if (!this.guard || this.phase !== 'idle' || this.installed) return
-    if (this.automatic && !this.release) void this.check()
+    if (this.automatic && (!this.release || !freshCheck(this.release.checked, interval)))
+      void this.check()
     else if (this.automatic && this.release?.available) void this.download()
     else this.schedule()
   }
 
   private schedule(delay = interval) {
     clearTimeout(this.timer)
-    if (!this.guard || this.installed || (!this.release && !this.automatic && !this.limitedUntil)) return
+    if (!this.guard || this.installed || (!this.automatic && !this.limitedUntil)) return
     const due =
       this.limitedUntil || (this.release ? this.release.checked + interval : Date.now() + delay)
     this.timer = window.setTimeout(
@@ -121,12 +130,25 @@ class AppUpdate {
     )
   }
 
-  async check(mode: 'cached' | 'force' = 'force') {
+  async check(mode: 'daily' | 'cached' | 'force' = 'force') {
+    if (this.checking) return this.checking
     if (this.phase !== 'idle' || this.installed || this.limitedUntil) return
-    if (mode === 'cached' && this.release) {
-      const age = Date.now() - this.release.checked
-      if (age >= 0 && age < settingsCacheTtl) return
-    }
+    // The first foreground event can immediately follow a failed welcome check.
+    if (mode === 'daily' && this.lastAttempt && freshCheck(this.lastAttempt, 'today')) return
+    if (
+      mode !== 'force' &&
+      this.release &&
+      freshCheck(this.release.checked, mode === 'daily' ? 'today' : settingsCacheTtl)
+    )
+      return
+    this.lastAttempt = Date.now()
+    this.checking = this.query().finally(() => {
+      this.checking = undefined
+    })
+    return this.checking
+  }
+
+  private async query() {
     clearTimeout(this.timer)
     this.phase = 'checking'
     this.error = undefined
@@ -208,10 +230,16 @@ class AppUpdate {
       this.phase = 'prompt'
       return
     }
-    this.phase = 'restarting'
     this.release = undefined
+    await this.restart()
+  }
+
+  async restart() {
+    if (!this.guard || !this.installed || this.phase === 'restarting') return
+    this.phase = 'restarting'
+    this.error = undefined
     try {
-      await invoke('restart_ccg', { expectedVersion, ...this.guard.context() })
+      await invoke('restart_ccg', { expectedVersion: this.installed, ...this.guard.context() })
     } catch {
       this.error = messages.restart_failed
       this.phase = 'idle'

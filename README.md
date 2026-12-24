@@ -24,8 +24,8 @@
 CCG 是免安装的 Windows x64 客户端，运行需要 Microsoft Edge WebView2 Runtime。程序直接调用本机的 Claude Code，沿用现有账户、模型配置和会话历史。
 
 1. 下载 [ccg.exe](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest/download/ccg.exe)，双击运行。SHA-256 校验值见[发布说明](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest)。
-2. CCG 自动连接本机 Claude Code。未检测到时，按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 打开设置，在「Claude Code」一行选择「一键安装」。
-3. 从历史记录恢复会话，或选择项目目录并新建会话。
+2. 首次启动时，按引导检查 CCG 更新、安装和配置 Claude Code。已有的安装和配置会自动跳过。
+3. 在开始页新建会话、打开项目或继续最近的会话。未指定项目时，默认使用 `%USERPROFILE%\.ccg\default-workspace`。
 
 > 关闭窗口后，后台任务继续运行。要退出程序，请右击系统托盘中的 CCG 图标，选择「完全退出」。
 
@@ -43,9 +43,9 @@ CCG 是免安装的 Windows x64 客户端，运行需要 Microsoft Edge WebView2
 
 </details>
 
-## 0.4.63 子代理层级与活动状态
+## 0.4.64 首次启动引导与更新提醒
 
-活动栏和右侧面板按层级展示子代理，后台命令单独归类。图片编号移到缩略图右上角，网页链接换行时图标跟随文字。「关于」页新增 GitHub 项目和反馈入口。
+首次打开 CCG 时，可按引导安装和配置 Claude Code，也可从「设置 → 关于」重新运行引导。每天首次打开窗口会检查 CCG 和 Claude Code 更新，有新版本时设置入口显示红点。
 
 [完整更新记录](docs/CHANGELOG.md)
 

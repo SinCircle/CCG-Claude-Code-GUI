@@ -255,13 +255,21 @@ pub fn restart_ccg(
     expected_version: String,
     cwd: Option<String>,
     session_id: Option<String>,
+    pending_startup: Option<bool>,
 ) -> Result<(), String> {
     if !PORTABLE {
         return Err("unsupported".into());
     }
     let mut phase = UPDATE.try_lock().map_err(|_| "busy")?;
     let (exe, hash) = phase.installed(&expected_version)?;
-    restart::launch(&app, exe, hash, cwd.as_deref(), session_id.as_deref())?;
+    restart::launch(
+        &app,
+        exe,
+        hash,
+        cwd.as_deref(),
+        session_id.as_deref(),
+        pending_startup.unwrap_or(false),
+    )?;
     *phase = Phase::Restarting;
     Ok(())
 }
