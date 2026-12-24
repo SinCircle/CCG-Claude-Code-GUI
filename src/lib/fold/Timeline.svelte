@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { timeMarkers } from '../appPreferences.svelte'
   import { mainShortcut } from '../composer-keys'
   import { mentions } from '../mentions'
   import { disclose, foldTargets, foldTurn } from '../motion'
@@ -106,10 +107,10 @@
   )
   // An edit hides the tail. The last visible historical tool is never live.
   const liveGroup = $derived(liveGroupFor(rows, busy && !editing))
-  const dividers = $derived(embedded ? undefined : timeDividers(rows, start))
+  const dividers = $derived(embedded ? undefined : timeDividers(rows, start, timeMarkers.value))
   let today = $state.raw(new Date())
   $effect(() => {
-    if (embedded) return
+    if (embedded || timeMarkers.value === 'off') return
     let timer: number
     function refreshDate() {
       window.clearTimeout(timer)

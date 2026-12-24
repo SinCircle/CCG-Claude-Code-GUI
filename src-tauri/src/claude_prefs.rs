@@ -1,4 +1,5 @@
 //! Narrow edits to Claude settings without exposing the full configuration to the UI.
+pub mod options;
 pub mod provider;
 
 use crate::settings::files;

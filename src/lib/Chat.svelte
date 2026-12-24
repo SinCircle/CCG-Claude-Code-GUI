@@ -1,6 +1,6 @@
 <script lang="ts">
   import { promptLabel } from './mentions'
-  import { chatWidth, messageSize } from './appearance.svelte'
+  import { chatWidth, messageSize } from './appPreferences.svelte'
   import { onMount, tick } from 'svelte'
   import { ArrowDown, X } from 'lucide-svelte'
   import { ui, t } from './session.svelte'

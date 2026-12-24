@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest'
+import { axisLimit, boundaries, summarize, type UsageDay } from './usage'
+
+const dates = boundaries(new Date(2026, 0, 2, 23, 59))
+const empty = (): UsageDay => ({ sessions: [], messages: {}, tools: 0, models: [] })
+
+describe('Claude usage', () => {
+  it('covers 90 local dates including today across a year boundary', () => {
+    expect(dates).toHaveLength(91)
+    expect(dates[89]).toBe(new Date(2026, 0, 2).getTime())
+    expect(dates[90]).toBe(new Date(2026, 0, 3).getTime())
+    expect(dates[83]).toBe(new Date(2025, 11, 27).getTime())
+    expect(dates.every((time, i) => !i || time > dates[i - 1])).toBe(true)
+  })
+
+  it('deduplicates sessions across days and keeps cache counts separate', () => {
+    const days = Array.from({ length: 90 }, empty)
+    const model = { model: 'chat', input: 44, output: 11, cacheWrite: 9, cacheRead: 100 }
+    days[82] = { ...empty(), messages: { [dates[82]]: 12 }, sessions: [55] }
+    days[83] = { sessions: [0, 1], messages: { [dates[83]]: 2 }, tools: 5, models: [model] }
+    days[89] = {
+      sessions: [0, 8],
+      messages: { [new Date(2026, 0, 2, 22, 30).getTime()]: 1 },
+      tools: 1,
+      models: [model, { ...model, model: 'other' }],
+    }
+    const week = summarize(days, dates, 7)
+    expect(week.trend).toHaveLength(7)
+    expect(week.trend[0]).toEqual({ date: dates[83], messages: 2, sessions: 2, tools: 5, tokens: 164 })
+    expect(week.active).toBe(2)
+    expect(week.hours[4][22]).toBe(1)
+    expect(week.hours[5][0]).toBe(2)
+    expect(week.hours.flat().reduce((sum, n) => sum + n, 0)).toBe(3)
+    expect(week.totals).toEqual({ messages: 3, sessions: 3, tools: 6, tokens: 492 })
+    expect(week.tokens).toEqual({ input: 132, output: 33, cacheWrite: 27, cacheRead: 300 })
+    expect(week.models.map((m) => [m.model, m.total])).toEqual([
+      ['chat', 328],
+      ['other', 164],
+    ])
+    expect(summarize(days, dates, 30).totals.messages).toBe(15)
+    expect(summarize(days, dates, 90).totals.sessions).toBe(4)
+  })
+
+  it('keeps empty ranges and tools without model usage legible', () => {
+    const days = Array.from({ length: 90 }, empty)
+    expect(summarize(days, dates, 30).active).toBe(0)
+    days[89].tools = 2
+    expect(summarize(days, dates, 7)).toMatchObject({
+      active: 1,
+      models: [],
+      totals: { tokens: 0, tools: 2 },
+    })
+    for (const n of [0, 1, 5, 11, 1000, 5012345678]) {
+      expect(axisLimit(n)).toBeGreaterThanOrEqual(Math.max(1, n))
+      expect(axisLimit(n) % 2).toBe(0)
+    }
+  })
+})

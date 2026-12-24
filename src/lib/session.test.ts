@@ -528,6 +528,57 @@ it('leaves approvals and the local queue alone when a receipt belongs to a diffe
 
 const session = { id: 'chat', cwd: 'D:/project', title: 'Example', updated: 12 }
 
+it('keeps the first message title and skips the extra title request when disabled', async () => {
+  const app = await chat()
+  const { autoTitle } = await import('./appPreferences.svelte')
+  autoTitle.value = false
+  app.id = ''
+  await app.turn({ text: 'First line\nSecond line', files: [] })
+  expect(app.title).toBe('First line')
+  autoTitle.value = true
+  app.consume({ type: 'system', subtype: 'init', session_id: session.id })
+  expect(app.control).not.toHaveBeenCalledWith(
+    expect.objectContaining({ subtype: 'generate_session_title' }),
+  )
+  app.consume({ type: 'system', subtype: 'session_title_changed', title: 'Manual title' })
+  expect(app.title).toBe('Manual title')
+})
+
+it('drops a title that was still being generated when the option was turned off', async () => {
+  const app = await chat()
+  const { autoTitle } = await import('./appPreferences.svelte')
+  app.id = ''
+  await app.turn({ text: 'Keep this', files: [] })
+  vi.mocked(app.control).mockResolvedValueOnce({ title: 'Too late' })
+  app.consume({ type: 'system', subtype: 'init', session_id: session.id })
+  autoTitle.value = false
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(app.title).toBe('Keep this')
+  expect(app.control).toHaveBeenCalledTimes(1)
+  expect(invoke).not.toHaveBeenCalledWith('assigned_title', expect.anything())
+})
+
+it('sends a silent status-only notification without suppressing unread state or session routing', async () => {
+  vi.mocked(isTauri).mockReturnValue(true)
+  const app = await chat()
+  const { notificationSound } = await import('./appPreferences.svelte')
+  app.setNotificationPreview(false)
+  notificationSound.value = false
+  app.title = 'Private topic'
+  vi.mocked(invoke).mockResolvedValue(false)
+  app.consume({ type: 'system', subtype: 'status', status: 'requesting' })
+  app.consume({ type: 'result', subtype: 'success', result: 'Private answer' })
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith('notify_session', {
+      key: String(app.key),
+      sound: false,
+      title: 'Session complete',
+      body: 'Open the session for details.',
+    }),
+  )
+  expect(app.notice).toBe('done')
+})
+
 it('keeps the first image name local through CLI initialization, reopen and deletion', async () => {
   const app = await chat()
   const store = new Map<string, string>()

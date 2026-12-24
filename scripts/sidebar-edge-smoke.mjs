@@ -64,6 +64,13 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
       const visible = list.getBoundingClientRect()
       const footer = nav.querySelector('footer').getBoundingClientRect()
       const settings = nav.querySelector('.settings-link').getBoundingClientRect()
+      const center = (button) => {
+        const rect = button.getBoundingClientRect()
+        return rect.left + rect.width / 2
+      }
+      const actions = [...nav.querySelectorAll('.heading > button, .project .create')]
+      if (!nav.closest('.overlay')) actions.push(document.querySelector('header .new-chat'))
+      const centers = actions.map(center)
       const range = document.createRange()
       range.selectNodeContents(el)
       const t = range.getBoundingClientRect()
@@ -74,6 +81,7 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
         return [row.getBoundingClientRect().top - prev.getBoundingClientRect().top]
       })
       return {
+        columnOffset: Math.max(...centers) - Math.min(...centers),
         steps,
         height: b.height,
         gap: footer.top - visible.bottom,
@@ -92,6 +100,7 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
       }
     })
     console.log(name, JSON.stringify(bounds))
+    assert.ok(bounds.columnOffset < 1, name + ' sidebar action alignment')
     if (name === 'short' || name === 'bottom' || name === 'collapsed')
       await sidebar.screenshot({ path: '.qa/sidebar-' + name + '.png', scale: 'device' })
     assert.ok(

@@ -24,12 +24,15 @@ function sameDay(a: Date, b: Date) {
   )
 }
 
-// Mark the opening prompt and a new prompt after a pause. Include the prior turn
-// at a page boundary so loading older messages never changes that decision.
-export function timeDividers(rows: readonly TimelineRow[], start = 0) {
+export type TimeMarkerMode = 'off' | 'auto' | 'turn'
+
+export function timeDividers(rows: readonly TimelineRow[], start = 0, mode: TimeMarkerMode = 'auto') {
   const marks = new Map<number, number>()
+  if (mode === 'off') return marks
+  // Auto marks the opening prompt and new prompts after a pause. Include the
+  // prior turn so loading older messages never changes that decision.
   let i = Math.min(start, rows.length)
-  while (i > 0) {
+  while (mode === 'auto' && i > 0) {
     const row = rows[--i]
     if (row.kind === 'user' && !row.steer) break
   }
@@ -47,7 +50,7 @@ export function timeDividers(rows: readonly TimelineRow[], start = 0) {
       if (
         i >= start &&
         row.timestamp != null &&
-        (opening || (end != null && row.timestamp - end >= interval))
+        (mode === 'turn' || opening || (end != null && row.timestamp - end >= interval))
       ) {
         marks.set(row.key, row.timestamp)
       }

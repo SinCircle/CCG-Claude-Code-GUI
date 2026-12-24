@@ -35,7 +35,15 @@
   import ContextMeter from './ContextMeter.svelte'
   import { disclose, surface } from './motion'
   import { anchorMenu } from './anchorMenu'
-  import { basename, modelName, type Attachment, type Model, type Prompt, type Session } from './claude'
+  import {
+    basename,
+    modelName,
+    resolvedName,
+    type Attachment,
+    type Model,
+    type Prompt,
+    type Session,
+  } from './claude'
   import { imageRef, orderImages } from './inlineImages'
   import { imageNames } from './imageNames'
   import References from './References.svelte'
@@ -100,19 +108,6 @@
       ? []
       : picking?.supportedEffortLevels || ['low', 'medium', 'high', 'xhigh', 'max'],
   )
-  function resolvedName(value: string) {
-    return modelName(value).replace(
-      /^claude-([a-z]+)-(\d+)-(\d+)(?:-\d+)?(\[1m\])?$/i,
-      (_, family, major, minor, large) =>
-        family.charAt(0).toUpperCase() +
-        family.slice(1) +
-        ' ' +
-        major +
-        '.' +
-        minor +
-        (large ? ' 1M' : ''),
-    )
-  }
   function named(model: Model) {
     const { resolvedModel, displayName, value } = model
     if (value === 'default') return resolvedModel ? resolvedName(resolvedModel) : t('默认', 'Default')

@@ -222,7 +222,7 @@ fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
             Some(Failure::Unavailable) => {
                 if matches!(client.notifier.Setting(), Ok(NotificationSetting::Enabled)) {
                     // A late failure can arrive after the chime has played.
-                    notice.silent_fallback = true;
+                    notice.sound = false;
                     let _ = super::fallback(&main, notice);
                 }
             }
@@ -231,8 +231,9 @@ fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
     });
 }
 
-fn prepare(notice: &Notice, silent: bool) -> windows::core::Result<ToastNotification> {
-    let toast = ToastNotification::CreateToastNotification(&content(notice, silent)?)?;
+fn prepare(notice: &Notice, chime: bool) -> windows::core::Result<ToastNotification> {
+    let toast =
+        ToastNotification::CreateToastNotification(&content(notice, !notice.sound || chime)?)?;
     toast.SetTag(&tag(&notice.key))?;
     toast.SetGroup(&group())?;
     let _ = toast.SetNotificationMirroring(NotificationMirroring::Disabled);
@@ -264,7 +265,7 @@ fn submit(notifier: &ToastNotifier, toast: &ToastNotification) -> Result<(), Fai
 pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
     let client = acquire(|| Client::new(app.path().app_local_data_dir().ok().as_deref()))?;
     let notifier = &client.notifier;
-    let chime = sound::can_play(APP_ID);
+    let chime = notice.sound && sound::can_play(APP_ID);
     let toast = prepare(notice, chime)?;
     let id = NEXT.with(|next| next.replace(next.get() + 1));
     let target = app.clone();
@@ -370,7 +371,7 @@ mod tests {
             title: wide("CCG · 会话完成"),
             body: wide("A & <action/> 🧪\u{202e}"),
             created: Instant::now(),
-            silent_fallback: false,
+            sound: true,
         };
         Visible {
             id,
@@ -385,7 +386,7 @@ mod tests {
     fn in_memory_toast_lifecycle() {
         let _runtime = Apartment::new().unwrap();
         toast_contains_only_literal_text_and_a_per_session_tag();
-        only_custom_playback_silences_the_shell();
+        muting_and_custom_playback_silence_the_shell();
         out_of_order_clicks_and_failures_resolve_each_delivery_once();
         shutdown_retires_pending_toasts_and_blocks_late_delivery();
     }
@@ -427,8 +428,8 @@ mod tests {
         assert_eq!(toast.Group().unwrap(), group());
     }
 
-    fn only_custom_playback_silences_the_shell() {
-        let original = item(1, "audio");
+    fn muting_and_custom_playback_silence_the_shell() {
+        let mut original = item(1, "audio");
         let system = original.toast.Content().unwrap();
         assert_eq!(
             system
@@ -438,8 +439,14 @@ mod tests {
                 .unwrap(),
             0
         );
-        let custom = prepare(&original.notice, true).unwrap().Content().unwrap();
-        let audio = custom.GetElementsByTagName(h!("audio")).unwrap();
+        assert_silent(prepare(&original.notice, true).unwrap());
+        original.notice.sound = false;
+        assert_silent(prepare(&original.notice, false).unwrap());
+    }
+
+    fn assert_silent(toast: ToastNotification) {
+        let doc = toast.Content().unwrap();
+        let audio = doc.GetElementsByTagName(h!("audio")).unwrap();
         assert_eq!(audio.Length().unwrap(), 1);
         let node = audio.Item(0).unwrap();
         assert_eq!(
@@ -451,7 +458,7 @@ mod tests {
                 .unwrap(),
             "true"
         );
-        assert!(!custom.GetXml().unwrap().to_string().contains("src="));
+        assert!(!doc.GetXml().unwrap().to_string().contains("src="));
     }
 
     fn out_of_order_clicks_and_failures_resolve_each_delivery_once() {
@@ -475,9 +482,9 @@ mod tests {
                 title: wide("CCG"),
                 body: wide("系统通知测试"),
                 created: Instant::now(),
-                silent_fallback: false,
+                sound: false,
             },
-            true,
+            false,
         )
         .unwrap();
         toast.SetSuppressPopup(true).unwrap();

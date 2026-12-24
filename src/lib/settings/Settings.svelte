@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { onMount, untrack, type Snippet } from 'svelte'
   import { MediaQuery } from 'svelte/reactivity'
   import {
     Settings2,
+    SlidersHorizontal,
+    ChartNoAxesColumn,
     Keyboard,
     Server,
     BookOpen,
@@ -23,6 +25,8 @@
   import Shortcuts from './Shortcuts.svelte'
   import Files from './Files.svelte'
   import Mcp from './Mcp.svelte'
+  import Preferences from './Preferences.svelte'
+  import Usage from './Usage.svelte'
 
   const app = $derived(ui.app)
   const pages = $derived([
@@ -31,7 +35,7 @@
       icon: Settings2,
       title: t('通用', 'General'),
       terms:
-        '语言 外观 主题 通知 系统 自动更新 版本 安装 右键 宽度 字号 字体 正文 消息 对话 新会话 默认项目文件夹 默认目录 路径 language theme appearance notifications explorer update cli install windows dark light width size font text new chats default project folder directory path CCG GitHub release version',
+        '界面语言 外观 主题 时间分隔 自动生成会话标题 命名 系统通知 通知声音 提示音 显示通知预览 内容 静音 隐私 自动更新 版本 安装 资源管理器右键菜单 对话宽度 正文字号 字体 消息 新会话 默认项目文件夹 默认目录 路径 language theme appearance system notifications notification sound chime mute show notification previews privacy timestamps time markers session title generate chat titles explorer context menu update cli install windows dark light chat width message text size font new chats default project folder directory path CCG GitHub release version',
     },
     {
       id: 'keys',
@@ -45,6 +49,20 @@
       title: t('关于', 'About'),
       terms:
         'CCG 关于 版本 首次启动引导 重新运行 安装 配置 第三方 许可 项目主页 仓库 反馈 问题 建议 about version setup OOBE onboarding first run licenses notices GitHub repository star issue bugs suggestions feedback',
+    },
+    {
+      id: 'preferences',
+      icon: SlidersHorizontal,
+      title: t('对话偏好', 'Chat preferences'),
+      terms:
+        'Claude Code 偏好设置 回复语言 输出风格 上下文与工具 自动压缩上下文 动态工作流 response language output style outputStyle auto-compact context autoCompactEnabled dynamic workflows enableWorkflows',
+    },
+    {
+      id: 'usage',
+      icon: ChartNoAxesColumn,
+      title: t('使用统计', 'Usage'),
+      terms:
+        '统计 使用量 用量 每日趋势 消息发送时段 活跃会话 工具调用 模型用量 缓存 输入 输出 usage statistics stats activity history tokens cache models tools messages by hour sessions',
     },
     {
       id: 'mcp',
@@ -95,6 +113,7 @@
     return () => clearTimeout(timer)
   })
   let files = $state.raw<ReturnType<typeof Files>>()
+  let preferences = $state.raw<ReturnType<typeof Preferences>>()
   const selected = $derived(pages.find((p) => p.id === current)!)
   const compact = new MediaQuery('(max-width: 699px)')
   const groups = $derived(
@@ -117,6 +136,7 @@
       document.querySelector<HTMLElement>('.section-link[aria-current]')?.focus({ preventScroll: true })
   })
   async function select(page: Page) {
+    if (preferences?.saving()) return
     if (current === page) {
       query = ''
       return
@@ -128,9 +148,10 @@
     area.scrollTop = 0
   }
   export function blocksRestart() {
-    return !!files?.blocksRestart()
+    return !!files?.blocksRestart() || !!preferences?.saving()
   }
   export async function close() {
+    if (preferences?.saving()) return
     if (files && !(await files.canLeave())) return
     app.panel = ''
   }
@@ -185,22 +206,36 @@
   <div class="settings-scroll" class:editing bind:this={area}>
     {#key current}
       <section aria-labelledby="settings-title">
-        {#if !editing}<h1 id="settings-title">{selected.title}</h1>{/if}
-        {#if app.error}
-          <button class="settings-error" onclick={() => (app.error = '')}>
-            {app.error}<X size={15} />
-          </button>
-        {/if}
-        {#if current === 'general'}
-          <General />
-        {:else if current === 'keys'}
-          <Shortcuts />
-        {:else if current === 'about'}
-          <About />
-        {:else if current === 'mcp'}
-          <Mcp />
+        {#snippet heading(actions?: Snippet)}
+          {#if !editing}
+            <div class="page-heading">
+              <h1 id="settings-title">{selected.title}</h1>
+              {@render actions?.()}
+            </div>
+          {/if}
+          {#if app.error}
+            <button class="settings-error" onclick={() => (app.error = '')}>
+              {app.error}<X size={15} />
+            </button>
+          {/if}
+        {/snippet}
+        {#if current === 'usage'}
+          <Usage {heading} />
+        {:else if current === 'preferences'}
+          <Preferences {heading} bind:this={preferences} />
         {:else}
-          <Files kind={current} bind:this={files} bind:editing onsaved={() => (saved = true)} />
+          {@render heading()}
+          {#if current === 'general'}
+            <General />
+          {:else if current === 'keys'}
+            <Shortcuts />
+          {:else if current === 'about'}
+            <About />
+          {:else if current === 'mcp'}
+            <Mcp />
+          {:else}
+            <Files kind={current} bind:this={files} bind:editing onsaved={() => (saved = true)} />
+          {/if}
         {/if}
       </section>
     {/key}
@@ -261,12 +296,20 @@
       transform: translateY(4px);
     }
   }
+  .page-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 26px;
+  }
   h1 {
     font-size: 25px;
     font-weight: 580;
     line-height: 1.35;
     letter-spacing: -0.025em;
-    margin: 0 0 26px;
+    margin: 0;
   }
   .settings-scroll.editing {
     padding-block: 10px 20px;
@@ -411,6 +454,8 @@
     }
     h1 {
       font-size: 22px;
+    }
+    .page-heading {
       margin-bottom: 20px;
     }
   }

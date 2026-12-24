@@ -105,8 +105,24 @@ function subject(value: unknown) {
   return text
 }
 
-export function noticeText({ event, lang, title, cwd, prompt, request, answer, error }: Notice) {
+export function noticeText(
+  { event, lang, title, cwd, prompt, request, answer, error }: Notice,
+  preview = true,
+) {
   const zh = lang === 'zh'
+  if (!preview) {
+    const complete = event === 'done' && !error
+    return {
+      title: complete
+        ? zh
+          ? '会话已完成'
+          : 'Session complete'
+        : zh
+          ? '会话需要操作'
+          : 'Action required',
+      body: zh ? '打开会话查看详情。' : 'Open the session for details.',
+    }
+  }
   const project = fileName(cwd)
   const topic = subject(title) || (event === 'done' && !error && subject(prompt)) || subject(project)
   const session = topic || 'CCG'

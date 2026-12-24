@@ -47,6 +47,12 @@ import {
   type Toolbar,
 } from './preferences'
 import { noticeText } from './noticeText'
+import {
+  autoTitle,
+  notifications,
+  notificationPreview,
+  notificationSound,
+} from './appPreferences.svelte'
 import { recentProjects } from './historyRows'
 import {
   editablePrompt,
@@ -100,7 +106,6 @@ const navigation = $state({
   defaultProject: load('defaultProject'),
   workspace: '',
   theme: load('theme') || 'system',
-  notifications: load('notifications') !== '0',
   foreground: true,
   historyOpen: false,
   historyLoading: false,
@@ -177,7 +182,7 @@ class Workspace {
     this.notice = event
     if (!desktop || !this.notifications) return
     const request = this.approvals[0]?.request
-    const { title, body } = noticeText({
+    const notice = {
       event,
       lang: this.lang,
       title: this.title,
@@ -189,23 +194,27 @@ class Workspace {
         event === 'action' &&
         !request &&
         (this.status === 'off' || turnFailed(this.usage) || !!this.error),
-    })
+    }
     const key = String(this.key)
     const version = this.noticeVersion
     this.delivered = true
     this.delivery = this.delivery
       .then(async () => {
         if (version !== this.noticeVersion || !this.notifications || exiting) return
-        await invoke('notify_session', { title, body, key })
+        const text = noticeText(notice, notificationPreview.value)
+        await invoke('notify_session', { ...text, key, sound: notificationSound.value })
       })
       .catch((e) => console.warn('Session notification unavailable', e))
   }
   get notifications() {
-    return navigation.notifications
+    return notifications.value
   }
   setNotifications(enabled: boolean) {
-    navigation.notifications = enabled
-    save('notifications', enabled ? '1' : '0')
+    notifications.value = enabled
+    if (!enabled) for (const tab of [active, ...parked]) tab.retract()
+  }
+  setNotificationPreview(enabled: boolean) {
+    notificationPreview.value = enabled
     if (!enabled) for (const tab of [active, ...parked]) tab.retract()
   }
   private completeIfIdle(answer: string | undefined) {
@@ -328,8 +337,10 @@ class Workspace {
     const description = this.titleSeed
     const { id, generation, title } = this
     this.titleSeed = ''
+    if (!autoTitle.value) return
     this.naming = true
-    const valid = () => id === this.id && generation === this.generation && this.title === title
+    const valid = () =>
+      autoTitle.value && id === this.id && generation === this.generation && this.title === title
     try {
       // Ask the same CLI to name the session without inserting a chat turn.
       const result = await this.control({ subtype: 'generate_session_title', description })
@@ -1870,7 +1881,8 @@ class Workspace {
     if (!this.title) {
       this.title = (label || prompt.files[0]?.name || '').split(/[\r\n]/, 1)[0].slice(0, 72)
       // The separate CLI title request must not disclose local image names.
-      if (!this.id && !this.fork) this.titleSeed = promptLabel(prompt.text).trim().slice(0, 1000)
+      if (autoTitle.value && !this.id && !this.fork)
+        this.titleSeed = promptLabel(prompt.text).trim().slice(0, 1000)
     }
     this.outgoing.set(uuid, prompt)
     try {

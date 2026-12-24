@@ -57,6 +57,8 @@
     user-select: none;
   }
   .history {
+    --history-gutter: 9px;
+    container-type: inline-size;
     position: absolute;
     inset: 0 auto 0 0;
     z-index: 2;
@@ -83,6 +85,13 @@
     overflow: hidden auto;
     padding: 0 9px 22px;
     overscroll-behavior: contain;
+  }
+  /* Keep the right gutter available for the scrollbar without shifting the rows. */
+  .sidebar.history :global(.items) {
+    padding-inline: var(--history-gutter) 0;
+  }
+  .history :global(.items > *) {
+    max-width: calc(100cqi - 2 * var(--history-gutter));
   }
   .sidebar :global(.sidebar-row) {
     height: var(--row-height);

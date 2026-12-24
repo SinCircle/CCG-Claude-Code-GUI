@@ -27,6 +27,35 @@ export function modelName(value: string) {
   return value.slice(value.lastIndexOf('/') + 1).trim() || value
 }
 
+export function resolvedName(value: string) {
+  return modelName(value).replace(
+    /^claude-([a-z]+)-(\d+)-(\d+)(?:-\d+)?(\[1m\])?$/i,
+    (_, family, major, minor, large) =>
+      family.charAt(0).toUpperCase() +
+      family.slice(1) +
+      ' ' +
+      major +
+      '.' +
+      minor +
+      (large ? ' 1M' : ''),
+  )
+}
+
+// Keep distinct providers and dated versions distinguishable in a single list.
+export function modelLabels(entries: Map<string, string>) {
+  const labels = new Map<string, string>()
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const [id, name] of entries) {
+    const label = resolvedName(name || id)
+    if (seen.has(label)) duplicates.add(label)
+    seen.add(label)
+    labels.set(id, label)
+  }
+  for (const [id, label] of labels) if (duplicates.has(label)) labels.set(id, id)
+  return labels
+}
+
 // The same Skill payload is synthetic in the CLI stream and meta on disk.
 // Classify the envelope, never a title or phrase the user can also type.
 export function internalPrompt(event: any): boolean {

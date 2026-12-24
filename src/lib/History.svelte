@@ -496,10 +496,15 @@
     font: 11px var(--sans);
     color: var(--subtle);
   }
+  .heading,
+  .items {
+    --status-width: 24px;
+    --action-inset: calc(var(--history-action-center) - 1px - var(--status-width) / 2);
+  }
   .heading {
     font-size: 12px;
     justify-content: space-between;
-    padding: 0 13px 7px 11px;
+    padding: 0 var(--action-inset) 7px 11px;
     flex: none;
   }
   .scope {
@@ -514,14 +519,13 @@
     max-width: 50%;
   }
   .heading button {
-    height: 24px;
-    min-width: 24px;
+    height: var(--status-width);
+    min-width: var(--status-width);
     color: var(--muted);
     font-size: 12px;
   }
   .items {
-    --status-width: 24px;
-    --status-inset: 9px;
+    --status-inset: calc(var(--action-inset) - var(--history-gutter));
   }
   .project-group {
     /* Headings and titles must stay legible as projects cross. */
@@ -553,7 +557,7 @@
     position: absolute;
     inset: 4px var(--status-inset) auto auto;
     width: var(--status-width);
-    height: 24px;
+    height: var(--status-width);
     color: var(--muted);
     opacity: 0;
     pointer-events: none;

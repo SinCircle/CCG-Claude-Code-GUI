@@ -3,6 +3,7 @@ import {
   editablePrompt,
   messageFor,
   modelName,
+  modelLabels,
   respond,
   search,
   normalize,
@@ -10,6 +11,22 @@ import {
 } from './claude'
 
 describe('CLI inputs', () => {
+  it('uses short model names unless they hide different providers or versions', () => {
+    const labels = modelLabels(
+      new Map([
+        ['claude-opus-4-6[1m]', ''],
+        ['gateway/claude-sonnet-4-6', ''],
+        ['claude-sonnet-4-6-20260101', ''],
+        ['id', 'Custom model'],
+      ]),
+    )
+    expect([...labels.values()]).toEqual([
+      'Opus 4.6 1M',
+      'gateway/claude-sonnet-4-6',
+      'claude-sonnet-4-6-20260101',
+      'Custom model',
+    ])
+  })
   it('shortens only model labels and keeps the provider suffix', () => {
     expect(modelName('gateway/vendor/example-v4.1-flash （Provider）')).toBe(
       'example-v4.1-flash （Provider）',

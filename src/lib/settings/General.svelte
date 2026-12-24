@@ -49,7 +49,15 @@
   import { dailyUpdates } from '../dailyUpdates.svelte'
   import { onboarding } from '../onboarding.svelte'
   import SetupRow from './SetupRow.svelte'
-  import { chatWidth, messageSize } from '../appearance.svelte'
+  import {
+    autoTitle,
+    chatWidth,
+    messageSize,
+    notificationPreview,
+    notificationSound,
+    timeMarkers,
+  } from '../appPreferences.svelte'
+  import { disclose } from '../motion'
   import { desktop, ui, t } from '../session.svelte'
 
   onMount(() => {
@@ -135,6 +143,14 @@
   </span>
 {/snippet}
 
+{#snippet toggle(label: string, checked: boolean, onchange: (enabled: boolean) => void, note?: string)}
+  <div>
+    <div class="settings-label">{label}</div>
+    {#if note}<div class="settings-note">{note}</div>{/if}
+  </div>
+  <Switch {label} {checked} {onchange} />
+{/snippet}
+
 {#if onboarding.connection}
   <div class="settings-list">
     <SetupRow resume />
@@ -178,6 +194,23 @@
       />
     </div>
   {/each}
+  <div class="settings-row">
+    <span class="settings-label">{t('时间分隔', 'Time markers')}</span>
+    <Segmented
+      label={t('时间分隔', 'Time markers')}
+      value={timeMarkers.value}
+      options={[
+        { value: 'off', label: t('隐藏', 'Off') },
+        {
+          value: 'auto',
+          label: t('自动', 'Auto'),
+          title: t('在开头和间隔 30 分钟后显示', 'At the start and after 30 minutes of inactivity'),
+        },
+        { value: 'turn', label: t('每轮', 'Each turn') },
+      ] as const}
+      onchange={(value) => (timeMarkers.value = value)}
+    />
+  </div>
 </div>
 <h2>{t('新会话', 'New chats')}</h2>
 <div class="settings-list">
@@ -211,9 +244,6 @@
       </button>
     </div>
   </div>
-</div>
-<h2>Windows</h2>
-<div class="settings-list">
   <div class="settings-row explorer-menu">
     <div>
       <div class="settings-label">{t('资源管理器右键菜单', 'Explorer context menu')}</div>
@@ -233,19 +263,47 @@
       />
     </div>
   </div>
+  <div class="settings-row">
+    {@render toggle(
+      t('自动生成会话标题', 'Generate chat titles'),
+      autoTitle.value,
+      (on) => (autoTitle.value = on),
+      t('关闭后，CCG 直接使用首条消息作为标题。', 'When off, CCG uses the first message as the title.'),
+    )}
+  </div>
+</div>
+<h2>{t('通知', 'Notifications')}</h2>
+<div class="settings-list">
   <div class="settings-row notifications">
-    <div>
-      <div class="settings-label">{t('系统通知', 'System notifications')}</div>
-      <div class="settings-note">
-        {t('其他会话完成或需要你处理时通知。', 'When a background chat finishes or needs input.')}
+    {@render toggle(
+      t('系统通知', 'System notifications'),
+      app.notifications,
+      (on) => app.setNotifications(on),
+      t('其他会话完成或需要你处理时通知。', 'When a background chat finishes or needs input.'),
+    )}
+  </div>
+  {#if app.notifications}
+    <div class="notification-options" transition:disclose>
+      <div class="settings-row">
+        {@render toggle(
+          t('通知声音', 'Notification sound'),
+          notificationSound.value,
+          (on) => (notificationSound.value = on),
+        )}
+      </div>
+      <div class="settings-row">
+        {@render toggle(
+          t('显示通知预览', 'Show notification previews'),
+          notificationPreview.value,
+          (on) => app.setNotificationPreview(on),
+          t(
+            '关闭后只显示状态，隐藏会话名和内容。',
+            'When off, notifications hide chat titles and content.',
+          ),
+        )}
       </div>
     </div>
-    <Switch
-      label={t('系统通知', 'System notifications')}
-      checked={app.notifications}
-      onchange={(on) => app.setNotifications(on)}
-    />
-  </div>
+  {/if}
 </div>
 <h2>{t('版本与更新', 'Version and updates')}</h2>
 <div class="settings-list">
@@ -396,6 +454,9 @@
 </div>
 
 <style>
+  .notification-options .settings-row:first-child {
+    box-shadow: inset 0 1px var(--line);
+  }
   #explorer-status:empty {
     display: none;
   }

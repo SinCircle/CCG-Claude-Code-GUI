@@ -531,6 +531,7 @@
   .layout {
     --settings-width: var(--history-width);
     --history-width: clamp(244px, 25vw, 296px);
+    --history-action-center: 26px;
     --history-bg: color-mix(in srgb, var(--bg) 42%, var(--hover));
     --history-motion: 210ms var(--ease-out);
     height: 100%;
@@ -573,6 +574,7 @@
     user-select: none;
   }
   .left-actions {
+    --button-size: 31px;
     position: relative;
     isolation: isolate;
     display: flex;
@@ -581,7 +583,7 @@
     justify-content: space-between;
     width: 90px;
     height: 100%;
-    padding: 0 11px 0 14px;
+    padding: 0 calc(var(--history-action-center) - var(--button-size) / 2) 0 14px;
     transition: width var(--history-motion);
   }
   /* Slide the divider with the drawer while both buttons stay reachable. */
@@ -604,6 +606,9 @@
   }
   .withHistory:not(.overlay) main {
     padding-inline-start: var(--history-width);
+  }
+  .left-actions .icon {
+    width: var(--button-size);
   }
   .left-actions .icon:hover {
     background: var(--line);

@@ -6,6 +6,20 @@ const action = (tool_name: string, input: unknown, description?: string) =>
   noticeText({ ...session, event: 'action', request: { tool_name, input, description } })
 
 describe('system notification text', () => {
+  it('omits titles, paths, questions and previews when only status is requested', () => {
+    const request = { tool_name: 'AskUserQuestion', input: { questions: [{ question: '私人问题' }] } }
+    expect(noticeText({ ...session, event: 'action', request }, false)).toEqual({
+      title: '会话需要操作',
+      body: '打开会话查看详情。',
+    })
+    expect(noticeText({ ...session, title: '', prompt: '私人问题', answer: '私人回复' }, false)).toEqual(
+      {
+        title: '会话已完成',
+        body: '打开会话查看详情。',
+      },
+    )
+  })
+
   it('keeps the session in the title and previews the response without Markdown or full paths', () => {
     expect(
       noticeText({

@@ -24,7 +24,7 @@ struct Notice {
     title: [u16; 64],
     body: [u16; 256],
     created: Instant,
-    silent_fallback: bool,
+    sound: bool,
 }
 
 // Shell reports only the tray icon ID on activation. Submit one notice at a
@@ -113,7 +113,7 @@ fn show_next(app: &AppHandle) -> Result<(), String> {
             data.szInfoTitle = notice.title;
             data.szInfo = notice.body;
             data.dwInfoFlags = NIIF_RESPECT_QUIET_TIME;
-            if notice.silent_fallback {
+            if !notice.sound {
                 data.dwInfoFlags |= NIIF_NOSOUND;
             }
             if !data.hIcon.is_null() {
@@ -189,6 +189,7 @@ pub async fn notify_session(
     title: String,
     body: String,
     key: String,
+    sound: Option<bool>,
 ) -> Result<(), String> {
     if key.trim().is_empty()
         || key.len() > 512
@@ -197,11 +198,12 @@ pub async fn notify_session(
     {
         return Err("Invalid session notification".into());
     }
+    let sound = sound.unwrap_or(true);
     if std::env::var_os("CCG_TEST_DISABLE_NOTIFICATIONS").is_some() {
         return app
             .emit(
                 "ccg-notification-test",
-                serde_json::json!({ "key":key, "title":title, "body":body }),
+                serde_json::json!({ "key": key, "title": title, "body": body, "sound": sound }),
             )
             .map_err(|e| e.to_string());
     }
@@ -210,7 +212,7 @@ pub async fn notify_session(
         title: wide(&title),
         body: wide(&body),
         created: Instant::now(),
-        silent_fallback: false,
+        sound,
     };
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     let handle = app.clone();
@@ -236,7 +238,7 @@ mod tests {
             title: wide("CCG"),
             body: wide("Done"),
             created: Instant::now(),
-            silent_fallback: false,
+            sound: true,
         }
     }
 

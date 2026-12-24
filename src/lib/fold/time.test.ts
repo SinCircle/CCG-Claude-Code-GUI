@@ -56,6 +56,29 @@ it('marks the opening prompt and subsequent prompts after half an hour of inacti
   expect([...timeDividers(rows.slice(4))]).toEqual(expected)
 })
 
+it('hides even the opening prompt and long pauses when time markers are off', () => {
+  const rows = new Feed().update([user(local(19, 9, 0)), reply(local(19, 9, 1)), user(local(19, 10, 0))])
+  expect(timeDividers(rows, 0, 'auto').size).toBe(2)
+  expect(timeDividers(rows, 0, 'off').size).toBe(0)
+})
+
+it('marks each dated turn on the visible page without marking steers or undated prompts', () => {
+  const rows = new Feed().update([
+    user(local(19, 9, 0)),
+    tool('read', local(19, 9, 1)),
+    { ...user(local(19, 9, 2)), priority: 'next' },
+    done('read', local(19, 9, 3)),
+    reply(local(19, 9, 4)),
+    user(),
+    reply(local(19, 9, 5)),
+    user(local(19, 9, 6)),
+  ])
+  const last = [rows.at(-1)!.key, Date.parse(local(19, 9, 6))]
+  expect([...timeDividers(rows, 0, 'turn')]).toEqual([[rows[0].key, Date.parse(local(19, 9, 0))], last])
+  expect([...timeDividers(rows, 1, 'turn')]).toEqual([last])
+  expect([...timeDividers(rows, rows.length - 1, 'turn')]).toEqual([last])
+})
+
 it('uses actual idle time across month and year boundaries without splitting at midnight', () => {
   const rows = new Feed().update([
     user(local(31, 23, 59, 59)),
