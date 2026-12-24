@@ -212,7 +212,7 @@ it('keeps a streamed progress message live when a background snapshot clears mid
   app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
   app.consume(stream(' working'))
   app.consume({ type: 'assistant', message: { content: 'Still working' } })
-  app.consume({ type: 'result', result: 'Still working', queued_turn_count: 0 })
+  app.consume({ type: 'result', result: 'Still working', queued_turn_count: 0, duration_ms: 4000 })
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(app.notice).toBe('')
   expect(vi.mocked(invoke).mock.calls.some(([key]) => key === 'notify_session')).toBe(false)
@@ -231,21 +231,28 @@ it('keeps a streamed progress message live when a background snapshot clears mid
   app.consume(start)
   app.consume(stream('Verified'))
   await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('stream_event'))
-  expect(feed.display(app.events, true).map((row) => row.kind)).toEqual(['user', 'process', 'assistant'])
-  app.consume({ type: 'result', result: 'Verified', queued_turn_count: 0 })
+  const report = feed.display(app.events, true)
+  expect(report.slice(0, -1)).toEqual(live)
+  expect(report.at(-1)).toMatchObject({ kind: 'assistant', text: 'Verified' })
+  app.consume({ type: 'result', result: 'Verified', queued_turn_count: 0, duration_ms: 1000 })
+  expect(feed.display(app.events, false).map((row) => row.kind)).toEqual([
+    'user',
+    'process',
+    'assistant',
+  ])
   await vi.waitFor(() => expect(app.notice).toBe('done'))
   expect(vi.mocked(invoke).mock.calls.filter(([key]) => key === 'notify_session')).toHaveLength(1)
 })
 
 it.each(['local_agent', 'local_workflow'])(
-  'keeps the full turn visible across a %s wait until Claude reports back',
+  'keeps the full turn visible across a %s wait until the final receipt',
   async (task_type) => {
     const app = await chat()
     const { Feed } = await import('./fold/feed')
     const feed = new Feed()
     const display = () => feed.display(app.events, app.busy)
     const request = { type: 'system', subtype: 'status', status: 'requesting' }
-    const result = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+    const result = { type: 'result', subtype: 'success', queued_turn_count: 0, duration_ms: 1000 }
     const tasks = Array.from({ length: 6 }, (_, i) => ({ task_id: 'job-' + i, task_type }))
     const snapshot = (count: number) =>
       app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: tasks.slice(0, count) })
@@ -271,10 +278,13 @@ it.each(['local_agent', 'local_workflow'])(
     app.consume({ type: 'assistant', message: { content: 'verified' } })
     await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('assistant'))
     const reporting = display()
-    expect(reporting.map((row) => row.kind)).toEqual(['user', 'user', 'process', 'assistant'])
-    expect(reporting[1]).toMatchObject({ text: 'adjust' })
+    expect(reporting.slice(0, waiting.length)).toEqual(waiting)
+    expect(reporting.slice(-2)).toMatchObject([{ text: 'one left' }, { text: 'verified' }])
     app.consume({ ...result, result: 'verified' })
-    expect(display().map((row) => row.key)).toEqual(reporting.map((row) => row.key))
+    const final = display()
+    expect(final.map((row) => row.kind)).toEqual(['user', 'user', 'process', 'assistant'])
+    expect(final[1]).toMatchObject({ text: 'adjust' })
+    expect(final.at(-1)?.key).toBe(reporting.at(-1)?.key)
   },
 )
 
@@ -283,10 +293,10 @@ it('keeps queued follow-ups open but lets independent background commands outliv
   const { Feed } = await import('./fold/feed')
   app.consume({ type: 'user', message: { content: 'start' } })
   app.consume({ type: 'system', subtype: 'task_started', task_id: 'command', task_type: 'local_bash' })
-  app.consume({ type: 'result', result: 'queued', queued_turn_count: 1 })
+  app.consume({ type: 'result', result: 'queued', queued_turn_count: 1, duration_ms: 2000 })
   const feed = new Feed()
   expect(feed.display(app.events, false).map((row) => row.kind)).toEqual(['user', 'group', 'assistant'])
-  app.consume({ type: 'result', result: 'done', queued_turn_count: 0 })
+  app.consume({ type: 'result', result: 'done', queued_turn_count: 0, duration_ms: 1000 })
   expect(feed.display(app.events, false).map((row) => row.kind)).toEqual([
     'user',
     'process',
@@ -408,7 +418,7 @@ it('tracks each queued steer until Claude starts it, even across an earlier resu
   app.consume({ type: 'assistant', message: { content: 'previous response' } })
   await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('assistant'))
   expect(feed.display(app.events, app.busy).some((r) => r.kind === 'process')).toBe(false)
-  const result = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+  const result = { type: 'result', subtype: 'success', queued_turn_count: 0, duration_ms: 1000 }
   app.consume({ ...result, user_message_uuids: [initial], result: 'previous response' })
   expect([...app.queuedInputs]).toEqual([first, second])
   app.consume(lifecycle(first, 'started'))

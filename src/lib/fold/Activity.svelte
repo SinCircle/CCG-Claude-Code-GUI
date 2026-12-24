@@ -11,6 +11,7 @@
   import type { Action, Group, Lang } from './feed'
   import type { CommandTarget } from '../jobs'
   import Tool from './Tool.svelte'
+  import CommandPrefix from './CommandPrefix.svelte'
   import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
@@ -56,11 +57,11 @@
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
+  const command = $derived(current && commandTargets?.get(current))
   // A parallel call or a foreground command still owns the row. A background
   // command has its own indicator and must not mask the model's next step.
   const clock = $derived.by(() => {
     if (!live || status || (!onlyThought && !current?.done)) return
-    const command = current && commandTargets?.get(current)
     if (command && !command.background) return
     if (embedded) return agentProgress?.clock
     if (!ui.app.foregroundCommand) return ui.app.progress.clock
@@ -195,6 +196,9 @@
       title={(file?.path || label || toolName(glyph, lang)) + (embedded ? '' : ' · Ctrl+O')}
     >
       {@render icon()}
+      {#if command && caption?.item === current && !status}
+        <CommandPrefix {command} {lang} />
+      {/if}
       {#snippet named()}
         {#if file}
           <span class="label named">

@@ -2,6 +2,7 @@
   import { ChevronDown, PanelRightOpen } from 'lucide-svelte'
   import RunIcon, { runLabel } from '../RunIcon.svelte'
   import ToolIcon from './ToolIcon.svelte'
+  import CommandPrefix from './CommandPrefix.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
   import { outputImages, outputText, type Action, type Lang } from './feed'
   import {
@@ -46,7 +47,7 @@
   let full = $state(false)
   const zh = $derived(lang === 'zh')
   const commandLabel = $derived(
-    command?.background ? (zh ? '后台运行中' : 'Running in background') : zh ? '运行中' : 'Running',
+    command?.background ? (zh ? '后台运行中' : 'Running in background') : runLabel('running', lang),
   )
   const input = $derived(toolInput(item))
   const name = $derived(toolName(item.name, lang))
@@ -188,6 +189,7 @@
       >
         <span class="arrow"><ChevronDown size={13} /></span>
         <span class="icon"><ToolIcon name={glyph} active={active || !!command} /></span>
+        {#if command}<CommandPrefix {command} {lang} />{/if}
         {#if !writing}<span class="name">{name}</span>{/if}
         <span
           class="detail"
@@ -235,7 +237,7 @@
           aria-label={inspect}
           onclick={() => app.openTasks('commands', command.id)}
         >
-          <span>{commandLabel}</span>
+          {#if command.background}<span>{commandLabel}</span>{/if}
           <PanelRightOpen size={15} />
         </button>
       {:else if item.name === 'Workflow' && item.toolUseId}

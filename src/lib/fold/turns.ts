@@ -4,19 +4,18 @@ export type ProcessRow = {
   kind: 'process'
   key: number
   rows: Row[]
-  duration?: number
+  duration: number
   timestamp?: number
   through?: number
 }
 export type TimelineRow = Row | ProcessRow
 
-// Feed only emits prose once there is actual text. A reporting reply is
-// still streaming, even though its preceding work can already be folded.
+// A reply can be streaming between two tool calls. It is not a turn boundary.
 export function reportingReply(row?: TimelineRow) {
   if (row?.kind === 'assistant' && !row.error && !row.completion) return row
 }
 
-export function processLabel(ms: number | undefined, lang: Lang, running = 0) {
+export function processLabel(ms: number, lang: Lang, running = 0) {
   const label = elapsedLabel(ms, lang)
   if (!running) return label
   const commands =
@@ -26,9 +25,8 @@ export function processLabel(ms: number | undefined, lang: Lang, running = 0) {
   return label + ' · ' + commands
 }
 
-function elapsedLabel(ms: number | undefined, lang: Lang) {
+function elapsedLabel(ms: number, lang: Lang) {
   const zh = lang === 'zh'
-  if (!ms || ms < 0 || !Number.isFinite(ms)) return zh ? '工作过程' : 'Work details'
   if (ms < 1000) return zh ? '用时不到 1秒' : 'Worked for <1s'
   const seconds = Math.round(ms / 1000)
   const parts = [
@@ -67,13 +65,7 @@ function liveGroup(row: Group) {
 
 // Work on display rows only. Tool references and edit checkpoints always point
 // at the chronological source; moving a steer never changes the transcript.
-function project(
-  rows: Row[],
-  start: number,
-  end: number,
-  phase: 'live' | 'reporting' | 'complete',
-  output: TimelineRow[],
-) {
+function foldCompleted(rows: Row[], start: number, end: number, output: TimelineRow[]) {
   const first = rows[start]
   const last = rows[end - 1]
   // A background wakeup has no new prompt. Its work belongs to the
@@ -85,20 +77,10 @@ function project(
       : last.kind === 'assistant' && previous?.kind === 'assistant' && previous.completion
         ? previous
         : undefined
-  if (phase === 'live' || !origin) {
-    const liveTail = phase === 'live' ? rows.at(-1) : undefined
-    for (let i = start; i < end; i++) {
-      const row = rows[i]
-      if (!visible(row, liveTail)) continue
-      // Inspecting a running tool is temporary. Retire only its disclosure
-      // at completion, whether it ends up standalone or inside a process.
-      output.push(liveTail && row.kind === 'group' ? liveGroup(row) : row)
-    }
-    return
-  }
+  if (!origin) return false
+  const prompts: Row[] = []
   const work: Row[] = []
   let boundary = 0
-  let hasActivity = false
   let split = false
   let measured: number | undefined = 0
   let afterSteer = false
@@ -108,14 +90,11 @@ function project(
     const interim = continuing(row)
     if (row.completion && measured != null) {
       const ms = row.completion.duration
-      measured = ms != null && ms >= 0 ? measured + ms : undefined
+      measured = ms != null && Number.isFinite(ms) && ms >= 0 ? measured + ms : undefined
     }
-    if (interim) {
-      split = true
-      hasActivity = true
-    }
+    if (interim) split = true
     if (row.kind === 'user') {
-      output.push(row)
+      prompts.push(row)
       afterSteer = !!row.steer
       continue
     }
@@ -123,38 +102,32 @@ function project(
     if (afterSteer) {
       // A final receipt can cross a last-moment steer. Keep the existing
       // reply available until another assistant block actually follows it.
-      if (work.length) hasActivity = true
       boundary = work.length
       afterSteer = false
     }
     work.push(row)
-    if (row.kind === 'group' || row.kind === 'notice' || interim) {
-      hasActivity = true
-      boundary = work.length
-    }
+    if (row.kind === 'group' || row.kind === 'notice' || interim) boundary = work.length
   }
-  // Give the work one summary, even when all of it fits in one group.
-  // Keep the entire trailing answer visible, including during reporting.
-  if (hasActivity && boundary && (boundary < work.length || last.completion)) {
-    const details = work.slice(0, boundary)
-    const until = details.findLast((row) => row.through != null || row.timestamp != null)
-    const endTime = last.through ?? last.timestamp
-    const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
-    // A single receipt omits work before a continuation.
-    // With no wall clock, only add receipts if they cover the entire chain.
-    const duration = split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed
-    output.push({
-      kind: 'process',
-      key: -origin.key,
-      rows: details,
-      // Fold at the start of the report, but don't claim a finished duration
-      // until its receipt arrives. An undated summary reads "Work details".
-      duration: phase === 'complete' && duration > 0 ? duration : undefined,
-      timestamp: details.find((row) => row.timestamp != null)?.timestamp,
-      through: until?.through ?? until?.timestamp,
-    })
-  } else boundary = 0
+  if (!boundary || (boundary === work.length && !last.completion)) return false
+  const endTime = last.through ?? last.timestamp
+  const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
+  // A single receipt omits work before a continuation. Undated records
+  // stay in chronological order, including any intervening user messages.
+  const duration = split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed
+  if (duration <= 0 || !Number.isFinite(duration)) return false
+  const details = work.slice(0, boundary)
+  const until = details.findLast((row) => row.through != null || row.timestamp != null)
+  for (const prompt of prompts) output.push(prompt)
+  output.push({
+    kind: 'process',
+    key: -origin.key,
+    rows: details,
+    duration,
+    timestamp: details.find((row) => row.timestamp != null)?.timestamp,
+    through: until?.through ?? until?.timestamp,
+  })
   for (let i = boundary; i < work.length; i++) output.push(work[i])
+  return true
 }
 
 // A live receipt is authoritative. Replayed transcripts only have the
@@ -185,45 +158,41 @@ export class TurnTimeline {
       this.output.length = this.ranges.pop()!.offset
     }
     let start = this.ranges.at(-1)?.end ?? 0
-    let reported = start
     // The CLI goes idle between a launch receipt and a task wakeup. Preserve
     // the live suffix across that gap, including when another user turn starts.
     let pending = false
-    const emit = (
-      end: number,
-      through = pending ? reported : end,
-      phase: 'reporting' | 'complete' = 'complete',
-    ) => {
+    const emit = (end: number, live = false) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
-      if (through > start) project(rows, start, through, phase, this.output)
-      if (through < end) project(rows, through, end, 'live', this.output)
-      start = reported = end
+      if (live || !foldCompleted(rows, start, end, this.output)) {
+        const liveTail = live ? rows.at(-1) : undefined
+        for (let i = start; i < end; i++) {
+          const row = rows[i]
+          if (!visible(row, liveTail)) continue
+          this.output.push(live && row.kind === 'group' ? liveGroup(row) : row)
+        }
+      }
+      start = end
       pending = false
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
-      const reply = reportingReply(row)
-      if (reply && !reply.progressOnly) reported = i + 1
       // Automatic compaction belongs to the running turn. Manual /compact
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
       // A steer can only join an existing user prompt, never a task receipt.
       if ((row.kind === 'user' && (!row.steer || rows[start].kind !== 'user')) || separate) {
-        emit(i, row.kind === 'notice' && row.interrupted ? start : undefined)
+        emit(i, pending || (row.kind === 'notice' && !!row.interrupted))
       }
-      // Once delivered, a reply remains visible even if another task
-      // wakes Claude and its new answer is only an addendum.
-      if (continuing(row)) {
-        pending = true
-        reported = start
-      } else if (row.completion) pending = false
+      // A historical log may end between the progress text and its tool.
+      // A real receipt takes precedence over the earlier progress marker.
+      if (row.completion) pending = !!row.completion.more
+      else if (row.kind === 'assistant') pending = !!row.progressOnly
       if (separate || (row.completion && !pending)) emit(i + 1)
     }
-    // Keep the last report and its folded work in place when tools resume.
-    // Only the suffix is live. One range lets the next report extend the same fold.
-    if (busy) emit(rows.length, reported, 'reporting')
-    else emit(rows.length)
+    // A live report can be followed by more tools. Fold only after a final
+    // receipt or a completed historical turn, never on the first text delta.
+    emit(rows.length, busy || pending)
     return this.output.slice()
   }
 }

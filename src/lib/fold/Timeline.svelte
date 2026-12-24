@@ -88,7 +88,6 @@
     editing ? rows.findIndex((row) => row.kind === 'user' && row.uuid === editing) : -1,
   )
   const displayed = $derived(cut < 0 ? rows.slice(start) : rows.slice(start, cut))
-  // A later report can fold more rows into a summary already on screen.
   // Only animate rows that actually disappear into a closed disclosure.
   const folded = $derived.by(() => {
     const keys = new Set<number>()
@@ -416,6 +415,19 @@
   .prompt[aria-busy='true'] {
     opacity: 0.68;
     box-shadow: inset 0 0 0 1px var(--line);
+  }
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    .prompt[aria-busy='true'] {
+      animation: queued 1.1s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+    }
+  }
+  @keyframes queued {
+    from {
+      opacity: 0.82;
+    }
+    to {
+      opacity: 0.54;
+    }
   }
   .actions {
     position: absolute;

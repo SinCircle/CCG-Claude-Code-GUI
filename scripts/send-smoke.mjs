@@ -161,18 +161,45 @@ try {
       app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state })
     }, state)
     return bubble.evaluate(async (node) => {
-      await Promise.all(node.getAnimations().map((animation) => animation.finished))
+      const transitions = node.getAnimations().filter((a) => a instanceof CSSTransition)
+      await Promise.all(transitions.map((a) => a.finished))
       const { opacity, boxShadow } = getComputedStyle(node)
-      return { opacity: Number(opacity), boxShadow }
+      return { opacity: Number(opacity), boxShadow, animations: node.getAnimations().length }
     })
   }
   const queued = await receiptStyle('queued')
   assert.ok(queued.opacity > 0 && queued.opacity < 1)
   assert.match(queued.boxShadow, /inset/)
+  assert.equal(queued.animations, 1)
   assert.equal(await rows.last().innerText(), 'Delayed receipt')
   assert.equal(await rows.last().getByRole('status').count(), 0)
   assert.deepEqual(await bubble.boundingBox(), bounds)
-  assert.deepEqual(await receiptStyle('started'), { opacity: 1, boxShadow: 'none' })
+  // Seek through a full breath instead of relying on the browser's frame rate.
+  const samples = await bubble.evaluate((node) => {
+    const [pulse] = node.getAnimations()
+    const { duration, iterations } = pulse.effect.getTiming()
+    if (iterations !== Infinity || pulse.playState !== 'running') throw Error('No queued pulse')
+    pulse.pause()
+    const rect = JSON.stringify(node.getBoundingClientRect())
+    return Array.from({ length: 9 }, (_, i) => {
+      pulse.currentTime = (duration * i) / 4
+      if (JSON.stringify(node.getBoundingClientRect()) !== rect) throw Error('Queued bubble moved')
+      return Number(getComputedStyle(node).opacity)
+    })
+  })
+  const [high, , , , low] = samples
+  assert.ok(high < 1 && low > 0 && high - low > 0.1)
+  samples.forEach((value, i) => {
+    const expected = low + ((high - low) * (1 + Math.cos((i * Math.PI) / 4))) / 2
+    assert.ok(Math.abs(value - expected) < 0.02, 'Uneven queued pulse: ' + samples)
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const reduced = await receiptStyle('queued')
+  assert.equal(reduced.animations, 0)
+  assert.ok(reduced.opacity > 0 && reduced.opacity < 1)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.equal((await receiptStyle('queued')).animations, 1)
+  assert.deepEqual(await receiptStyle('started'), { opacity: 1, boxShadow: 'none', animations: 0 })
   assert.deepEqual(await bubble.boundingBox(), bounds)
   await page.evaluate(() => {
     window.workspace.send = async () => {
@@ -193,7 +220,7 @@ try {
   await send('Follow up', page.locator('.side-chat textarea'))
   await received('Follow up')
   assert.deepEqual(errors, [])
-  console.log('Instant main and side sends, edit, attachment, overflow and receipt recovery passed')
+  console.log('Instant sends, edits, attachments, overflow, queued pulse and receipt recovery passed')
 } finally {
   await browser?.close()
   await server.close()

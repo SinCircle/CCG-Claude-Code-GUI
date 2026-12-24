@@ -245,7 +245,7 @@ try {
       }))
       ui.app.events = [
         ...ui.app.events.slice(0, 3),
-        { type: 'result', result: 'Done' },
+        { type: 'result', duration_ms: 5000, result: 'Done' },
         { type: 'user', message: { content: 'Read again' } },
         { type: 'assistant', message: { content: reads } },
       ]
@@ -405,19 +405,29 @@ async function checkReportContinuation(page) {
     window.resumeTools = () => (app.events = [...app.events, tool('two')])
     window.finishTools = () => (app.events = [...app.events, ...report('two')])
   })
-  const process = page.locator('.process > .summary')
-  const button = await process.elementHandle()
+  const summary = page.locator('.process > .summary')
+  const tools = page.locator('.timeline > section > .summary')
   const report = await page.getByText('Reported one', { exact: true }).elementHandle()
+  assert.equal(await summary.count(), 0)
+  const first = await tools.elementHandle()
   await page.evaluate(() => window.resumeTools())
   await page.locator('.summary.live').filter({ hasText: 'Reading two.md' }).waitFor()
-  assert.ok(await button.evaluate((el) => el.isConnected && el.ariaExpanded === 'false'))
-  assert.ok(await report.evaluate((el) => el.isConnected))
-  await process.click()
+  assert.equal(await summary.count(), 0)
   await page.evaluate(() => window.finishTools())
   await page.getByText('Reported two', { exact: true }).waitFor()
-  assert.ok(await button.evaluate((el) => el.isConnected && el.ariaExpanded === 'true'))
-  await process.click()
-  await page.locator('.process-body').waitFor({ state: 'detached' })
+  assert.equal(await summary.count(), 0)
+  assert.equal(await tools.count(), 2)
+  assert.ok(await first.evaluate((el) => el.isConnected))
+  assert.ok(await report.evaluate((el) => el.isConnected))
+
+  // A receipt with no timing information must not create a placeholder.
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = [...app.events, { type: 'result', result: 'Reported two' }]
+  })
+  assert.equal(await summary.count(), 0)
+  assert.equal(await tools.count(), 2)
+  assert.ok(await report.evaluate((el) => el.isConnected))
 }
 
 function eventSender(page, embedded = false) {
@@ -477,6 +487,9 @@ async function checkBackgroundReport(page) {
   assert.equal(await summary.count(), 0, 'The background receipt folded an earlier progress update')
   await send(say('Build verified'))
   await page.getByText('Build verified', { exact: true }).waitFor()
+  assert.equal(await summary.count(), 0)
+  await send({ type: 'result', duration_ms: 5000, result: 'Build verified' })
+  await summary.filter({ hasText: 'Worked for 5s' }).waitFor()
   assert.equal(await summary.getAttribute('aria-expanded'), 'false')
   await page.locator('.summary.live').waitFor({ state: 'detached' })
 }
@@ -642,8 +655,8 @@ async function checkImageDisclosure(page, motion) {
       else if (action === 'toggle') node.previousElementSibling.click()
       else if (action === 'summary') node.querySelector('.summary').click()
       else if (action === 'image') window.deliver()
-      else {
-        ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: 'Done' } }]
+      else if (action === 'completion') {
+        ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
       }
       const start = performance.now()
       do {
@@ -686,21 +699,23 @@ async function checkImageDisclosure(page, motion) {
   assert.equal(await header.getAttribute('aria-expanded'), 'false')
   await body.locator('.compact img').waitFor()
 
-  // The reply folds the tools before its receipt. Receiving the final duration
-  // must not collapse a summary the reader has already reopened.
+  // A report can be followed by more tools. Keep the inspected group inline
+  // until the turn receipt arrives, then animate the fold exactly once.
   await trace(body, 'toggle')
-  await trace(page.locator('.timeline'), 'report')
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: 'Done' } }]
+  })
+  await page.getByText('Done', { exact: true }).waitFor()
   const summary = page.locator('.process > .summary')
-  assert.equal(await summary.innerText(), 'Work details')
+  assert.equal(await summary.count(), 0)
+  assert.equal(await page.locator('.timeline > section .tool').count(), 26)
+  await trace(page.locator('.timeline'), 'completion')
+  assert.equal(await summary.innerText(), 'Worked for 5s')
   assert.equal(await summary.getAttribute('aria-expanded'), 'false')
   assert.equal(await page.locator('.timeline > section').count(), 1)
   assert.equal(await page.locator('.fold-body').count(), 0)
   await trace(page.locator('.process'), 'summary')
-  await page.evaluate(async () => {
-    const { ui } = await import('/src/lib/session.svelte.ts')
-    ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
-  })
-  await summary.filter({ hasText: 'Worked for 5s' }).waitFor()
   assert.equal(await summary.getAttribute('aria-expanded'), 'true')
   await trace(page.locator('.process'), 'summary')
 }

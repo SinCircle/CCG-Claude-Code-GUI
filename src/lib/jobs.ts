@@ -15,6 +15,7 @@ export type Job = {
   id: string
   toolUseId?: string
   run?: string
+  started?: number
   monitor: boolean
   title?: string
   summary?: string
@@ -25,7 +26,7 @@ export type Job = {
   shell: boolean
   background: boolean
 }
-export type CommandTarget = Pick<Job, 'id' | 'toolUseId' | 'background'>
+export type CommandTarget = Pick<Job, 'id' | 'toolUseId' | 'background' | 'started'>
 
 // Monitor and Bash can both arrive as local_bash. Classify the resolved job
 // once the originating tool is known, and never count a historical receipt.
@@ -155,6 +156,7 @@ export class JobIndex {
         id,
         toolUseId,
         run: task?.run_id,
+        started: task?.started,
         monitor,
         title,
         state,

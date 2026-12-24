@@ -548,6 +548,7 @@ try {
   const inspect = thread.locator('.tool-row .inspect[aria-label="View background command"]')
   await inspect.first().waitFor()
   assert.equal(await inspect.count(), 2)
+  assert.equal(await thread.locator('.command-prefix').count(), 0)
   async function checkShellMotion(bash, powershell) {
     const moving = await thread
       .locator('.tool-row svg.tool-icon')
@@ -591,7 +592,7 @@ try {
   await worked.click()
   await thread.locator('.fold-body').waitFor({ state: 'detached' })
 
-  // The CLI also tracks foreground PowerShell commands as local_bash.
+  // The CLI tracks both Bash and PowerShell commands as local_bash.
   // Advance the wall clock only, leaving real paint and progress timers running.
   const start = Date.now()
   const at = (seconds) => page.clock.setFixedTime(new Date(start + seconds * 1000))
@@ -613,14 +614,23 @@ try {
           {
             type: 'tool_use',
             id: command.tool_use_id,
-            name: 'PowerShell',
-            input: { command: 'Get-ChildItem', description: 'Inspect directory' },
+            name: 'Bash',
+            input: { command: 'ls', description: 'Inspect directory' },
           },
         ],
       },
     },
     { type: 'system', subtype: 'task_started', ...command, is_backgrounded: false },
   )
+  await tools.filter({ hasText: 'Inspect directory' }).waitFor()
+  const prefix = tools.locator('.command-prefix')
+  assert.equal(await prefix.count(), 0)
+  await at(2.8)
+  await send({ type: 'system', subtype: 'task_progress', ...command })
+  assert.equal(await prefix.count(), 0)
+  await at(3.1)
+  await prefix.waitFor({ timeout: 4000 })
+  assert.match(await tools.innerText(), /Running ·\s*Inspect directory/)
   const progress = tools.locator('.progress')
   async function checkProgress(seconds, waiting = false) {
     await at(seconds)
@@ -637,7 +647,10 @@ try {
   await checkProgress(65)
   await tools.click()
   const foreground = thread.getByRole('button', { name: 'View command output' })
-  assert.equal(await foreground.innerText(), 'Running')
+  const line = thread.locator('.tool[data-tool-name="Bash"] .line').last()
+  await line.locator('.command-prefix').waitFor({ timeout: 1000 })
+  assert.match(await line.innerText(), /Running ·\s*Bash\s*Inspect directory/)
+  assert.equal(await foreground.innerText(), '')
   await foreground.click()
   assert.equal(
     await page.locator('#view-tasks [data-job="scan"] .job-output').innerText(),
@@ -645,6 +658,7 @@ try {
   )
   await send({ type: 'system', subtype: 'task_notification', ...command, status: 'completed' })
   await foreground.waitFor({ state: 'detached' })
+  assert.equal(await thread.locator('.command-prefix').count(), 0)
   await checkProgress(66)
   await send({
     type: 'user',
