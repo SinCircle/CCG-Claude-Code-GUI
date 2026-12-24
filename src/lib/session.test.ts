@@ -28,6 +28,42 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('uses the saved default only for new chats without an explicit project', async () => {
+  const app = await chat()
+  const { ui } = await import('./session.svelte')
+  app.status = 'off'
+  app.defaultProject = 'D:/Inbox'
+  expect(localStorage.setItem).toHaveBeenCalledWith('cf:defaultProject', 'D:/Inbox')
+  await app.newChat()
+  expect(ui.app.cwd).toBe('D:/Inbox')
+  await ui.app.enter('D:/Pinned')
+  expect(ui.app.cwd).toBe('D:/Pinned')
+  ui.app.draft.text = '/clear'
+  await ui.app.submit()
+  expect(ui.app.cwd).toBe('D:/Pinned')
+  ui.app.draft.text = '/new'
+  await ui.app.submit()
+  expect(ui.app.cwd).toBe('D:/Inbox')
+  await ui.app.openLaunch({ mode: 'new', cwd: 'D:/Explicit' })
+  expect(ui.app.cwd).toBe('D:/Explicit')
+  ui.app.defaultProject = ''
+  await ui.app.newChat()
+  expect(ui.app.cwd).toBe('D:/Explicit')
+})
+
+it('asks for a folder if the default goes missing and never silently starts elsewhere', async () => {
+  vi.mocked(isTauri).mockReturnValue(true)
+  const app = await chat()
+  app.defaultProject = 'D:/Removed'
+  const pick = vi.spyOn(app, 'pick').mockResolvedValue()
+  const enter = vi.spyOn(app, 'enter').mockResolvedValue()
+  vi.mocked(invoke).mockResolvedValueOnce(false)
+  await app.newChat()
+  expect(pick).toHaveBeenCalledOnce()
+  expect(enter).not.toHaveBeenCalled()
+  expect(app.cwd).toBe('D:/project')
+})
+
 it('opens folder links directly in Explorer and preserves normal document actions', async () => {
   const app = await chat()
   const cwd = app.cwd
@@ -44,6 +80,34 @@ it('opens folder links directly in Explorer and preserves normal document action
     ['open_document', { cwd, path: media }],
   ])
   expect(app.side).toBe('')
+})
+
+it('retries a not-yet-created folder without flagging the session', async () => {
+  const app = await chat()
+  vi.mocked(invoke).mockRejectedValueOnce('not_found').mockResolvedValueOnce(undefined)
+  await app.openDocument('research/')
+  expect(app.error).toContain('Folder not found')
+  expect(app.sessionState(app.id)).toBe('')
+  app.error = ''
+  await app.openDocument('research/')
+  expect(app.error).toBe('')
+  expect(invoke).toHaveBeenCalledTimes(2)
+  vi.mocked(invoke).mockRejectedValueOnce('access_denied')
+  await app.openDocument('private/')
+  expect(app.sessionState(app.id)).toBe('check')
+})
+
+it('keeps a missing project folder out of the current chat status', async () => {
+  const app = await chat()
+  app.busy = true
+  vi.mocked(invoke).mockRejectedValueOnce('not_found')
+  await app.exploreProject('D:/removed')
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('explore', { cwd: 'D:/removed' })
+  expect(app.error).toContain('Folder not found')
+  expect(app.sessionState(app.id)).toBe('running')
+  vi.mocked(invoke).mockRejectedValueOnce('open_failed')
+  await app.exploreProject(app.cwd)
+  expect(app.sessionState(app.id)).toBe('check')
 })
 
 it('shows missing file feedback without replacing the chat status', async () => {
@@ -108,7 +172,10 @@ it('never retries a rejected folder as a file or application', async () => {
 })
 
 it('keeps a streamed progress message live when a background snapshot clears mid-message', async () => {
+  vi.mocked(isTauri).mockReturnValue(true)
   const app = await chat()
+  vi.mocked(invoke).mockResolvedValue(false)
+  app.setNotifications(true)
   const { Feed } = await import('./fold/feed')
   const task = { task_id: 'job', task_type: 'local_agent' }
   const start = {
@@ -130,9 +197,18 @@ it('keeps a streamed progress message live when a background snapshot clears mid
   app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
   app.consume(stream(' working'))
   app.consume({ type: 'assistant', message: { content: 'Still working' } })
+  app.consume({ type: 'result', result: 'Still working', queued_turn_count: 0 })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(app.notice).toBe('')
+  expect(vi.mocked(invoke).mock.calls.some(([key]) => key === 'notify_session')).toBe(false)
+  const feed = new Feed()
+  expect(feed.display(app.events, app.busy).map((row) => row.kind)).toEqual([
+    'user',
+    'group',
+    'assistant',
+  ])
   app.consume({ type: 'user', message: { content: '<task-notification>done</task-notification>' } })
   await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('user'))
-  const feed = new Feed()
   const live = feed.display(app.events, true)
   expect(live.map((row) => row.kind)).toEqual(['user', 'group', 'assistant', 'group'])
   expect(live[2]).toMatchObject({ text: 'Still working' })
@@ -141,6 +217,66 @@ it('keeps a streamed progress message live when a background snapshot clears mid
   app.consume(stream('Verified'))
   await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('stream_event'))
   expect(feed.display(app.events, true).map((row) => row.kind)).toEqual(['user', 'process', 'assistant'])
+  app.consume({ type: 'result', result: 'Verified', queued_turn_count: 0 })
+  await vi.waitFor(() => expect(app.notice).toBe('done'))
+  expect(vi.mocked(invoke).mock.calls.filter(([key]) => key === 'notify_session')).toHaveLength(1)
+})
+
+it.each(['local_agent', 'local_workflow'])(
+  'keeps the full turn visible across a %s wait until Claude reports back',
+  async (task_type) => {
+    const app = await chat()
+    const { Feed } = await import('./fold/feed')
+    const feed = new Feed()
+    const display = () => feed.display(app.events, app.busy)
+    const request = { type: 'system', subtype: 'status', status: 'requesting' }
+    const result = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+    const tasks = Array.from({ length: 6 }, (_, i) => ({ task_id: 'job-' + i, task_type }))
+    const snapshot = (count: number) =>
+      app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: tasks.slice(0, count) })
+    app.consume(request)
+    app.consume({ type: 'user', message: { content: 'start' } })
+    app.consume({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'launch', name: 'Agent' }] },
+    })
+    app.consume({ type: 'user', priority: 'next', message: { content: 'adjust' } })
+    snapshot(6)
+    app.consume({ type: 'assistant', message: { content: 'collecting', stop_reason: 'end_turn' } })
+    app.consume({ ...result, result: 'collecting' })
+    expect(app.busy).toBe(false)
+    const waiting = display()
+    expect(waiting.map((row) => row.kind)).toEqual(['user', 'group', 'user', 'assistant'])
+    snapshot(1)
+    app.consume(request)
+    app.consume({ ...result, result: 'one left' })
+    snapshot(0)
+    expect(display().map((row) => row.kind)).toEqual(['user', 'group', 'user', 'assistant', 'assistant'])
+    app.consume(request)
+    app.consume({ type: 'assistant', message: { content: 'verified' } })
+    await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('assistant'))
+    const reporting = display()
+    expect(reporting.map((row) => row.kind)).toEqual(['user', 'user', 'process', 'assistant'])
+    expect(reporting[1]).toMatchObject({ text: 'adjust' })
+    app.consume({ ...result, result: 'verified' })
+    expect(display().map((row) => row.key)).toEqual(reporting.map((row) => row.key))
+  },
+)
+
+it('keeps queued follow-ups open but lets independent background commands outlive an answer', async () => {
+  const app = await chat()
+  const { Feed } = await import('./fold/feed')
+  app.consume({ type: 'user', message: { content: 'start' } })
+  app.consume({ type: 'system', subtype: 'task_started', task_id: 'command', task_type: 'local_bash' })
+  app.consume({ type: 'result', result: 'queued', queued_turn_count: 1 })
+  const feed = new Feed()
+  expect(feed.display(app.events, false).map((row) => row.kind)).toEqual(['user', 'group', 'assistant'])
+  app.consume({ type: 'result', result: 'done', queued_turn_count: 0 })
+  expect(feed.display(app.events, false).map((row) => row.kind)).toEqual([
+    'user',
+    'process',
+    'assistant',
+  ])
 })
 
 it('holds system prompt changes through task completion and automatic follow-up turns', async () => {
@@ -214,7 +350,7 @@ it('keeps a send pending across an overlapping background result until its own r
   app.consume({ type: 'assistant', message: { content: 'Task done.' } })
   app.consume({ ...result, result: 'Task done.' })
   expect(app.busy).toBe(true)
-  expect(app.events.at(-1)).toMatchObject({ type: 'result', ccgMoreSteers: true })
+  expect(app.events.at(-1)).toMatchObject({ type: 'result', ccgContinues: true })
   const { Feed } = await import('./fold/feed')
   const rows = new Feed().display(app.events, app.busy)
   expect(rows.map((row) => row.kind)).toEqual(['user', 'assistant'])
@@ -227,6 +363,52 @@ it('keeps a send pending across an overlapping background result until its own r
   expect(invoke).toHaveBeenCalledTimes(1)
   app.beginEdit(id, 0)
   expect(app.editing?.id).toBe(id)
+})
+
+it('tracks each queued steer until Claude starts it, even across an earlier result', async () => {
+  const app = await chat()
+  const { Feed } = await import('./fold/feed')
+  const feed = new Feed()
+  const lifecycle = (command_uuid: string, state: string) => ({
+    type: 'command_lifecycle',
+    command_uuid,
+    state,
+  })
+  await app.turn({ text: 'question', files: [] })
+  app.consume({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'read', name: 'Read' }] },
+  })
+  for (const text of ['first steer', 'second steer']) {
+    const sending = app.turn({ text, files: [] }, true)
+    // A lifecycle frame may reach the webview before the send promise resolves.
+    const { message } = vi.mocked(invoke).mock.calls.at(-1)![1] as { message: { uuid: string } }
+    app.consume(lifecycle(message.uuid, 'queued'))
+    await sending
+  }
+  const [initial, first, second] = app.checkpoints.map((c) => c.id)
+  app.consume(lifecycle('unrelated', 'queued'))
+  app.consume({ ...lifecycle(first, 'started'), agent_id: 'child' })
+  app.consume({ ...lifecycle(first, 'started'), isReplay: true })
+  app.consume({ type: 'assistant', message: { content: 'previous response' } })
+  await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('assistant'))
+  expect(feed.display(app.events, app.busy).some((r) => r.kind === 'process')).toBe(false)
+  const result = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+  app.consume({ ...result, user_message_uuids: [initial], result: 'previous response' })
+  expect([...app.queuedInputs]).toEqual([first, second])
+  app.consume(lifecycle(first, 'started'))
+  expect([...app.queuedInputs]).toEqual([second])
+  app.consume({ ...result, user_message_uuids: [first, second], result: 'both handled' })
+  expect(app.queuedInputs.size).toBe(0)
+  expect(app.busy).toBe(false)
+  expect(feed.display(app.events, false).map((r) => r.kind)).toEqual([
+    'user',
+    'user',
+    'user',
+    'process',
+    'assistant',
+  ])
+  expect(invoke).toHaveBeenCalledTimes(3)
 })
 
 it('recognizes autonomous work before the first stream frame and keeps a queued steer on interrupt', async () => {

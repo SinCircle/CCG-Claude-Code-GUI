@@ -61,6 +61,8 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           return args.handler
         case 'window_in_foreground':
           return true
+        case 'plugin:dialog|open':
+          return b.cwd
         case 'is_project_folder':
           fixture.probes.push(args.path)
           return args.path === a.cwd || args.path === b.cwd
@@ -266,6 +268,58 @@ async function run(browser, base, folders, useDefaults) {
   }
 }
 
+async function projectSwitch(browser, base) {
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1060, height: 760 } })
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  page.setDefaultTimeout(5500)
+  await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
+  await page.addInitScript(mockDesktop, { a, b, folders: true })
+  await page.goto(base)
+  const shelf = page.locator('.shelf .project')
+  const trigger = page.locator('.switch-project')
+  const list = page.locator('.project-list')
+  const beta = list.getByRole('menuitem', { name: 'Beta' })
+  await page.locator('.composer .model[aria-busy="false"]').waitFor()
+  await shelf.click()
+  await trigger.hover()
+  await beta.waitFor()
+  await page.waitForTimeout(220)
+  const anchor = await trigger.boundingBox()
+  const row = await beta.boundingBox()
+  assert.ok((await list.boundingBox()).x >= anchor.x + anchor.width)
+  assert.deepEqual(await list.getByRole('menuitem').allInnerTexts(), ['Beta', 'New project'])
+  await page.mouse.move(row.x + row.width / 2, row.y + row.height / 2, { steps: 10 })
+  await page.waitForTimeout(250)
+  await beta.click()
+  await shelf.filter({ hasText: 'Beta' }).waitFor()
+  await page.evaluate(async (cwd) => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    ui.app.defaultProject = cwd
+  }, a.cwd)
+  await page.keyboard.press('Control+n')
+  await shelf.filter({ hasText: 'Alpha' }).waitFor()
+  await page.mouse.move(1, 1)
+  await page.setViewportSize({ width: 390, height: 540 })
+  await shelf.press('Enter')
+  await trigger.waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowRight')
+  await beta.waitFor()
+  assert.equal(await beta.evaluate((el) => el.matches(':focus')), true)
+  await page.waitForTimeout(220)
+  const box = await list.boundingBox()
+  assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 540)
+  await page.keyboard.press('Escape')
+  await list.waitFor({ state: 'hidden' })
+  assert.equal(await trigger.evaluate((el) => el.matches(':focus')), true)
+  await page.keyboard.press('ArrowRight')
+  await list.getByRole('menuitem', { name: 'New project' }).click()
+  await shelf.filter({ hasText: 'Beta' }).waitFor()
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 async function projectDrop(browser, base) {
   const page = await browser.newPage({
     locale: 'en-US',
@@ -365,6 +419,8 @@ let browser
 try {
   await server.listen()
   browser = await chromium.launch({ channel: 'msedge', headless: true })
+  await projectSwitch(browser, server.resolvedUrls.local[0])
+  console.log('Recent projects, hover, keyboard, narrow layout and default folder passed')
   await projectDrop(browser, server.resolvedUrls.local[0])
   console.log('Project drop zones, DPI, trust, attachments and tab reuse passed')
   for (const folders of [false, true]) {

@@ -268,6 +268,15 @@ it('keeps local image references as file buttons, never parser-created img eleme
   expect(paths('[![image](file.png)](https://example.org)')).toEqual([])
 })
 
+it('requests a preview only for a Markdown image, even when references share a path', () => {
+  const raw = 'pic.png、`pic.png`、[打开](pic.png)、![](pic.png)、![效果图](<D:/图 片/1.png>)'
+  expect(paths(raw)).toEqual(['pic.png', 'pic.png', 'pic.png', 'pic.png', 'D:/图 片/1.png'])
+  expect([...html(raw).matchAll(/data-image-alt="([^"]*)"/g)].map((m) => m[1])).toEqual(['', '效果图'])
+  for (const literal of ['\\![说明](pic.png)', '![]\\(pic.png)', '`![](pic.png)`', '![说明](pic.png'])
+    expect(html(literal), literal).not.toContain('data-image-alt')
+  expect(html('![图 "A"](pic.png)')).toContain('data-image-alt="图 &quot;A&quot;"')
+})
+
 it('never auto-loads remote, parent, device or active-content image references', () => {
   for (const path of [
     'https://example.org/image.png',

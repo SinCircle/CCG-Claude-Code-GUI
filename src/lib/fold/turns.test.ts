@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { restoreTaskProgress } from '../taskState'
 import { Feed, liveGroupFor, type Group } from './feed'
 import { timeDividers } from './time'
 import { directTools, disclosureKeys, processLabel, type ProcessRow, type TimelineRow } from './turns'
@@ -59,7 +60,7 @@ it('keeps a split steer receipt live, hides its interim reply, and never uses on
     done('a'),
     user('adjust', true),
     say('interim'),
-    { ...result('interim', 4000), ccgMoreSteers: true },
+    { ...result('interim', 4000), ccgContinues: true },
   ]
   expect(summary(f.display(events, true))).toEqual(['one', 'group', 'adjust', 'interim'])
   events.push(say('revised'), { ...result('revised', 3000), timestamp: '2026-11-10T11:00:08Z' })
@@ -96,6 +97,92 @@ it('does not merge a manually queued turn, even if the busy flag never goes low'
   ])
   expect(completed[1]).toBe(live[1])
   expect(summary(f.display(events.slice(0, 5), false))).toEqual(['first', 'process', 'first answer'])
+})
+
+it('preserves pending work across an idle gap, a late receipt and an independent user turn', () => {
+  const feed = new Feed()
+  const pending = [
+    user('start'),
+    read('a'),
+    done('a'),
+    user('adjust', true),
+    { ...result('working'), ccgContinues: true },
+  ]
+  const live = ['start', 'group', 'adjust', 'working']
+  expect(summary(feed.display(pending, false))).toEqual(live)
+  const resumed = [...pending, notification('worker')]
+  expect(summary(feed.display(resumed, false))).toEqual([...live, 'group'])
+  const history = [...resumed, user('next'), read('b'), done('b'), result('answer')]
+  const expected = [...live, 'group', 'next', 'process', 'answer']
+  expect(summary(feed.display(history, false))).toEqual(expected)
+  expect(summary(new Feed().display(history, false))).toEqual(expected)
+  const stopped = [...pending, { type: 'ccg_notice', text: 'Interrupted' }]
+  expect(summary(feed.display(stopped, false))).toEqual([...live, 'Interrupted'])
+})
+
+it('replays staggered worker receipts without a Worked for divider between progress reports', () => {
+  const launch = (id: string) => ({
+    ...done(id),
+    agentId: id,
+    tool_use_result: { isAsync: true, status: 'async_launched' },
+  })
+  const note = (id: string) =>
+    '<task-notification><task-id>' + id + '</task-id><status>completed</status></task-notification>'
+  const reply = (id: string) => ({
+    type: 'assistant',
+    message: { id, stop_reason: 'end_turn', content: id },
+  })
+  const first = {
+    type: 'attachment',
+    attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: note('a') },
+  }
+  const events = [
+    user('start'),
+    read('tool'),
+    done('tool'),
+    say('checking'),
+    ...['a', 'b', 'c', 'd', 'e', 'f'].map(launch),
+    first,
+    reply('one'),
+    user('also consider this'),
+    read('followup'),
+    done('followup'),
+    reply('adjusted'),
+    user(note('b')),
+    reply('two'),
+    user(note('c')),
+    reply('three'),
+    user(note('d')),
+    reply('four'),
+    user(note('e')),
+    reply('five'),
+  ]
+  const feed = new Feed()
+  const rows = feed.display(restoreTaskProgress(events), false)
+  expect(rows.some((row) => row.kind === 'process')).toBe(false)
+  expect(summary(rows)).toEqual([
+    'start',
+    'group',
+    'checking',
+    'group',
+    'one',
+    'also consider this',
+    'group',
+    'adjusted',
+    'group',
+    'two',
+    'group',
+    'three',
+    'group',
+    'four',
+    'group',
+    'five',
+  ])
+  const final = restoreTaskProgress([...events, user(note('f')), reply('final')])
+  const finished = feed.display(final, false)
+  expect(finished.filter((row) => row.kind === 'process')).toHaveLength(1)
+  expect(summary(finished).slice(-2)).toEqual(['process', 'final'])
+  expect(new Feed().display(final, false)).toEqual(finished)
 })
 
 it('replays historical turns with queued commands, deduplicating canonical user rows in either order', () => {
@@ -163,7 +250,7 @@ it('folds at the first nonblank streamed text and keeps disclosure keys through 
   events.push(delta('A'))
   const reporting = feed.display(events, true)
   expect(summary(reporting)).toEqual(['one', 'process', ' A'])
-  expect(reporting[1]).toMatchObject({ duration: 4000 })
+  expect(processLabel((reporting[1] as ProcessRow).duration, 'en')).toBe('Work details')
   expect(reporting[2]).not.toHaveProperty('completion')
   const opened = disclosureKeys(reporting)
   events.push(delta('B'))

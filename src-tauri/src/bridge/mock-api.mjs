@@ -62,11 +62,12 @@ async function nextBlock(messages) {
   const prompt = last?.role === 'user' ? messageText(last) : ''
   if (gui && prompt.includes('CCG_DOCUMENT_TEST')) {
     // Only the document suite creates docs/. Return actual Windows paths in
-    // ordinary prose and code spans, without substituting browser URLs.
+    // prose, code spans and explicit Markdown images.
     const docs = join(cwd, 'docs')
     const paths = readdirSync(docs).map((name) => join(docs, name))
     const lines = paths.map((path) => {
       if (path.endsWith('.js')) return '- 源码：' + path
+      if (path.endsWith('.png')) return '- ![](<' + path + '>)'
       if (path.endsWith('.ps1')) return '- PowerShell：`' + path + '`'
       return '- `' + path + '`'
     })

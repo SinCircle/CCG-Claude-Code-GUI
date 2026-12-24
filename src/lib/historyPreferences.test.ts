@@ -13,10 +13,23 @@ import {
   setArchived,
   setPinned,
 } from './historyPreferences'
-import { historyPage, historyRows } from './historyRows'
+import { historyPage, historyRows, recentProjects } from './historyRows'
 import { search } from './claude'
 
 describe('history sidebar', () => {
+  it('offers the five newest distinct other projects with non-archived sessions', () => {
+    const rows = ['D:/A', 'D:/B', 'D:/X', 'd:\\b', 'D:/C', 'D:/D', 'D:/E', 'D:/F', 'D:/G'].map(
+      (cwd, i) => ({ id: String(i), cwd, title: cwd, updated: 10 - i }),
+    )
+    expect(recentProjects(rows, 'd:\\a', new Set(['2']))).toEqual([
+      'D:/B',
+      'D:/C',
+      'D:/D',
+      'D:/E',
+      'D:/F',
+    ])
+  })
+
   it('detaches a deleted preset from closed chats without disturbing other preferences', () => {
     const store: Record<string, string> = { 'cf:systemPrompts:bad': '{', 'cf:theme': 'dark' }
     vi.stubGlobal(

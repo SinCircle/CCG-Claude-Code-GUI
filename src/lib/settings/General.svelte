@@ -28,7 +28,18 @@
 
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Monitor, Sun, Moon, AlertTriangle, Download, Check, RotateCw } from 'lucide-svelte'
+  import { open } from '@tauri-apps/plugin-dialog'
+  import {
+    Monitor,
+    Sun,
+    Moon,
+    AlertTriangle,
+    Download,
+    Check,
+    RotateCw,
+    RotateCcw,
+    FolderOpen,
+  } from 'lucide-svelte'
   import { version } from '../../../package.json'
   import Segmented from '../Segmented.svelte'
   import Switch from './Switch.svelte'
@@ -44,6 +55,28 @@
   })
 
   const app = $derived(ui.app)
+  const resetFolder = $derived(t('重置默认项目文件夹', 'Reset default project folder'))
+  let choosingFolder = $state(false)
+  let folderError = $state(false)
+  async function changeFolder(reset = false) {
+    if (choosingFolder) return
+    choosingFolder = true
+    folderError = false
+    try {
+      const folder = reset
+        ? ''
+        : await open({
+            directory: true,
+            defaultPath: app.defaultProject || undefined,
+            title: t('选择默认项目文件夹', 'Choose default project folder'),
+          })
+      if (folder !== null) app.defaultProject = folder
+    } catch {
+      folderError = true
+    } finally {
+      choosingFolder = false
+    }
+  }
   const checkCcg = $derived(t('检查 CCG 更新', 'Check for CCG updates'))
   const cliBusy = $derived(kernel.reading || kernel.checking || kernel.updating)
   const autoLabel = $derived(t('自动更新 CCG', 'Automatically update CCG'))
@@ -130,6 +163,46 @@
       />
     </div>
   {/each}
+</div>
+<h2>{t('新会话', 'New chats')}</h2>
+<div class="settings-list">
+  <div class="settings-row default-project">
+    <div>
+      <div class="settings-label">{t('默认项目文件夹', 'Default project folder')}</div>
+      {#if app.defaultProject}
+        <div class="settings-note ellipsis" title={app.defaultProject}>{app.defaultProject}</div>
+      {:else}
+        <div class="settings-note">
+          {t(
+            '沿用当前项目，未打开项目时选择文件夹。',
+            'Use the current project or choose a folder if none is open.',
+          )}
+        </div>
+      {/if}
+      {#if folderError}
+        <div class="settings-note" role="alert">
+          {t('无法设置默认文件夹。', 'Could not set the default folder.')}
+        </div>
+      {/if}
+    </div>
+    <div class="menu-controls">
+      {#if app.defaultProject}
+        <button
+          class="icon"
+          title={resetFolder}
+          aria-label={resetFolder}
+          disabled={choosingFolder}
+          onclick={() => changeFolder(true)}
+        >
+          <RotateCcw size={15} />
+        </button>
+      {/if}
+      <button class="settings-action" disabled={choosingFolder} onclick={() => changeFolder()}>
+        <FolderOpen size={15} />
+        {app.defaultProject ? t('更改', 'Change') : t('选择文件夹', 'Choose folder')}
+      </button>
+    </div>
+  </div>
 </div>
 <h2>Windows</h2>
 <div class="settings-list">
@@ -427,10 +500,14 @@
   }
 
   @container settings (max-width: 430px) {
-    div.settings-row:has(:global(.seg)) {
+    div.settings-row:has(:global(.seg)),
+    div.default-project {
       align-items: flex-start;
       flex-direction: column;
       gap: 8px;
+    }
+    .default-project > div {
+      max-width: 100%;
     }
     .ccg-name,
     .kernel-name {

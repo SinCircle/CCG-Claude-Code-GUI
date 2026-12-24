@@ -5,7 +5,7 @@
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
   import { untrack, type Snippet } from 'svelte'
-  import { ChevronDown, CircleAlert, Pencil } from 'lucide-svelte'
+  import { ChevronDown, CircleAlert, Clock3, Pencil } from 'lucide-svelte'
   import { failureLabel } from '../turnFailure'
   import type { Job } from '../jobs'
   import Activity from './Activity.svelte'
@@ -20,6 +20,7 @@
 
   let {
     events,
+    queuedInputs,
     runningCommands = [],
     lang,
     busy,
@@ -36,6 +37,7 @@
     children,
   }: {
     events: any[]
+    queuedInputs?: ReadonlySet<string>
     runningCommands?: readonly Job[]
     lang: Lang
     busy: boolean
@@ -192,6 +194,19 @@
       row.kind === 'user' ? mentions(row.text, true, row.images?.length, row.imageNames) : undefined}
     <article class:user={row.kind === 'user'} class:error={row.error} out:foldTurn|global={row.key}>
       {#if row.kind === 'user'}
+        {#if row.steer && row.uuid && queuedInputs?.has(row.uuid)}
+          {@const label = zh ? '排队中' : 'Queued'}
+          <span
+            class="queued"
+            role="status"
+            aria-label={label}
+            title={zh
+              ? 'Claude Code 已收到，等待处理'
+              : 'Received by Claude Code, waiting to be processed'}
+          >
+            <Clock3 size={14} aria-hidden="true" /><span>{label}</span>
+          </span>
+        {/if}
         {#if row.images?.length}
           <ImageStrip files={row.images} names={row.imageNames} paths={row.imagePaths} {lang} />
         {/if}
@@ -386,6 +401,23 @@
      stack sit closer together, independent of the main or side view. */
   .user + .user {
     margin-top: calc(8px - var(--turn-gap));
+  }
+  .queued {
+    position: absolute;
+    right: calc(100% + 9px);
+    bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    user-select: none;
+    white-space: nowrap;
+  }
+  @container (max-width: 450px) {
+    .queued span {
+      display: none;
+    }
   }
   .prompt {
     overflow-wrap: anywhere;

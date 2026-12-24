@@ -45,7 +45,7 @@ pub struct Document {
     content: String,
 }
 
-fn io_error(error: io::Error) -> &'static str {
+pub(crate) fn io_error(error: io::Error) -> &'static str {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => "not_found",
         io::ErrorKind::PermissionDenied => "access_denied",
@@ -421,7 +421,7 @@ pub async fn open_directory(cwd: String, path: String) -> Result<()> {
             .into_os_string()
             .into_string()
             .map_err(|_| "invalid_path")?;
-        crate::explore(cwd).map_err(|_| "open_failed")
+        crate::explore(cwd)
     })
     .await
     .map_err(|_| "open_failed")?

@@ -29,7 +29,7 @@
       icon: Settings2,
       title: t('通用', 'General'),
       terms:
-        '语言 外观 主题 通知 系统 自动更新 版本 安装 右键 宽度 字号 字体 正文 消息 对话 language theme appearance notifications explorer update cli install windows dark light width size font text CCG GitHub release version',
+        '语言 外观 主题 通知 系统 自动更新 版本 安装 右键 宽度 字号 字体 正文 消息 对话 新会话 默认项目文件夹 默认目录 路径 language theme appearance notifications explorer update cli install windows dark light width size font text new chats default project folder directory path CCG GitHub release version',
     },
     {
       id: 'keys',

@@ -86,3 +86,41 @@ export function taskNotice(text: unknown) {
     state: reportedState(header.match(/<status>([^<]+)<\/status>/)?.[1]?.trim()),
   }
 }
+
+// Saved sessions have no live task snapshots. Reconstruct only the intervals
+// between asynchronous launches and their receipts, never a live task.
+export function restoreTaskProgress(events: any[]) {
+  const pending = new Map<string, string>()
+  for (const event of events) {
+    if (event.parent_tool_use_id || event.isSidechain) continue
+    if (event.type === 'assistant') {
+      if (pending.size) event.ccgPendingWork = 'continuation'
+      continue
+    }
+    const content =
+      event.type === 'user'
+        ? event.message?.content
+        : event.attachment?.commandMode === 'task-notification'
+          ? event.attachment.prompt
+          : undefined
+    if (!content) continue
+    const blocks = typeof content === 'string' ? [{ text: content }] : content
+    if (!Array.isArray(blocks)) continue
+    for (const block of blocks) {
+      if (block?.type === 'tool_result') {
+        const receipt = toolReceipt(event, block)
+        const id = event.agentId || (receipt?.taskType === 'local_workflow' && receipt.taskId)
+        if (id && (receipt?.isAsync || receipt?.status === 'async_launched') && !block.is_error)
+          pending.set(id, block.tool_use_id)
+      } else if (pending.size) {
+        const notice = taskNotice(block?.text)
+        if (!notice || notice.state === 'paused') continue
+        if (notice.id && pending.delete(notice.id)) continue
+        if (notice.call) {
+          for (const [id, call] of pending) if (call === notice.call) pending.delete(id)
+        }
+      }
+    }
+  }
+  return events
+}

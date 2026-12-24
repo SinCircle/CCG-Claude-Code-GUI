@@ -36,7 +36,7 @@ function fixtures(cwd, profile) {
     message: {
       id: 'msg_' + randomUUID(),
       role: 'assistant',
-      content: [{ type: 'text', text: '`zoom-check.pdf` and `zoom-check.png`' }],
+      content: [{ type: 'text', text: '`zoom-check.pdf` and ![](zoom-check.png)' }],
     },
   }
   copyFileSync('src-tauri/icons/icon.png', join(cwd, 'zoom-check.png'))

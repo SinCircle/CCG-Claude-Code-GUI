@@ -21,7 +21,8 @@ import { afterDisclosure } from './motion'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
 import { ChecklistIndex, currentChecklist } from './checklist'
-import { runningWorkflows, taskRunning, updateTasks } from './agents'
+import { isAgent, isWorkflow, runningWorkflows, taskRunning, updateTasks } from './agents'
+import { restoreTaskProgress } from './taskState'
 import { sessionActivity } from './activity'
 import { activeJobSection, JobIndex } from './jobs'
 import { contextUsage } from './context'
@@ -38,6 +39,7 @@ import {
   type Toolbar,
 } from './preferences'
 import { noticeText } from './noticeText'
+import { recentProjects } from './historyRows'
 import {
   editablePrompt,
   internalPrompt,
@@ -87,6 +89,7 @@ type Panel = '' | 'settings' | 'trust' | 'bypass' | 'commands' | 'rewind' | 'nat
 type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer: number }
 const navigation = $state({
   lang: (load('lang') as Lang) || ((navigator.language.startsWith('zh') ? 'zh' : 'en') as Lang),
+  defaultProject: load('defaultProject'),
   theme: load('theme') || 'system',
   notifications: load('notifications') !== '0',
   foreground: true,
@@ -197,7 +200,13 @@ class Workspace {
     if (!enabled) for (const tab of [active, ...parked]) tab.retract()
   }
   private completeIfIdle(answer: string | undefined) {
-    if (!this.running && !this.queue.length && !this.stopping && !this.waitingForInput)
+    if (
+      !this.running &&
+      !this.awaitingFollowUp &&
+      !this.queue.length &&
+      !this.stopping &&
+      !this.waitingForInput
+    )
       this.report('done', answer)
   }
   async switchTo(tab: Workspace) {
@@ -274,6 +283,13 @@ class Workspace {
   }
   set scope(v: string) {
     navigation.scope = v
+  }
+  get defaultProject() {
+    return navigation.defaultProject
+  }
+  set defaultProject(path: string) {
+    save('defaultProject', path)
+    navigation.defaultProject = path
   }
   progress = new StreamProgress()
   view = $state<'history' | 'chat' | 'native'>('history')
@@ -371,7 +387,7 @@ class Workspace {
     if (w.historyDraft) return 'draft'
     return ''
   }
-  sessions = $derived.by(() => {
+  private indexedSessions = $derived.by(() => {
     const local = [this, ...parked]
       .filter((w) => w.cwd && (w.title || w.historyDraft || w.hasActivity() || w.sideHistory.length))
       .map((w) => ({
@@ -392,10 +408,14 @@ class Workspace {
           list[index] = { ...saved, title, updated: Math.max(saved.updated, row.updated) }
       }
     }
-    return (this.scope ? list.filter((s) => normalize(s.cwd) === normalize(this.scope)) : list).sort(
-      (a, b) => b.updated - a.updated,
-    )
+    return list.sort((a, b) => b.updated - a.updated)
   })
+  sessions = $derived(
+    this.scope
+      ? this.indexedSessions.filter((s) => normalize(s.cwd) === normalize(this.scope))
+      : this.indexedSessions,
+  )
+  recentProjects = $derived(recentProjects(this.indexedSessions, this.cwd, archivedSessions))
   loading = $state(false)
   panel = $state<Panel>('')
   settingsPage: 'general' | 'prompts' = 'general'
@@ -428,7 +448,14 @@ class Workspace {
   events = $state.raw<any[]>([])
   approvals = $state.raw<any[]>([])
   tasks = $state.raw<Record<string, any>>({})
-  private tasksRunning = $derived(Object.values(this.tasks).some(taskRunning))
+  // Detached commands and monitors can outlive a final answer. Delegated
+  // work and queued inputs still need a reply from the main conversation.
+  private pendingWork = $derived.by(() => {
+    if (this.queuedInputs.size) return 'continuation'
+    const running = Object.values(this.tasks).filter(taskRunning)
+    if (running.some((task) => isAgent(task) || isWorkflow(task))) return 'continuation'
+    if (running.length) return 'background'
+  })
   private workflowIndex = new WorkflowIndex()
   workflows = $derived(this.workflowIndex.update(this.events, this.tasks))
   private checklistIndex = new ChecklistIndex()
@@ -536,13 +563,27 @@ class Workspace {
       this.documentFailure(reason)
     }
   }
-  private async openDirectory(path: string) {
+  private openDirectory(path: string) {
+    return this.showFolder(invoke('open_directory', { path, cwd: this.cwd }))
+  }
+  exploreProject(cwd: string) {
+    return this.showFolder(invoke('explore', { cwd }))
+  }
+  private async showFolder(request: Promise<void>) {
     const seq = ++this.documentSeq
     try {
-      await invoke('open_directory', { path, cwd: this.cwd })
-    } catch {
+      await request
+    } catch (reason) {
       if (seq !== this.documentSeq || this !== active) return
-      this.fail(t('无法打开文件夹，请确认路径仍然有效。', 'Could not open this folder. Check the path.'))
+      this.documentFailure(
+        reason,
+        reason === 'not_found'
+          ? t(
+              '找不到文件夹，可能尚未创建或已移动。',
+              'Folder not found. It may not exist yet or may have moved.',
+            )
+          : t('无法打开文件夹，请确认路径仍然有效。', 'Could not open this folder. Check the path.'),
+      )
     }
   }
   async revealDocument(path: string) {
@@ -618,11 +659,15 @@ class Workspace {
   private forkSource = ''
   private resumeAt = ''
   private outgoing = new Map<string, Prompt>()
+  // Claude Code can accept an input long before it starts processing it.
+  // Keep this distinct from the editable, unsent queue in the composer.
+  readonly queuedInputs = new SvelteSet<string>()
   // A new chat can receive its CLI session ID after the first successful send.
   private pendingImageNames = new Map<string, (string | undefined)[]>()
   promptKeys = $state.raw<string[]>([])
   private connectedPrompts = $state.raw<string[] | null>([])
   private awaitingFollowUp = $state(false)
+  private interimReply = false
   setSystemPrompts(keys: string[]) {
     this.promptKeys = keys
     if (this.started && !this.fork) saveSystemPrompts(this.id, keys)
@@ -833,15 +878,28 @@ class Workspace {
       if (seq === historySeq) this.historyLoading = false
     }
   }
-  async pick() {
+  async pick(title?: string) {
     try {
-      const cwd = await open({ directory: true, multiple: false })
+      const cwd = await open({ directory: true, multiple: false, title })
       if (cwd) await this.enter(cwd)
     } catch (e) {
       this.fail(e)
     }
   }
+  async switchProject(cwd: string) {
+    const seq = this.launchSeq
+    try {
+      const available = !desktop || (await invoke<boolean>('is_project_folder', { path: cwd }))
+      if (seq !== this.launchSeq || this !== active) return
+      return available
+        ? this.enter(cwd)
+        : this.pick(t('原项目目录不可用，请选择文件夹', 'Project folder unavailable. Choose a folder'))
+    } catch (e) {
+      if (seq === this.launchSeq && this === active) this.fail(e)
+    }
+  }
   newChat() {
+    if (this.defaultProject) return this.switchProject(this.defaultProject)
     const project = this.cwd || this.scope
     return project ? this.enter(project) : this.pick()
   }
@@ -1102,7 +1160,7 @@ class Workspace {
             import('./fold/Timeline.svelte'),
           ])
           if (seq !== this.launchSeq || active !== this) return
-          next.events = events.concat(next.events)
+          next.events = restoreTaskProgress(events).concat(next.events)
           next.checkpoints = next.checkpointList(next.events)
         }
       }
@@ -1264,6 +1322,7 @@ class Workspace {
     connections.delete(generation)
     this.generation = ++sequence
     this.outgoing.clear()
+    this.queuedInputs.clear()
     this.pendingImageNames.clear()
     this.flush()
     clearTimeout(this.idleTimer)
@@ -1284,6 +1343,7 @@ class Workspace {
     this.mcpBusy = false
     this.tasks = {}
     this.awaitingFollowUp = false
+    this.interimReply = false
     if (this.sidePending) {
       this.sideDraft ||= this.sidePending
       this.publishDraft()
@@ -1805,6 +1865,7 @@ class Workspace {
       this.fail(e)
       if (steer) {
         this.outgoing.delete(uuid)
+        this.queuedInputs.delete(uuid)
         this.recover([prompt])
         return
       }
@@ -1833,7 +1894,8 @@ class Workspace {
     else if (cmd === '/help') this.show('commands')
     else if (cmd === '/clear' || cmd === '/new') {
       this.draft = { text: '', files: [] }
-      await this.enter(this.cwd)
+      if (cmd === '/new') await this.newChat()
+      else await this.enter(this.cwd)
     } else if (cmd === '/resume') {
       this.history(this.cwd)
     } else if (cmd === '/fork' || cmd === '/branch') {
@@ -1886,6 +1948,13 @@ class Workspace {
   }
   consume(m: any) {
     const main = mainTurnEvent(m)
+    if (m.type === 'command_lifecycle') {
+      const id = m.command_uuid
+      if (!main || !this.outgoing.has(id)) return
+      if (m.state === 'queued') this.queuedInputs.add(id)
+      else this.queuedInputs.delete(id)
+      return
+    }
     if (m.type === 'result' && !main) return
     const requesting = m.type === 'system' && m.subtype === 'status' && m.status === 'requesting'
     if (!this.busy && main && (requesting || m.type === 'stream_event')) {
@@ -2078,16 +2147,20 @@ class Workspace {
       // A receipt closes the preceding output, even when it came from an
       // autonomous turn. Only its own prompts can become editable or retryable.
       const answered = takeAnswered(this.outgoing, m)
+      for (const id of this.queuedInputs) if (!this.outgoing.has(id)) this.queuedInputs.delete(id)
       const wasBusy = this.busy
       const stopped = this.stopping
       const failed = turnFailed(m)
       this.busy = this.outgoing.size > 0
       this.stopping = false
+      const continues =
+        this.busy || m.queued_turn_count > 0 || this.pendingWork === 'continuation' || this.interimReply
+      this.interimReply = false
       if (stopped) this.note(t('已中断', 'Interrupted'))
       else
         this.append({
           ...m,
-          ccgMoreSteers: this.busy,
+          ccgContinues: continues,
           timestamp: m.timestamp ?? new Date().toISOString(),
         })
       this.flush()
@@ -2098,7 +2171,7 @@ class Workspace {
       this.usage = m
       // Removing the last background row can precede Claude's automatic
       // follow-up. Wait for its result or an explicit new request.
-      this.awaitingFollowUp = this.hasTasks() || m.queued_turn_count > 0
+      this.awaitingFollowUp = this.hasTasks() || (!stopped && !failed && continues)
       void this.syncSettings()
       void this.refreshContext()
       this.activity = ''
@@ -2107,7 +2180,7 @@ class Workspace {
       if (stopped) this.acknowledge()
       else if (wasBusy) {
         if (failed) this.report('action')
-        else if ((m.queued_turn_count ?? 0) === 0) this.completeIfIdle(m.result)
+        else this.completeIfIdle(m.result)
       }
       if (this.historyOpen && !this.busy) void this.refresh()
       if (this !== active) this.releaseIdle()
@@ -2120,16 +2193,25 @@ class Workspace {
     }
     if (m.type === 'user' && m.isReplay) return
     if (this.stopping && turnFailed(m)) return
-    // The task can finish before the next UI flush. Keep its state with the
-    // incoming prose so a later notification cannot turn progress into a report.
-    if (
-      main &&
-      (m.type === 'assistant' ||
-        m.event?.delta?.type === 'text_delta' ||
-        m.event?.content_block?.type === 'text') &&
-      this.tasksRunning
-    )
-      m = { ...m, ccgTasksPending: true }
+    // A worker can finish mid-sentence. Keep the same completion decision
+    // for the streamed text, its receipt and the desktop notification.
+    if (main) {
+      const frame = m.event
+      const content = m.message?.content
+      if (frame?.type === 'message_start' || m.message?.stop_reason === 'tool_use')
+        this.interimReply = false
+      const prose =
+        (frame?.delta?.type === 'text_delta' && frame.delta.text?.trim()) ||
+        (frame?.content_block?.type === 'text' && frame.content_block.text?.trim()) ||
+        (m.type === 'assistant' &&
+          (typeof content === 'string' ||
+            (Array.isArray(content) && content.some((b) => b?.type === 'text'))))
+      if (prose && this.pendingWork) {
+        m = { ...m, ccgPendingWork: this.pendingWork }
+        if (this.pendingWork === 'continuation' && m.message?.stop_reason !== 'tool_use')
+          this.interimReply = true
+      }
+    }
     if (
       ['user', 'assistant', 'stream_event', 'system', 'tool_progress', 'tool_use_summary'].includes(
         m.type,
@@ -2308,7 +2390,7 @@ class Workspace {
       const events = await invoke<any[]>('read_session', { id: this.nativeId })
       if (events.length) {
         this.identifySession(this.nativeId)
-        this.events = events
+        this.events = restoreTaskProgress(events)
         this.checkpoints = this.checkpointList(events)
         this.key = ++viewKey
       }

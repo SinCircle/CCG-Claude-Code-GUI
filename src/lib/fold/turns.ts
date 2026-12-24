@@ -67,7 +67,13 @@ function liveGroup(row: Group) {
 
 // Work on display rows only. Tool references and edit checkpoints always point
 // at the chronological source; moving a steer never changes the transcript.
-function project(rows: Row[], start: number, end: number, complete: boolean, output: TimelineRow[]) {
+function project(
+  rows: Row[],
+  start: number,
+  end: number,
+  phase: 'live' | 'reporting' | 'complete',
+  output: TimelineRow[],
+) {
   const first = rows[start]
   const last = rows[end - 1]
   // A background wakeup has no new prompt. Its work belongs to the
@@ -79,14 +85,14 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
       : last.kind === 'assistant' && previous?.kind === 'assistant' && previous.completion
         ? previous
         : undefined
-  if (!complete || !origin) {
-    const liveTail = complete ? undefined : rows.at(-1)
+  if (phase === 'live' || !origin) {
+    const liveTail = phase === 'live' ? rows.at(-1) : undefined
     for (let i = start; i < end; i++) {
       const row = rows[i]
       if (!visible(row, liveTail)) continue
       // Inspecting a running tool is temporary. Retire only its disclosure
       // at completion, whether it ends up standalone or inside a process.
-      output.push(!complete && row.kind === 'group' ? liveGroup(row) : row)
+      output.push(liveTail && row.kind === 'group' ? liveGroup(row) : row)
     }
     return
   }
@@ -98,8 +104,8 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
   let afterSteer = false
   for (let i = start; i < end; i++) {
     const row = rows[i]
-    // Only a pending steer makes an earlier reply provisional.
-    const interim = row.completion?.more
+    // A pending steer or delegated task makes this receipt provisional.
+    const interim = continuing(row)
     if (row.completion && measured != null) {
       const ms = row.completion.duration
       measured = ms != null && ms >= 0 ? measured + ms : undefined
@@ -134,19 +140,29 @@ function project(rows: Row[], start: number, end: number, complete: boolean, out
     const until = details.findLast((row) => row.through != null || row.timestamp != null)
     const endTime = last.through ?? last.timestamp
     const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
-    // A single receipt omits work before a steer.
+    // A single receipt omits work before a continuation.
     // With no wall clock, only add receipts if they cover the entire chain.
     const duration = split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed
     output.push({
       kind: 'process',
       key: -origin.key,
       rows: details,
-      duration: duration > 0 ? duration : undefined,
+      // Fold at the start of the report, but don't claim a finished duration
+      // until its receipt arrives. An undated summary reads "Work details".
+      duration: phase === 'complete' && duration > 0 ? duration : undefined,
       timestamp: details.find((row) => row.timestamp != null)?.timestamp,
       through: until?.through ?? until?.timestamp,
     })
   } else boundary = 0
   for (let i = boundary; i < work.length; i++) output.push(work[i])
+}
+
+// A live receipt is authoritative. Replayed transcripts only have the
+// pending-work marker on the assistant block.
+function continuing(row: Row) {
+  return row.completion
+    ? !!row.completion.more
+    : row.kind === 'assistant' && row.progressOnly === 'continuation'
 }
 
 // Feed reports the first modified source row, including late tool results.
@@ -169,14 +185,22 @@ export class TurnTimeline {
       this.output.length = this.ranges.pop()!.offset
     }
     let start = this.ranges.at(-1)?.end ?? 0
-    const emit = (end: number, through = end) => {
+    let reported = start
+    // The CLI goes idle between a launch receipt and a task wakeup. Preserve
+    // the live suffix across that gap, including when another user turn starts.
+    let pending = false
+    const emit = (
+      end: number,
+      through = pending ? reported : end,
+      phase: 'reporting' | 'complete' = 'complete',
+    ) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
-      if (through > start) project(rows, start, through, true, this.output)
-      if (through < end) project(rows, through, end, false, this.output)
-      start = end
+      if (through > start) project(rows, start, through, phase, this.output)
+      if (through < end) project(rows, through, end, 'live', this.output)
+      start = reported = end
+      pending = false
     }
-    let reported = start
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
       const reply = reportingReply(row)
@@ -186,15 +210,20 @@ export class TurnTimeline {
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
       // A steer can only join an existing user prompt, never a task receipt.
       if ((row.kind === 'user' && (!row.steer || rows[start].kind !== 'user')) || separate) {
-        emit(i, row.kind === 'notice' && row.interrupted ? start : i)
+        emit(i, row.kind === 'notice' && row.interrupted ? start : undefined)
       }
       // Once delivered, a reply remains visible even if another task
       // wakes Claude and its new answer is only an addendum.
-      if (separate || (row.completion && !row.completion.more)) emit(i + 1)
+      if (continuing(row)) {
+        pending = true
+        reported = start
+      } else if (row.completion) pending = false
+      if (separate || (row.completion && !pending)) emit(i + 1)
     }
     // Keep the last report and its folded work in place when tools resume.
     // Only the suffix is live. One range lets the next report extend the same fold.
-    emit(rows.length, busy ? Math.max(start, reported) : rows.length)
+    if (busy) emit(rows.length, reported, 'reporting')
+    else emit(rows.length)
     return this.output.slice()
   }
 }

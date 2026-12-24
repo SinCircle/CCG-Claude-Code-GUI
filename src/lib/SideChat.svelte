@@ -116,7 +116,12 @@
       <div class="reply">
         {#if item.response}
           <div class="answer" in:arrive={incoming}>
-            <Markdown text={reporting ? prefix : item.response} lang={app.lang} streaming={reporting} />
+            <Markdown
+              text={reporting ? prefix : item.response}
+              lang={app.lang}
+              cwd={app.cwd}
+              streaming={reporting}
+            />
             <span class="copy"><Copy text={item.response} lang={app.lang} /></span>
           </div>
         {/if}

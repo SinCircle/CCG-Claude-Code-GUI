@@ -197,6 +197,7 @@
               }}
               editing={app.editing?.id}
               events={app.events}
+              queuedInputs={app.queuedInputs}
               runningCommands={app.runningCommands}
               lang={app.lang}
               busy={app.busy}

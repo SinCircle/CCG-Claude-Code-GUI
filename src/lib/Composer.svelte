@@ -10,6 +10,7 @@
     ChevronDown,
     ChevronRight,
     Folder,
+    FolderPlus,
     Shield,
     FilePenLine,
     ListChecks,
@@ -32,6 +33,7 @@
   import Segmented from './Segmented.svelte'
   import ContextMeter from './ContextMeter.svelte'
   import { disclose, surface } from './motion'
+  import { anchorMenu } from './anchorMenu'
   import { basename, modelName, type Attachment, type Model, type Prompt, type Session } from './claude'
   import { imageRef, orderImages } from './inlineImages'
   import { imageNames } from './imageNames'
@@ -54,8 +56,10 @@
   let area: HTMLTextAreaElement, root: HTMLElement
   let menu = $state(''),
     cursor = $state(0)
-  const nestedProject = $derived(app.started && menu === 'project')
-  const menuAnchor = $derived(nestedProject ? 'more' : menu)
+  const projectMenu = $derived(menu === 'project' || menu === 'switch')
+  const nestedProject = $derived(app.started && projectMenu)
+  const menuAnchor = $derived(nestedProject ? 'more' : projectMenu ? 'project' : menu)
+  let projectTrigger = $state<HTMLButtonElement>()
   let files = $state.raw<string[]>([])
   let filesPending = $state(false)
   let models = $derived(
@@ -174,6 +178,17 @@
       e.target.closest('[data-menu], .floating')
     ) {
       const trigger = root.querySelector<HTMLButtonElement>('[data-menu="' + menuAnchor + '"]')
+      if (menu === 'switch' && (escape || e.key === 'ArrowLeft')) {
+        e.preventDefault()
+        hideProjects()
+        projectTrigger?.focus({ preventScroll: true })
+        return
+      }
+      if (e.key === 'ArrowRight' && e.target === projectTrigger) {
+        e.preventDefault()
+        void showProjects(true)
+        return
+      }
       if (
         (nestedProject && (escape || e.key === 'ArrowLeft')) ||
         (menu === 'more' && e.key === 'ArrowRight' && e.target.matches('.project-entry'))
@@ -182,9 +197,10 @@
         switchProjectMenu()
         return
       }
+      const popup = e.target.closest('.floating') ?? root.querySelector('.floating:not([inert])')
       const items = Array.from(
-        root.querySelectorAll<HTMLButtonElement>('.floating:not([inert]) button:enabled'),
-      )
+        popup?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? [],
+      ).filter((item) => item.closest('.floating') === popup)
       const at = items.indexOf(e.target as HTMLButtonElement)
       if (e.key === 'Tab' && (e.shiftKey ? at <= 0 : at === items.length - 1)) {
         menu = ''
@@ -441,6 +457,36 @@
       preventScroll: true,
     })
     menu = ''
+  }
+  function hideProjects() {
+    if (menu === 'switch') menu = 'project'
+  }
+  async function showProjects(focus = false) {
+    menu = 'switch'
+    if (!focus) return
+    await tick()
+    root?.querySelector<HTMLButtonElement>('.project-list button')?.focus({ preventScroll: true })
+  }
+  function projectList(list: HTMLElement) {
+    const popup = anchorMenu(list, projectTrigger!, hideProjects, 'side')
+    const group = list.parentElement!
+    // Allow crossing the gap between surfaces without closing the submenu.
+    let timer: number
+    const stay = () => clearTimeout(timer)
+    const leave = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse' && !list.matches(':focus-within'))
+        timer = window.setTimeout(hideProjects, 180)
+    }
+    group.addEventListener('pointerleave', leave)
+    group.addEventListener('pointerenter', stay)
+    return {
+      destroy() {
+        stay()
+        group.removeEventListener('pointerleave', leave)
+        group.removeEventListener('pointerenter', stay)
+        popup.destroy()
+      },
+    }
   }
   function outside(e: PointerEvent) {
     escapeAt = -Infinity
@@ -864,26 +910,63 @@
               />
             </div>
           {/if}
-        {:else if menu === 'project'}
+        {:else if projectMenu}
           <button
             title={app.cwd}
             onclick={() => {
               closeProjectMenu()
-              invoke('explore', { cwd: app.cwd }).catch(app.fail)
+              void app.exploreProject(app.cwd)
             }}
           >
             <FolderOpen size={16} />{t('在资源管理器中打开', 'Show in Explorer')}
           </button>
-          <button
-            onclick={() => {
-              closeProjectMenu()
-              void app.pick()
-            }}
-          >
-            <Folder size={16} />{app.started
-              ? t('打开其他项目', 'Open another project')
-              : t('切换项目', 'Switch project')}
-          </button>
+          <div>
+            <button
+              bind:this={projectTrigger}
+              class="switch-project"
+              aria-haspopup="menu"
+              aria-expanded={menu === 'switch'}
+              onpointerenter={(e) => e.pointerType === 'mouse' && showProjects()}
+              onclick={(e) => showProjects(e.detail === 0)}
+            >
+              <Folder size={16} />{t('切换项目', 'Switch project')}
+              <span class="spacer"></span><ChevronRight size={14} />
+            </button>
+            {#if menu === 'switch'}
+              <div
+                class="floating project-list"
+                role="menu"
+                aria-label={t('切换项目', 'Switch project')}
+                use:projectList
+                transition:surface={'context'}
+              >
+                {#each app.recentProjects as cwd (cwd)}
+                  <button
+                    role="menuitem"
+                    title={cwd}
+                    onclick={() => {
+                      closeProjectMenu()
+                      void app.switchProject(cwd)
+                    }}
+                  >
+                    <Folder size={16} /><span class="ellipsis">{basename(cwd)}</span>
+                  </button>
+                {/each}
+                {#if app.recentProjects.length}<div class="project-divider" role="separator"></div>{/if}
+                <button
+                  role="menuitem"
+                  onclick={() => {
+                    closeProjectMenu()
+                    void app.pick(
+                      t('新建项目 · 选择或创建文件夹', 'New project · Choose or create a folder'),
+                    )
+                  }}
+                >
+                  <FolderPlus size={16} />{t('新建项目', 'New project')}
+                </button>
+              </div>
+            {/if}
+          </div>
           <button
             onclick={() => {
               closeProjectMenu()
@@ -959,7 +1042,7 @@
       <div class="shelf">
         <button
           data-menu="project"
-          aria-expanded={menu === 'project'}
+          aria-expanded={projectMenu}
           class="project"
           title={app.cwd}
           onclick={(event) => toggle('project', event)}
@@ -1309,6 +1392,17 @@
   }
   .floating.wide {
     width: 100%;
+  }
+  .switch-project[aria-expanded='true'] {
+    background: var(--hover);
+  }
+  .floating.project-list {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    color: var(--ink);
+    min-width: min(188px, calc(100vw - 14px));
+    max-width: min(280px, calc(100vw - 14px));
   }
   .floating::-webkit-scrollbar-track {
     margin: 9px 0;

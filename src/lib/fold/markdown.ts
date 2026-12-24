@@ -63,11 +63,16 @@ function math(level: 'block' | 'inline'): TokenizerAndRendererExtension {
   }
 }
 
-function fileButton({ path, line, suffix = '' }: FileReference, labelHtml?: string) {
+function fileButton(
+  { path, line, suffix = '' }: FileReference,
+  { labelHtml, imageAlt }: { labelHtml?: string; imageAlt?: string } = {},
+) {
   const attr = escape(path)
   const at = line ? ` data-file-line="${line}"` : ''
+  // An empty alt still requests a preview. Ordinary file references omit the attribute.
+  const image = imageAlt === undefined ? '' : ` data-image-alt="${escape(imageAlt)}"`
   const label = labelHtml?.trim() || escape(basename(path) + suffix)
-  return `<button type="button" class="file-link" data-file-path="${attr}"${at} title="${attr}${escape(suffix)}">${label}</button>`
+  return `<button type="button" class="file-link" data-file-path="${attr}"${at}${image} title="${attr}${escape(suffix)}">${label}</button>`
 }
 
 // Markdown splits "\.config" and "\_notes" into escapes. Rejoin just the
@@ -119,7 +124,7 @@ export function createParser(zh: boolean) {
       image({ href, text }) {
         const ref = !insideLink && fileReference(href, true)
         return ref && inlineImagePath(ref.path)
-          ? fileButton(ref)
+          ? fileButton(ref, { imageAlt: text })
           : escape(text || (zh ? '图片' : 'Image'))
       },
       codespan({ text }) {
@@ -145,7 +150,7 @@ export function createParser(zh: boolean) {
         try {
           const text = this.parser.parseInline(tokens)
           const ref = fileReference(href, true)
-          if (ref) return fileButton(ref, text)
+          if (ref) return fileButton(ref, { labelHtml: text })
           if (!/^https?:\/\//i.test(href)) return text
           return '<a href="' + escape(href) + '" rel="noreferrer noopener">' + text + '</a>'
         } finally {
@@ -250,10 +255,10 @@ function formatMessage(text: string, lang: Lang): DocumentFragment {
         'title',
         'data-file-path',
         'data-file-line',
+        'data-image-alt',
       ],
-      // A drive letter looks like a URI scheme. Only this inert, renderer-owned
-      // attribute may contain one. Keep href and other attributes restricted.
-      ADD_URI_SAFE_ATTR: ['data-file-path'],
+      // Drive letters can resemble URI schemes in inert paths and alt text.
+      ADD_URI_SAFE_ATTR: ['data-file-path', 'data-image-alt'],
       ALLOW_DATA_ATTR: false,
     })
     if (clean) {
@@ -305,7 +310,7 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
       slots.set(link, null)
       continue
     }
-    if (!inlineImagePath(path)) continue
+    if (link.dataset.imageAlt === undefined) continue
     // A zero-size slot keeps asynchronously decoded images in document order,
     // after their paragraph (including any punctuation after the filename).
     const slot = document.createComment('')
@@ -331,7 +336,7 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
     const src = await projectImage(cwd, path)
     if (!node.contains(slot) || !src) return
     const img = new Image()
-    img.alt = link.textContent || ''
+    img.alt = link.dataset.imageAlt || link.textContent || ''
     img.src = src
     await img.decode()
     if (!node.contains(slot)) return

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { surface } from './motion'
-  import { invoke } from '@tauri-apps/api/core'
   import {
     Archive,
     ArchiveRestore,
@@ -329,7 +328,7 @@
           true,
         )
         add('explore', FolderOpen, t('在资源管理器中打开', 'Show in Explorer'), () =>
-          invoke('explore', { cwd }),
+          app.exploreProject(cwd),
         )
         add('copy-path', Copy, t('复制项目路径', 'Copy project path'), write(cwd))
         if (project)

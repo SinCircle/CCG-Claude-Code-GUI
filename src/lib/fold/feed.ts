@@ -26,7 +26,7 @@ export type TextRow = {
   manualCompact?: boolean
   uuid?: string
   steer?: boolean
-  progressOnly?: boolean
+  progressOnly?: 'continuation' | 'background' | 'tool'
   endTurnId?: string
   timestamp?: number
   through?: number
@@ -359,7 +359,8 @@ export class Feed {
       const created = this.text('assistant', text, undefined, error)
       // Classify once, at the first visible text, not on every delta or replay.
       const row = this.rows[created.row] as TextRow
-      if (event?.ccgTasksPending || event?.message?.stop_reason === 'tool_use') row.progressOnly = true
+      if (event?.ccgPendingWork) row.progressOnly = event.ccgPendingWork
+      else if (event?.message?.stop_reason === 'tool_use') row.progressOnly = 'tool'
       return created
     }
     if (ref.action != null) this.patch(ref, { output: text })
@@ -685,12 +686,13 @@ export class Feed {
         }
         if (this.rows.length) {
           const i = this.rows.length - 1
+          const tail = this.rows[i]
           this.changed = Math.min(this.changed, i)
           this.rows[i] = {
-            ...this.rows[i],
+            ...tail,
             // A streamed reply may have started long before the turn finished.
-            through: this.timestamp ?? this.rows[i].through,
-            completion: { duration: e.duration_ms, more: e.ccgMoreSteers },
+            through: this.timestamp ?? tail.through,
+            completion: { duration: e.duration_ms, more: e.ccgContinues },
           }
         }
         this.streams.clear()

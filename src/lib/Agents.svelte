@@ -394,7 +394,7 @@
         {#if answer}
           <div class="answer">
             <span class="copy"><Copy text={answer} lang={app.lang} /></span>
-            <Markdown text={answer} lang={app.lang} />
+            <Markdown text={answer} lang={app.lang} cwd={app.cwd} />
           </div>
           {#if activity.length}
             <div class="actions">

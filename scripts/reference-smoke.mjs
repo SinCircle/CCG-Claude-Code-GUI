@@ -39,9 +39,16 @@ try {
       window.openedFolders = []
       window.openedFiles = []
       window.directoryChecks = []
+      window.imageReads = []
       window.__TAURI_INTERNALS__ = {
         invoke: async (key, params) => {
           if (key === 'list_sessions') return [source]
+          if (key === 'inline_image') {
+            window.imageReads.push(params.path)
+            const image = document.createElement('canvas')
+            image.width = image.height = 16
+            return image.toDataURL()
+          }
           if (key === 'document_directories') {
             window.directoryChecks.push(params)
             return ['D:\\Download', './资料']
@@ -399,6 +406,24 @@ try {
   await page.keyboard.insertText('说明')
   assert.equal(await area.inputValue(), token + '说明')
   assert.equal(await page.evaluate(() => app.draft.text), '[Image #1]说明')
+  // Only the two Markdown image tokens should read files, even with repeated paths.
+  await page.evaluate(() => {
+    const text =
+      'pic.png、`pic.png`、[原图](pic.png)、![](pic.png)、![对比](<图 片.png>)\n\n' +
+      '[报告目录](<D:/Notes/报告 目录/>) 和 `research/`'
+    app.events = [...app.events, { type: 'assistant', message: { content: text } }]
+  })
+  const pictures = prose.locator('.inline-image img')
+  await pictures.nth(1).waitFor()
+  assert.equal(await prose.locator('.file-link[data-file-path="pic.png"]').count(), 4)
+  assert.deepEqual(await page.evaluate(() => window.imageReads.sort()), ['pic.png', '图 片.png'])
+  assert.deepEqual(await pictures.evaluateAll((imgs) => imgs.map((img) => img.alt)), ['pic.png', '对比'])
+  for (const title of ['报告目录', 'research'])
+    await prose.getByRole('button', { name: title, exact: true }).click()
+  assert.deepEqual(await page.evaluate(() => window.openedFolders.slice(-2)), [
+    { cwd: 'D:/Notes', path: 'D:/Notes/报告 目录/' },
+    { cwd: 'D:/Notes', path: 'research/' },
+  ])
   await page.evaluate(() => {
     app.busy = true
   })

@@ -2,6 +2,22 @@ import { normalize, type Session } from './claude'
 
 const threeDays = 72 * 60 * 60 * 1000
 
+// The session index is already newest first. Ignore the history sidebar's
+// filter so switching projects also works in a project-scoped view.
+export function recentProjects(rows: Session[], current: string, archived: ReadonlySet<string>) {
+  const seen = new Set([normalize(current)])
+  const paths: string[] = []
+  for (const { id, cwd } of rows) {
+    if (!cwd || archived.has(id)) continue
+    const key = normalize(cwd)
+    if (seen.has(key)) continue
+    seen.add(key)
+    paths.push(cwd)
+    if (paths.length === 5) break
+  }
+  return paths
+}
+
 // Keep the CLI's recency order within both lists and within each folder.
 // A project is old only if all of its conversations are old.
 export function historyRows(

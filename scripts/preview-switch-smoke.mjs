@@ -691,6 +691,7 @@ async function checkImageDisclosure(page, motion) {
   await trace(body, 'toggle')
   await trace(page.locator('.timeline'), 'report')
   const summary = page.locator('.process > .summary')
+  assert.equal(await summary.innerText(), 'Work details')
   assert.equal(await summary.getAttribute('aria-expanded'), 'false')
   assert.equal(await page.locator('.timeline > section').count(), 1)
   assert.equal(await page.locator('.fold-body').count(), 0)

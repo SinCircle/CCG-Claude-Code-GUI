@@ -73,10 +73,21 @@ fn image_data(path: String) -> Result<String, String> {
     };
     Ok(format!("data:image/{mime};base64,{}", STANDARD.encode(&b)))
 }
+fn project_folder(path: &str) -> Result<(), &'static str> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err("invalid_path");
+    }
+    path.metadata()
+        .map_err(documents::io_error)?
+        .is_dir()
+        .then_some(())
+        .ok_or("invalid_path")
+}
+
 #[tauri::command(async)]
 fn is_project_folder(path: &str) -> bool {
-    let path = Path::new(path);
-    path.is_absolute() && path.is_dir()
+    project_folder(path).is_ok()
 }
 
 #[test]
@@ -86,24 +97,27 @@ fn project_drop_requires_an_existing_absolute_directory() {
     assert!(!is_project_folder(&format!(r"{root}\Cargo.toml")));
     assert!(!is_project_folder(&format!(r"{root}\Cargo.toml\missing")));
     assert!(!is_project_folder("."));
+    assert_eq!(project_folder("."), Err("invalid_path"));
+    assert_eq!(
+        project_folder(&format!(r"{root}\Cargo.toml\missing")),
+        Err("not_found")
+    );
 }
 
 #[tauri::command]
-fn explore(cwd: String) -> Result<(), String> {
-    if !is_project_folder(&cwd) {
-        return Err("Directory not found".into());
-    }
+fn explore(cwd: String) -> Result<(), &'static str> {
+    project_folder(&cwd)?;
     Command::new(
         std::env::var_os("SystemRoot")
             .map(std::path::PathBuf::from)
-            .ok_or("Windows")?
+            .ok_or("open_failed")?
             .join("explorer.exe"),
     )
     .arg(cwd)
     .creation_flags(0x08000000)
     .spawn()
     .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|_| "open_failed")
 }
 fn shutdown(app: &tauri::AppHandle) {
     app.state::<bridge::Bridge>().stop();

@@ -153,6 +153,21 @@ try {
   await page.evaluate(() => window.finishSend())
   await received('Delayed receipt')
   assert.equal(await editor.inputValue(), 'Already typing')
+  const queued = rows.last().getByRole('status', { name: 'Queued' })
+  const bounds = await rows.last().boundingBox()
+  await page.evaluate(() => {
+    const app = window.workspace
+    app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state: 'queued' })
+  })
+  await queued.waitFor()
+  assert.deepEqual(await rows.last().boundingBox(), bounds)
+  assert.equal(await queued.innerText(), 'Queued')
+  await page.evaluate(() => {
+    const app = window.workspace
+    app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state: 'started' })
+  })
+  await queued.waitFor({ state: 'detached' })
+  assert.deepEqual(await rows.last().boundingBox(), bounds)
   await page.evaluate(() => {
     window.workspace.send = async () => {
       throw Error('Rejected')
