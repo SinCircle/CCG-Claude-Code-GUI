@@ -153,21 +153,27 @@ try {
   await page.evaluate(() => window.finishSend())
   await received('Delayed receipt')
   assert.equal(await editor.inputValue(), 'Already typing')
-  const queued = rows.last().getByRole('status', { name: 'Queued' })
-  const bounds = await rows.last().boundingBox()
-  await page.evaluate(() => {
-    const app = window.workspace
-    app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state: 'queued' })
-  })
-  await queued.waitFor()
-  assert.deepEqual(await rows.last().boundingBox(), bounds)
-  assert.equal(await queued.innerText(), 'Queued')
-  await page.evaluate(() => {
-    const app = window.workspace
-    app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state: 'started' })
-  })
-  await queued.waitFor({ state: 'detached' })
-  assert.deepEqual(await rows.last().boundingBox(), bounds)
+  const bubble = rows.last().locator('.prompt')
+  const bounds = await bubble.boundingBox()
+  async function receiptStyle(state) {
+    await page.evaluate((state) => {
+      const app = window.workspace
+      app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state })
+    }, state)
+    return bubble.evaluate(async (node) => {
+      await Promise.all(node.getAnimations().map((animation) => animation.finished))
+      const { opacity, boxShadow } = getComputedStyle(node)
+      return { opacity: Number(opacity), boxShadow }
+    })
+  }
+  const queued = await receiptStyle('queued')
+  assert.ok(queued.opacity > 0 && queued.opacity < 1)
+  assert.match(queued.boxShadow, /inset/)
+  assert.equal(await rows.last().innerText(), 'Delayed receipt')
+  assert.equal(await rows.last().getByRole('status').count(), 0)
+  assert.deepEqual(await bubble.boundingBox(), bounds)
+  assert.deepEqual(await receiptStyle('started'), { opacity: 1, boxShadow: 'none' })
+  assert.deepEqual(await bubble.boundingBox(), bounds)
   await page.evaluate(() => {
     window.workspace.send = async () => {
       throw Error('Rejected')
