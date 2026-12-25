@@ -425,8 +425,8 @@ it('keeps running commands on the original tool and turn across progress, foldin
   const live = feed.display(events, true)
   const links = feed.commandLinks(jobs)
   expect(summary(live)).toEqual(['one', 'group', 'Checking', 'group'])
-  expect(links.targets.get((live[1] as Group).actions[0])).toBe(jobs[0])
-  expect(links.targets.get((live[3] as Group).actions[0])).toBe(jobs[1])
+  expect(links.get((live[1] as Group).actions[0])).toBe(jobs[0])
+  expect(links.get((live[3] as Group).actions[0])).toBe(jobs[1])
   const rows = feed.display(
     [
       ...events,
@@ -441,17 +441,13 @@ it('keeps running commands on the original tool and turn across progress, foldin
   )
   const [first, second] = rows.filter((row) => row.kind === 'process')
   const running = feed.commandLinks(jobs)
-  expect(running.targets.get((first.rows[0] as Group).actions[0])).toBe(jobs[0])
+  expect(running.get((first.rows[0] as Group).actions[0])).toBe(jobs[0])
   const mixed = feed.commandLinks([{ ...jobs[0], background: false }, jobs[1]])
-  expect(mixed.targets.get((first.rows[0] as Group).actions[0])?.background).toBe(false)
-  expect(mixed.count(first)).toBe(1)
-  expect(processLabel(first.duration, 'en', running.count(first))).toBe(
-    'Worked for 5s · 2 background commands running',
-  )
-  expect(processLabel(second.duration, 'en', running.count(second))).toBe('Worked for 2s')
-  const left = feed.commandLinks(jobs.slice(1))
-  expect(processLabel(first.duration, 'zh', left.count(first))).toBe('用时 5秒 · 1 条后台命令运行中')
-  expect(feed.commandLinks([]).count(first)).toBe(0)
+  expect(mixed.get((first.rows[0] as Group).actions[0])?.background).toBe(false)
+  expect(processLabel(first.duration, 'en')).toBe('Worked for 5s')
+  expect(processLabel(second.duration, 'en')).toBe('Worked for 2s')
+  expect(processLabel(first.duration, 'zh')).toBe('用时 5秒')
+  expect(feed.commandLinks([]).size).toBe(0)
 })
 
 it('leaves plain replies and all final paragraphs directly readable', () => {
@@ -512,16 +508,13 @@ it('folds background reports without crossing interruptions or changing embedded
     'Interrupted',
     'two',
     'process',
-    'ready',
-    'process',
     'update received',
   ])
-  expect(summary((rows[5] as ProcessRow).rows)).toEqual(['watching', 'group'])
-  expect(summary((rows[7] as ProcessRow).rows)).toEqual(['group'])
+  expect(summary((rows[5] as ProcessRow).rows)).toEqual(['watching', 'group', 'ready', 'group'])
   expect(summary(new Feed(true).display(history, false))).toContain('watching')
 })
 
-it('keeps each delivered reply visible when background tasks add results', () => {
+it('merges automatic wakeups under one prompt, keeping the entire report after the last tool', () => {
   const feed = new Feed()
   const events: any[] = [
     user('continue'),
@@ -536,10 +529,10 @@ it('keeps each delivered reply visible when background tasks add results', () =>
   events.push(say('first report'), result('first report', 5000))
   const first = feed.display(events, false)
   expect(summary(first)).toEqual(['continue', 'process', 'started', 'first report'])
-  expect(first[1]).toMatchObject({ key: previous.key, duration: 12000 })
+  expect(first[1]).toMatchObject({ key: previous.key, duration: 17000 })
   events.push(read('check'))
   const live = feed.display(events, true)
-  expect(summary(live)).toEqual(['continue', 'process', 'started', 'first report', 'group'])
+  expect(summary(live)).toEqual(['continue', 'group', 'started', 'first report', 'group'])
   expect(liveGroupFor(live, true)).toBe(live.at(-1))
   events.push(
     done('check'),
@@ -550,20 +543,10 @@ it('keeps each delivered reply visible when background tasks add results', () =>
     result('table', 2000),
   )
   const final = feed.display(events, false)
-  expect(summary(final)).toEqual([
-    'continue',
-    'process',
-    'started',
-    'first report',
-    'process',
-    'second report',
-    'answer',
-    'table',
-  ])
-  expect(final[1]).toMatchObject({ key: previous.key, duration: 12000 })
-  expect(final[4]).toMatchObject({ duration: 3000 })
+  expect(summary(final)).toEqual(['continue', 'process', 'second report', 'answer', 'table'])
+  expect(final[1]).toMatchObject({ key: previous.key, duration: 22000 })
   expect(new Set(final.map((row) => row.key)).size).toBe(final.length)
-  for (const index of [1, 4]) expect(summary((final[index] as ProcessRow).rows)).toEqual(['group'])
+  expect(summary((final[1] as ProcessRow).rows)).toEqual(['group', 'started', 'first report', 'group'])
   expect(summary(previous.rows)).toEqual(['group'])
   expect(new Feed().display(events, false)).toEqual(final)
 })
@@ -610,39 +593,77 @@ it('replays consecutive reports with hidden reasoning and keeps later user turns
     say('new answer'),
   ].map(archived)
   const rows = feed.display(events, false)
-  expect(summary(rows)).toEqual([
-    'continue',
-    'process',
+  expect(summary(rows)).toEqual(['continue', 'process', 'three', 'details', 'new', 'new answer'])
+  expect(summary((rows[1] as ProcessRow).rows)).toEqual([
+    'group',
     'waiting',
-    'process',
+    'group',
     'one',
-    'process',
+    'group',
     'two',
-    'process',
-    'three',
-    'details',
-    'new',
-    'new answer',
+    'group',
   ])
-  for (const row of rows) if (row.kind === 'process') expect(summary(row.rows)).toEqual(['group'])
   expect(summary(feed.update(events))).toContain('two')
 })
 
-it('handles Workflow receipts that patch an earlier tool without adding another activity', () => {
+it('folds an archived workflow launch even when its saved status has already been updated', () => {
   const tool = {
     type: 'assistant',
     message: { content: [{ type: 'tool_use', id: 'w', name: 'Workflow' }] },
   }
-  const initial = [user('start'), tool, done('w'), say('started')]
+  const launch = {
+    ...done('w'),
+    tool_use_result: { taskId: 'wf', taskType: 'local_workflow', isAsync: true, status: 'completed' },
+  }
   const feed = new Feed()
-  const events = [...initial, notification('w')].map(archived)
-  expect(summary(feed.display(events, false))).toEqual(['start', 'process', 'started'])
-  const answer = feed.display([...events, say('resolved')], false)
-  expect(summary(answer)).toEqual(['start', 'process', 'started', 'resolved'])
-  expect(summary((answer[1] as ProcessRow).rows)).toEqual(['group'])
+  const events = restoreTaskProgress(
+    [user('start'), tool, launch, say('started'), notification('w'), say('resolved')].map(archived),
+  )
+  expect(summary(feed.display(events.slice(0, -1), false))).toEqual(['start', 'group', 'started'])
+  const answer = feed.display(events, false)
+  expect(summary(answer)).toEqual(['start', 'process', 'resolved'])
+  expect(summary((answer[1] as ProcessRow).rows)).toEqual(['group', 'started'])
 })
 
-it('groups archived end turns by message ID, never by number of paragraphs', () => {
+it('replays command progress, monitor output and a final multi-block answer as one task', () => {
+  const notice = (id: string, body: string) =>
+    user('<task-notification><task-id>' + id + '</task-id>' + body + '</task-notification>')
+  const closed = '<status>completed</status>'
+  const tool = (name: string) => ({ type: 'tool_use', name, id: name })
+  const events = [
+    user('cleanup'),
+    { type: 'assistant', message: { content: [tool('PowerShell'), tool('Monitor')] } },
+    { ...done('PowerShell'), tool_use_result: { backgroundTaskId: 'shell' } },
+    { ...done('Monitor'), tool_use_result: { taskId: 'watch' } },
+    say('18/54'),
+    notice('shell', closed),
+    notice('watch', '<event>84/84 <status>completed</status></event>'),
+    say('cleanup complete'),
+    say('table'),
+    notice('watch', closed),
+    say('monitor ended'),
+    user('next'),
+    say('unrelated'),
+  ].map(archived)
+  const feed = new Feed()
+  const replay = restoreTaskProgress(events)
+  expect(feed.display(replay.slice(0, 9), false).some((r) => r.kind === 'process')).toBe(false)
+  const rows = feed.display(replay, false)
+  expect(summary(rows)).toEqual([
+    'cleanup',
+    'process',
+    'cleanup complete',
+    'table',
+    'monitor ended',
+    'next',
+    'unrelated',
+  ])
+  expect(summary((rows[1] as ProcessRow).rows)).toEqual(['group', '18/54', 'group'])
+  expect(rows[1]).toMatchObject({ duration: 10000 })
+  expect(new Feed().display(replay, false)).toEqual(rows)
+})
+
+it('keeps archived prose together across message IDs and paragraphs', () => {
   const sayId = (id: string, content: string) => ({
     type: 'assistant',
     message: { id, stop_reason: 'end_turn', content },

@@ -18,25 +18,50 @@ const start = (id: string, task_type = 'local_bash') => ({
   task_type,
 })
 
-it('leaves shell activity out of the footer, including its compact layout', () => {
-  expect(categories).toEqual(['agents', 'workflows', 'tasks', 'question', 'monitor'])
-})
-
-it('keeps both background titles and targets when Bash and PowerShell share a title', () => {
+it('shows detached Bash and PowerShell jobs only during a break in the main turn', () => {
   const title = 'Start preview server'
   const events = [
     tool('first', 'Bash', title, 'npm run dev'),
     tool('second', 'PowerShell', title, 'pwsh start.ps1'),
   ]
+  const snapshot = {
+    subtype: 'background_tasks_changed',
+    tasks: [
+      { ...start('job1'), tool_use_id: 'first' },
+      { ...start('job2'), tool_use_id: 'second' },
+    ],
+  }
+  const index = new JobIndex()
+  let tasks = updateTasks({}, snapshot)
+  const rows = (busy: boolean) =>
+    sessionActivity(tasks, index.update(events, tasks), [], '', undefined, 'en', [], !busy)
+  expect(categories).toContain('commands')
+  expect(rows(true)).toEqual([])
+  expect(rows(false)).toMatchObject([
+    { category: 'commands', key: 'job:job2', target: 'job2', detail: title },
+    { category: 'commands', key: 'job:job1', target: 'job1', detail: title },
+  ])
+  expect(rows(true)).toEqual([])
+  tasks = updateTasks(tasks, { ...snapshot, tasks: snapshot.tasks.slice(0, 1) })
+  expect(rows(false)).toMatchObject([{ target: 'job1' }])
+  tasks = updateTasks(tasks, { subtype: 'task_notification', task_id: 'job1', status: 'completed' })
+  expect(rows(false)).toEqual([])
+})
+
+it('keeps foreground, paused and child-agent commands out of the main footer while idle', () => {
+  const events = [
+    { ...tool('child', 'Bash', 'Check docs', 'npm test'), parent_tool_use_id: 'agent' },
+    tool('monitor', 'Monitor', 'Watch logs', 'tail -f log'),
+  ]
   const tasks = [
-    { ...start('job1'), tool_use_id: 'first' },
-    { ...start('job2'), tool_use_id: 'second' },
+    { ...start('child'), is_backgrounded: true },
+    { ...start('paused'), is_backgrounded: true, status: 'paused' },
+    { ...start('tracked'), is_backgrounded: false },
+    { ...start('monitor'), is_backgrounded: true },
   ].reduce(updateTasks, {})
   const jobs = new JobIndex().update(events, tasks)
-  expect(sessionActivity(tasks, jobs, [], '')).toEqual([])
-  expect(jobs).toMatchObject([
-    { id: 'job2', toolUseId: 'second', title },
-    { id: 'job1', toolUseId: 'first', title },
+  expect(sessionActivity(tasks, jobs, [], '', undefined, 'en', [], true)).toMatchObject([
+    { category: 'monitor', target: 'monitor', detail: 'Watch logs' },
   ])
 })
 
@@ -107,13 +132,16 @@ it('keeps shell sources, paths, output and side questions out of the footer', ()
     tool('a', 'Bash', 'sleep 30', 'sleep 30'),
     tool('b', 'PowerShell', 'Check C:\\work\\private.txt', 'Get-Content private.txt'),
   ]
-  const tasks = [
-    start('a'),
-    start('b'),
-    { ...start('c'), description: 'npm run dev', summary: 'log' },
-  ].reduce(updateTasks, {})
-  const rows = sessionActivity(tasks, new JobIndex().update(events, tasks), [], 'Private question')
-  expect(rows.map((r) => r.category)).toEqual(['question'])
+  const tasks = updateTasks(
+    {},
+    {
+      subtype: 'background_tasks_changed',
+      tasks: [start('a'), start('b'), { ...start('c'), description: 'npm run dev', summary: 'log' }],
+    },
+  )
+  const jobs = new JobIndex().update(events, tasks)
+  const rows = sessionActivity(tasks, jobs, [], 'Private question', undefined, 'en', [], true)
+  expect(rows.map((r) => r.category)).toEqual(['commands', 'commands', 'commands', 'question'])
   expect(rows.every((r) => r.detail === '')).toBe(true)
 })
 

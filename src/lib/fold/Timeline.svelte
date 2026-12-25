@@ -168,7 +168,7 @@
   {#if row.kind === 'group'}
     <Activity
       group={row}
-      commandTargets={commands?.targets}
+      commandTargets={commands}
       agentProgress={feed.agentProgress}
       {embedded}
       {cwd}
@@ -250,7 +250,7 @@
     {/if}
     {#if row.kind === 'process'}
       {@const open = opened.has(row.key)}
-      {@const label = processLabel(row.duration, lang, commands?.count(row))}
+      {@const label = processLabel(row.duration, lang)}
       <section class="process" in:foldTurn|global={row.rows}>
         <button
           type="button"
@@ -268,7 +268,7 @@
           <div class="fold-body process-body" class:direct={!!tools} use:localScroll transition:disclose>
             {#if tools}
               {#each tools as item}
-                <Tool {lang} {cwd} {item} {oninspect} command={commands?.targets.get(item)} />
+                <Tool {lang} {cwd} {item} {oninspect} command={commands?.get(item)} />
               {/each}
             {:else}
               <div class="process-rows">

@@ -42,10 +42,24 @@ pub(super) fn receipt(result: &Value) -> Option<Value> {
         .map(str::trim)
         .filter(|id| !id.is_empty());
     let mut out = json!({});
+    // Detached shells use a different link from Monitor and Workflow.
+    if let Some(id) = result["backgroundTaskId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+    {
+        out["backgroundTaskId"] = id.into();
+    }
     if let Some(id) = task {
         out["taskId"] = id.into();
     } else if !result["agentId"].is_string() {
-        return None;
+        return out.get("backgroundTaskId").is_some().then_some(out);
     }
     if task.is_some() && result["taskType"] == "local_workflow" {
         out["taskType"] = "local_workflow".into();
@@ -153,6 +167,10 @@ fn enrich(dir: &Path, session: &str, receipt: &mut Value, remaining: &mut u64) -
     }
     // Never attach scripts, transcript paths, logs, prompts, tool payloads
     // or arbitrary model output from this separate archive to the webview.
+    // Preserve the launch mode when replacing it with the final outcome.
+    if receipt["status"] == "async_launched" {
+        receipt["isAsync"] = true.into();
+    }
     text(&state, receipt, "status", 32);
     text(&state, receipt, "summary", 1024);
     text(&state, receipt, "workflowName", 160);

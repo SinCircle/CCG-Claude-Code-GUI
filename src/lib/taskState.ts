@@ -91,10 +91,17 @@ export function taskNotice(text: unknown) {
 // between asynchronous launches and their receipts, never a live task.
 export function restoreTaskProgress(events: any[]) {
   const pending = new Map<string, string>()
+  const monitors = new Map<string, string>()
+  const monitorCalls = new Set<string>()
   for (const event of events) {
     if (event.parent_tool_use_id || event.isSidechain) continue
     if (event.type === 'assistant') {
       if (pending.size) event.ccgPendingWork = 'continuation'
+      else if (monitors.size) event.ccgPendingWork = 'monitor'
+      const blocks = event.message?.content
+      if (Array.isArray(blocks))
+        for (const b of blocks)
+          if (b?.type === 'tool_use' && b.name === 'Monitor' && b.id) monitorCalls.add(b.id)
       continue
     }
     const content =
@@ -108,16 +115,25 @@ export function restoreTaskProgress(events: any[]) {
     if (!Array.isArray(blocks)) continue
     for (const block of blocks) {
       if (block?.type === 'tool_result') {
+        if (block.is_error) continue
         const receipt = toolReceipt(event, block)
-        const id = event.agentId || (receipt?.taskType === 'local_workflow' && receipt.taskId)
-        if (id && (receipt?.isAsync || receipt?.status === 'async_launched') && !block.is_error)
-          pending.set(id, block.tool_use_id)
-      } else if (pending.size) {
+        const call = block.tool_use_id
+        if (receipt?.taskId && monitorCalls.has(call)) monitors.set(receipt.taskId, call)
+        else if (receipt?.backgroundTaskId) pending.set(receipt.backgroundTaskId, call)
+        else if (receipt?.isAsync || receipt?.status === 'async_launched') {
+          const id = event.agentId || (receipt.taskType === 'local_workflow' && receipt.taskId)
+          if (id) pending.set(id, call)
+        }
+      } else if (pending.size || monitors.size) {
         const notice = taskNotice(block?.text)
         if (!notice || notice.state === 'paused') continue
-        if (notice.id && pending.delete(notice.id)) continue
-        if (notice.call) {
-          for (const [id, call] of pending) if (call === notice.call) pending.delete(id)
+        // A monitor can send many output events before its terminal receipt.
+        if (!notice.state && block.text.includes('<event>')) continue
+        for (const jobs of [pending, monitors]) {
+          if (notice.id && jobs.delete(notice.id)) break
+          if (notice.call) {
+            for (const [id, call] of jobs) if (call === notice.call) jobs.delete(id)
+          }
         }
       }
     }

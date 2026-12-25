@@ -471,13 +471,20 @@ class Workspace {
   events = $state.raw<any[]>([])
   approvals = $state.raw<any[]>([])
   tasks = $state.raw<Record<string, any>>({})
-  // Detached commands and monitors can outlive a final answer. Delegated
-  // work and queued inputs still need a reply from the main conversation.
+  // A monitor can outlive the full report. Its closing acknowledgement
+  // should not replace that report, even though the turn is still open.
   private pendingWork = $derived.by(() => {
     if (this.queuedInputs.size) return 'continuation'
-    const running = Object.values(this.tasks).filter(taskRunning)
-    if (running.some((task) => isAgent(task) || isWorkflow(task))) return 'continuation'
-    if (running.length) return 'background'
+    if (Object.values(this.tasks).some((t) => taskRunning(t) && (isAgent(t) || isWorkflow(t))))
+      return 'continuation'
+    let monitoring = false
+    for (const job of this.taskJobs) {
+      if (job.parent) continue
+      const section = activeJobSection(job)
+      if (section === 'tasks' || (section === 'commands' && job.background)) return 'continuation'
+      if (section === 'monitor') monitoring = true
+    }
+    if (monitoring) return 'monitor'
   })
   private workflowIndex = new WorkflowIndex()
   workflows = $derived(this.workflowIndex.update(this.events, this.tasks))
@@ -512,6 +519,7 @@ class Workspace {
       this.agents,
       this.lang,
       runningWorkflows(this.tasks) ? this.workflows : [],
+      !this.busy,
     ),
   )
   taskSection = $state<'tasks' | 'commands'>('tasks')
@@ -2188,6 +2196,9 @@ class Workspace {
         !['task_started', 'task_progress', 'task_notification', 'compact_boundary'].includes(m.subtype)
       )
         return
+      // A snapshot can be the only event linking a later receipt to its tool.
+      const call = next[m.task_id]?.tool_use_id
+      if (!m.tool_use_id && call) m = { ...m, tool_use_id: call }
     }
     if (m.type === 'result') {
       const last = this.buf.at(-1) ?? this.events.at(-1)
@@ -2208,14 +2219,19 @@ class Workspace {
       const failed = turnFailed(m)
       this.busy = this.outgoing.size > 0
       this.stopping = false
+      // A shell can detach in the same batch as this result. Index its
+      // tool receipt before deciding whether the response is final.
+      if (this.buf.some((event) => event.type === 'user') && this.hasTasks()) this.flush()
+      const pending = this.pendingWork
       const continues =
-        this.busy || m.queued_turn_count > 0 || this.pendingWork === 'continuation' || this.interimReply
+        this.busy || m.queued_turn_count > 0 || pending === 'continuation' || this.interimReply
       this.interimReply = false
       if (stopped) this.note(t('已中断', 'Interrupted'))
       else
         this.append({
           ...m,
           ccgContinues: continues,
+          ccgPendingWork: pending,
           timestamp: m.timestamp ?? new Date().toISOString(),
         })
       this.flush()
@@ -2253,8 +2269,13 @@ class Workspace {
     if (main) {
       const frame = m.event
       const content = m.message?.content
-      if (frame?.type === 'message_start' || m.message?.stop_reason === 'tool_use')
-        this.interimReply = false
+      // A canonical tool call may arrive without a message_start frame or
+      // stop_reason. Its next answer should not inherit an earlier wait.
+      const toolCall =
+        m.message?.stop_reason === 'tool_use' ||
+        frame?.content_block?.type === 'tool_use' ||
+        (m.type === 'assistant' && Array.isArray(content) && content.some((b) => b?.type === 'tool_use'))
+      if (frame?.type === 'message_start' || toolCall) this.interimReply = false
       const prose =
         (frame?.delta?.type === 'text_delta' && frame.delta.text?.trim()) ||
         (frame?.content_block?.type === 'text' && frame.content_block.text?.trim()) ||
@@ -2263,8 +2284,7 @@ class Workspace {
             (Array.isArray(content) && content.some((b) => b?.type === 'text'))))
       if (prose && this.pendingWork) {
         m = { ...m, ccgPendingWork: this.pendingWork }
-        if (this.pendingWork === 'continuation' && m.message?.stop_reason !== 'tool_use')
-          this.interimReply = true
+        if (this.pendingWork === 'continuation' && !toolCall) this.interimReply = true
       }
     }
     if (

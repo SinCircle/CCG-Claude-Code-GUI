@@ -2,6 +2,7 @@
   import { ChevronDown, Target } from 'lucide-svelte'
   import { ActivityList, categories, type Activity, type Category } from './activity'
   import { agentHierarchy } from './agents'
+  import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import RollingText from './fold/RollingText.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
   import { cubicOut, sineInOut } from 'svelte/easing'
@@ -10,11 +11,17 @@
   import { icons, labels } from './sideTabs'
   let { goal = '' }: { goal?: string } = $props()
   const app = $derived(ui.app)
-  const names = $derived({ ...labels(), goal: t('目标', 'Goal') })
+  const symbols = { ...icons, goal: Target, commands: BackgroundCommandIcon }
+  const names = $derived({
+    ...labels(),
+    goal: t('目标', 'Goal'),
+    commands: t('后台命令', 'Background commands'),
+  })
   const rowNames = $derived({
     agents: t('子代理', 'Subagent'),
     workflows: t('工作流', 'Workflow'),
     tasks: t('任务', 'Task'),
+    commands: t('命令', 'Command'),
     monitor: t('监控', 'Monitor'),
   })
   const compactNames = {
@@ -22,6 +29,7 @@
     agents: 'Agents',
     workflows: 'Flows',
     tasks: 'Tasks',
+    commands: 'Cmds',
     monitor: 'Monitor',
     question: 'Chat',
   }
@@ -137,7 +145,7 @@
             <div class="activity-details" bind:this={details} id={barId}>
               <div class="group" role="group" aria-label={names[active.id]}>
                 {#key active.id}
-                  {@const Icon = active.id === 'goal' ? Target : icons[active.id]}
+                  {@const Icon = symbols[active.id]}
                   <span
                     class="symbol"
                     aria-hidden="true"

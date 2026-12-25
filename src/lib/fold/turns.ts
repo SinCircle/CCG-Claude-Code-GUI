@@ -15,17 +15,7 @@ export function reportingReply(row?: TimelineRow) {
   if (row?.kind === 'assistant' && !row.error && !row.completion) return row
 }
 
-export function processLabel(ms: number, lang: Lang, running = 0) {
-  const label = elapsedLabel(ms, lang)
-  if (!running) return label
-  const commands =
-    lang === 'zh'
-      ? `${running} 条后台命令运行中`
-      : `${running} background command${running === 1 ? '' : 's'} running`
-  return label + ' · ' + commands
-}
-
-function elapsedLabel(ms: number, lang: Lang) {
+export function processLabel(ms: number, lang: Lang) {
   const zh = lang === 'zh'
   if (ms < 1000) return zh ? '用时不到 1秒' : 'Worked for <1s'
   const seconds = Math.round(ms / 1000)
@@ -68,16 +58,7 @@ function liveGroup(row: Group) {
 function foldCompleted(rows: Row[], start: number, end: number, output: TimelineRow[]) {
   const first = rows[start]
   const last = rows[end - 1]
-  // A background wakeup has no new prompt. Its work belongs to the
-  // continuation, with the preceding answer providing a stable identity.
-  const previous = rows[start - 1]
-  const origin =
-    first.kind === 'user'
-      ? first
-      : last.kind === 'assistant' && previous?.kind === 'assistant' && previous.completion
-        ? previous
-        : undefined
-  if (!origin) return false
+  if (first.kind !== 'user') return false
   const prompts: Row[] = []
   const work: Row[] = []
   let boundary = 0
@@ -86,13 +67,11 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
   let afterSteer = false
   for (let i = start; i < end; i++) {
     const row = rows[i]
-    // A pending steer or delegated task makes this receipt provisional.
-    const interim = continuing(row)
     if (row.completion && measured != null) {
       const ms = row.completion.duration
       measured = ms != null && Number.isFinite(ms) && ms >= 0 ? measured + ms : undefined
     }
-    if (interim) split = true
+    if ((row.completion && i < end - 1) || row.pending === 'continuation') split = true
     if (row.kind === 'user') {
       prompts.push(row)
       afterSteer = !!row.steer
@@ -106,9 +85,18 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
       afterSteer = false
     }
     work.push(row)
-    if (row.kind === 'group' || row.kind === 'notice' || interim) boundary = work.length
+    // Waiting for a worker makes this a progress update. A passive monitor
+    // can still be shutting down while Claude delivers the complete report.
+    if (row.kind === 'group' || row.kind === 'notice' || row.pending === 'continuation')
+      boundary = work.length
   }
-  if (!boundary || (boundary === work.length && !last.completion)) return false
+  if (!boundary) return false
+  // A late notification with no reply cannot supersede an existing answer.
+  if (
+    boundary === work.length &&
+    (!last.completion || work.some((row) => row.kind === 'assistant' && row.completion && !row.pending))
+  )
+    return false
   const endTime = last.through ?? last.timestamp
   const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
   // A single receipt omits work before a continuation. Undated records
@@ -120,7 +108,7 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
   for (const prompt of prompts) output.push(prompt)
   output.push({
     kind: 'process',
-    key: -origin.key,
+    key: -first.key,
     rows: details,
     duration,
     timestamp: details.find((row) => row.timestamp != null)?.timestamp,
@@ -128,14 +116,6 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
   })
   for (let i = boundary; i < work.length; i++) output.push(work[i])
   return true
-}
-
-// A live receipt is authoritative. Replayed transcripts only have the
-// pending-work marker on the assistant block.
-function continuing(row: Row) {
-  return row.completion
-    ? !!row.completion.more
-    : row.kind === 'assistant' && row.progressOnly === 'continuation'
 }
 
 // Feed reports the first modified source row, including late tool results.
@@ -161,6 +141,7 @@ export class TurnTimeline {
     // The CLI goes idle between a launch receipt and a task wakeup. Preserve
     // the live suffix across that gap, including when another user turn starts.
     let pending = false
+    let answered = false
     const emit = (end: number, live = false) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
@@ -174,6 +155,7 @@ export class TurnTimeline {
       }
       start = end
       pending = false
+      answered = false
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
@@ -181,18 +163,20 @@ export class TurnTimeline {
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
       // A steer can only join an existing user prompt, never a task receipt.
-      if ((row.kind === 'user' && (!row.steer || rows[start].kind !== 'user')) || separate) {
+      if ((row.kind === 'user' && (!row.steer || answered || rows[start].kind !== 'user')) || separate) {
         emit(i, pending || (row.kind === 'notice' && !!row.interrupted))
       }
-      // A historical log may end between the progress text and its tool.
-      // A real receipt takes precedence over the earlier progress marker.
-      if (row.completion) pending = !!row.completion.more
-      else if (row.kind === 'assistant') pending = !!row.progressOnly
-      if (separate || (row.completion && !pending)) emit(i + 1)
+      // A CLI result ends one invocation, not necessarily the user's task.
+      // Automatic wakeups stay in this range until the next real prompt.
+      if (row.completion || row.kind === 'assistant') {
+        pending = !!row.pending
+        answered = !!row.completion && !pending
+      }
+      if (separate) emit(i + 1)
     }
     // A live report can be followed by more tools. Fold only after a final
     // receipt or a completed historical turn, never on the first text delta.
-    emit(rows.length, busy || pending)
+    emit(rows.length, pending || (busy && !rows.at(-1)?.completion))
     return this.output.slice()
   }
 }

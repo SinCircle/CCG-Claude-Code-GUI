@@ -8,7 +8,7 @@ import { imageUrl, promptBlocks } from '../inlineImages'
 import { imagePaths, restoredImageNames } from '../imageNames'
 import { commandText, internalPrompt } from '../claude'
 import { failureDetail, turnFailed } from '../turnFailure'
-import { TurnTimeline, type ProcessRow, type TimelineRow } from './turns'
+import { TurnTimeline, type TimelineRow } from './turns'
 
 // The CLI emits partial blocks, a canonical message for each completed block,
 // and a final result. History files usually contain only the canonical blocks.
@@ -26,8 +26,6 @@ export type TextRow = {
   manualCompact?: boolean
   uuid?: string
   steer?: boolean
-  progressOnly?: 'continuation' | 'background' | 'tool'
-  endTurnId?: string
   timestamp?: number
   through?: number
 }
@@ -57,7 +55,8 @@ export type Group = {
   through?: number
 }
 export type Row = (Group | TextRow) & {
-  completion?: { duration?: number; more?: boolean }
+  pending?: 'continuation' | 'monitor' | 'tool'
+  completion?: { duration?: number }
 }
 export function liveGroupFor(rows: TimelineRow[], busy: boolean): Group | undefined {
   if (!busy) return
@@ -187,24 +186,13 @@ export class Feed {
   // actions. Resolve only running jobs, without walking archived tool lists.
   commandLinks(commands: readonly CommandTarget[]) {
     const targets = new Map<Action, CommandTarget>()
-    const counts = new Map<number, number>()
     for (const command of commands) {
       const ref = this.calls.get(command.toolUseId || '') ?? this.calls.get(command.id)
       if (!ref) continue
       const action = this.action(ref)
-      if (!action) continue
-      targets.set(action, command)
-      if (!command.background) continue
-      const key = this.rows[ref.row].key
-      counts.set(key, (counts.get(key) ?? 0) + 1)
+      if (action) targets.set(action, command)
     }
-    return {
-      targets,
-      count(process: ProcessRow) {
-        if (!counts.size) return 0
-        return process.rows.reduce((n, row) => n + (counts.get(row.key) ?? 0), 0)
-      },
-    }
+    return targets
   }
 
   private read(events: readonly any[]) {
@@ -360,9 +348,9 @@ export class Feed {
       if (parent) return this.add(parent, { role: 'agentText', name: 'Agent', output: text, done: true })
       const created = this.text('assistant', text, undefined, error)
       // Classify once, at the first visible text, not on every delta or replay.
-      const row = this.rows[created.row] as TextRow
-      if (event?.ccgPendingWork) row.progressOnly = event.ccgPendingWork
-      else if (event?.message?.stop_reason === 'tool_use') row.progressOnly = 'tool'
+      const row = this.rows[created.row]
+      if (event?.ccgPendingWork) row.pending = event.ccgPendingWork
+      else if (event?.message?.stop_reason === 'tool_use') row.pending = 'tool'
       return created
     }
     if (ref.action != null) this.patch(ref, { output: text })
@@ -416,9 +404,11 @@ export class Feed {
 
   private result(parent: string, b: any, event: any) {
     const id = b.tool_use_id
-    if (this.childTask(id, receiptTaskId(event, b))) return
+    const task = receiptTaskId(event, b)
+    if (this.childTask(id, task)) return
     const ref = this.calls.get(id) ?? this.add(parent, { name: b.name || 'Tool', role: 'tool' })
     if (id) this.calls.set(id, ref)
+    if (task && !this.calls.has(task)) this.calls.set(task, ref)
     this.patch(ref, {
       output: b.content,
       error: !!b.is_error,
@@ -478,17 +468,6 @@ export class Feed {
     }
   }
 
-  // History has no result envelopes. A task receipt can update a tool far
-  // above the reply (notably Workflow), without creating a new row here.
-  private finishReport(nextId?: string) {
-    const i = this.rows.length - 1
-    const last = this.rows[i]
-    if (last?.kind !== 'assistant' || last.completion || last.error || last.progressOnly) return
-    if (nextId && (!last.endTurnId || last.endTurnId === nextId)) return
-    this.rows[i] = { ...last, completion: {} }
-    this.changed = Math.min(this.changed, i)
-  }
-
   private assistant(parent: string, event: any, content: any[]) {
     // Local stream-json acknowledges /goal with a synthetic assistant block.
     // Only move the receipt, never a quotation or the model's own prose.
@@ -509,8 +488,6 @@ export class Feed {
       }
       if (/^(Goal cleared: |No goal set\b)/.test(text)) this.goal = ''
     }
-    const id = event.message?.id
-    if (!parent && id) this.finishReport(id)
     const stream = this.streams.get(parent)
     const matches = stream && (!stream.id || !event.message?.id || event.message.id === stream.id)
     content.forEach((b, i) => {
@@ -526,11 +503,7 @@ export class Feed {
         block.path = undefined
       }
       if (b.type === 'text' && typeof b.text === 'string') {
-        const ref = this.prose(parent, b.text, block?.ref, event)
-        if (!parent && id && ref && event.message.stop_reason === 'end_turn') {
-          const row = this.rows[ref.row]
-          if (row.kind === 'assistant') row.endTurnId = id
-        }
+        this.prose(parent, b.text, block?.ref, event)
       } else if (b.type.endsWith('tool_use')) this.tool(parent, b)
       else if (isThought(b.type)) {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
@@ -556,13 +529,13 @@ export class Feed {
     if (internalPrompt(e) && !task) return
     if (parent || task) {
       if (task && this.childTask(task.call, task.id)) return
-      if (!parent && task) this.finishReport()
       const progress = task ? text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim() : undefined
       const output = task ? text.match(/<result>([\s\S]*?)<\/result>/)?.[1]?.trim() : text
-      // An archived workflow has a launch receipt and a later notification.
-      // Update its original tool instead of inventing a second background job.
-      const ref = task?.call && this.calls.get(task.call)
-      if (ref && this.action(ref)?.name === 'Workflow') {
+      // A closing receipt updates its launcher. A monitor's individual
+      // output events still belong at the point where Claude received them.
+      const ref = this.calls.get(task?.call || '') ?? this.calls.get(task?.id || '')
+      const tool = ref && this.action(ref)?.name
+      if (task && ref && (tool === 'Workflow' || (tool === 'Monitor' && task.state))) {
         this.patch(ref, { progress, done: true, error: task.state === 'failed' })
         return
       }
@@ -712,7 +685,7 @@ export class Feed {
             )
           )
         ) {
-          this.prose('', e.result)
+          this.prose('', e.result, undefined, e)
         }
         if (this.rows.length) {
           const i = this.rows.length - 1
@@ -722,7 +695,9 @@ export class Feed {
             ...tail,
             // A streamed reply may have started long before the turn finished.
             through: this.timestamp ?? tail.through,
-            completion: { duration: e.duration_ms, more: e.ccgContinues },
+            // The receipt supersedes the state at the start of streaming.
+            pending: e.ccgContinues ? 'continuation' : e.ccgPendingWork,
+            completion: { duration: e.duration_ms },
           }
         }
         this.streams.clear()

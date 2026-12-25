@@ -548,6 +548,38 @@ fn monitor_replay_links_only_the_active_branch_and_whitelists_the_task_id() {
 }
 
 #[test]
+fn replay_keeps_only_the_detached_shell_task_link() {
+    let temp = Temp::new();
+    let path = temp.0.join("log");
+    let row = json!({
+        "type":"user", "uuid":"launch",
+        "message":{"content":[{"type":"tool_result","tool_use_id":"cmd"}]},
+        "toolUseResult":{
+            "backgroundTaskId":" b_123-4 ", "stdout":"hidden", "stderr":"hidden",
+            "outputFile":"hidden", "command":"hidden", "status":"running"
+        }
+    });
+    fs::write(&path, row.to_string()).unwrap();
+    let replay = transcript(&path).unwrap();
+    assert_eq!(
+        replay[0]["tool_use_result"],
+        json!({"backgroundTaskId":"b_123-4"})
+    );
+    assert_eq!(replay[0]["message"]["content"][0]["tool_use_id"], "cmd");
+    assert!(replay[0].get("toolUseResult").is_none());
+    for id in [
+        json!(" "),
+        json!(42),
+        json!("../hidden"),
+        json!("a".repeat(129)),
+    ] {
+        assert_eq!(workflow::receipt(&json!({"backgroundTaskId":id})), None);
+    }
+    let both = json!({"taskId":"task", "backgroundTaskId":"shell"});
+    assert_eq!(workflow::receipt(&both), Some(both));
+}
+
+#[test]
 fn replay_keeps_status_without_the_agent_payload() {
     let failed = json!({"agentId":"a","status":"failed","error":"private details","output":"private output"});
     assert_eq!(
@@ -617,6 +649,7 @@ fn workflow_replay_joins_only_matching_archives_and_keeps_the_notification() {
     assert_eq!(output[3]["message"]["content"], event);
     assert!(!serde_json::to_string(&output).unwrap().contains("hidden"));
     let info = &output[2]["tool_use_result"];
+    assert_eq!(info["isAsync"], true);
     for field in [
         "status",
         "summary",

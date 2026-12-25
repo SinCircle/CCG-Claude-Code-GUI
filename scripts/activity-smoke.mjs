@@ -578,62 +578,62 @@ try {
     await phase.click()
   }
 
-  // A shell launch returns before the command exits. Only its originating
-  // tool and finished turn should reflect changes to the live task snapshot.
+  // A launch receipt can leave the CLI idle while commands are still running.
+  // Replay each batch through the session so it decides which replies are final.
   await page.setViewportSize({ width: 1280, height: 740 })
   await page.evaluate(async () => {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
-    const { updateTasks } = await import('/src/lib/agents.ts')
     app.side = ''
-    app.busy = true
+    app.events = []
     app.tasks = {}
     app.control = async ({ task_id }) => ({ output: 'Output for ' + task_id })
-    const calls = ['Bash', 'PowerShell'].map((name) => ({
-      type: 'tool_use',
-      name,
-      id: 'call-' + name,
-      input: { command: 'npm test', description: 'Run tests', run_in_background: true },
-    }))
-    app.events = [
-      { type: 'user', message: { content: 'Run both' } },
-      { type: 'assistant', message: { content: calls } },
-      {
-        type: 'user',
-        message: {
-          content: calls.map(({ id }) => ({ type: 'tool_result', tool_use_id: id, content: 'Started' })),
-        },
-      },
-    ]
-    window.shellCount = (n) => {
-      app.tasks = updateTasks(app.tasks, {
-        subtype: 'background_tasks_changed',
-        tasks: calls.slice(0, n).map(({ id, name }) => ({
-          task_id: 'job-' + name,
-          tool_use_id: id,
-          task_type: 'local_bash',
-        })),
-      })
-    }
   })
+  const send = (...events) =>
+    page.evaluate(async (events) => {
+      const { app } = (await import('/src/lib/session.svelte.ts')).ui
+      for (const event of events) app.consume(event)
+      app.flush()
+    }, events)
+  const setLanguage = (lang) =>
+    page.evaluate(async (lang) => {
+      const { app } = (await import('/src/lib/session.svelte.ts')).ui
+      app.setLang(lang)
+    }, lang)
+  const status = (status) => ({ type: 'system', subtype: 'status', status })
+  const calls = ['Bash', 'PowerShell'].map((name) => ({
+    type: 'tool_use',
+    name,
+    id: 'call-' + name,
+    input: { command: 'npm test', description: 'Run tests in ' + name, run_in_background: true },
+  }))
+  const jobs = calls.map(({ id, name }) => ({
+    task_id: 'job-' + name,
+    tool_use_id: id,
+    task_type: 'local_bash',
+  }))
+  const snapshot = (n) => ({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: jobs.slice(0, n),
+  })
+  const launched = Date.now() - 12000
+  const stamp = (ms) => new Date(launched + ms).toISOString()
+  const receipt = { type: 'result', subtype: 'success', queued_turn_count: 0 }
+  await send(
+    { type: 'user', timestamp: stamp(0), message: { content: 'Run both' } },
+    status('requesting'),
+    { type: 'assistant', message: { content: calls } },
+    snapshot(2),
+    {
+      type: 'user',
+      message: {
+        content: calls.map(({ id }) => ({ type: 'tool_result', tool_use_id: id, content: 'Started' })),
+      },
+    },
+  )
   const thread = page.locator('.thread')
   const tools = thread.locator('button.summary.live')
   await tools.waitFor()
-  await bar.waitFor({ state: 'detached' })
-  async function shellCount(n) {
-    const stable = await thread.evaluate(async (node, n) => {
-      const height = node.getBoundingClientRect().height
-      window.shellCount(n)
-      const start = performance.now()
-      while (performance.now() - start < 450) {
-        await new Promise(requestAnimationFrame)
-        if (document.querySelector('.activity-bar')) return false
-        if (Math.abs(node.getBoundingClientRect().height - height) > 1) return false
-      }
-      return true
-    }, n)
-    assert.ok(stable, 'A background command moved the chat or occupied the footer')
-  }
-  await shellCount(2)
   await tools.click()
   const inspect = thread.locator('.tool-row .inspect[aria-label="View background command"]')
   await inspect.first().waitFor()
@@ -653,31 +653,92 @@ try {
       )
     assert.deepEqual(moving, { Bash: bash, PowerShell: powershell })
   }
+  async function inspectCommand(trigger, shell) {
+    await trigger.click()
+    const output = page.locator('#view-tasks [data-job="job-' + shell + '"] .job-output')
+    assert.equal(await output.innerText(), 'Output for job-' + shell)
+    await page.evaluate(async () => {
+      const { app } = (await import('/src/lib/session.svelte.ts')).ui
+      app.side = ''
+    })
+  }
   await checkShellMotion(true, true)
-  await inspect.first().click()
-  const output = page.locator('#view-tasks [data-job="job-Bash"] .job-output')
-  assert.equal(await output.innerText(), 'Output for job-Bash')
-  await page.evaluate(async () => {
-    const { app } = (await import('/src/lib/session.svelte.ts')).ui
-    app.side = ''
-    app.events = [...app.events, { type: 'result', duration_ms: 5000, result: 'Both started' }]
-    app.busy = false
-  })
+  await inspectCommand(inspect.first(), 'Bash')
+  const report = 'Both started'
+  const progressReport = thread.getByText(report, { exact: true })
   const worked = thread.locator('.process > .summary')
-  await worked.waitFor()
-  await thread.locator('.fold-body').waitFor({ state: 'detached' })
-  assert.equal(await worked.innerText(), 'Worked for 5s · 2 background commands running')
-  await worked.click()
-  await thread
-    .locator('.process-body')
-    .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+  const commands = category('commands')
+  await send({ type: 'assistant', message: { content: report, stop_reason: 'end_turn' } })
+  await progressReport.waitFor()
+  assert.equal(await worked.count(), 0)
+  assert.equal(await commands.count(), 0, 'Do not duplicate live tools in the footer')
+  await send({ ...receipt, timestamp: stamp(5000), duration_ms: 5000, result: report })
+  assert.equal(await worked.count(), 0, 'The launch receipt folded a progress report')
+  await commands.waitFor({ timeout: 3000 })
+  assert.equal(await commands.getAttribute('aria-label'), 'Background commands 2')
+  const reportBox = await progressReport.boundingBox()
+  assert.ok((await commands.boundingBox()).y >= reportBox.y + reportBox.height)
   await checkShellMotion(true, true)
-  await shellCount(1)
+  await change('commands')
+  await check('commands', 2)
+  assert.equal(await commands.locator('.count').innerText(), '2')
+  const shellEntries = bar.locator('.entry[data-side="commands"]')
+  assert.doesNotMatch(await bar.innerText(), /npm test/)
+  await inspectCommand(shellEntries.filter({ hasText: 'Run tests in PowerShell' }), 'PowerShell')
+  await send(snapshot(1))
+  await shellEntries.nth(1).waitFor({ state: 'detached' })
+  assert.equal(await commands.getAttribute('aria-label'), 'Background commands 1')
+  await setLanguage('zh')
+  assert.equal(await commands.locator('.category').innerText(), '后台命令')
+  assert.equal(await commands.locator('.count').innerText(), '1')
+  await setLanguage('en')
+  assert.match(await shellEntries.innerText(), /Run tests in Bash/)
+  assert.equal(await worked.count(), 0)
   await checkShellMotion(true, false)
-  assert.equal(await worked.innerText(), 'Worked for 5s · 1 background command running')
-  await shellCount(0)
+  await send(
+    { type: 'system', subtype: 'task_notification', ...jobs[0], status: 'completed' },
+    snapshot(0),
+  )
+  await bar.waitFor({ state: 'detached' })
   await checkShellMotion(false, false)
-  assert.equal(await worked.innerText(), 'Worked for 5s')
+  assert.ok(await progressReport.isVisible())
+  assert.equal(await worked.count(), 0, 'A task notification is not the final answer')
+
+  // An automatic wake has no new prompt. Keep the report inline through the
+  // next tool call and final prose, then fold the entire elapsed interval once.
+  await send(status('requesting'), {
+    type: 'assistant',
+    message: {
+      content: [{ type: 'tool_use', id: 'log', name: 'Read', input: { file_path: 'results.log' } }],
+    },
+  })
+  await tools.filter({ hasText: 'Reading results.log' }).waitFor()
+  assert.ok(await progressReport.isVisible())
+  assert.equal(await worked.count(), 0)
+  const answer = 'Both test suites passed'
+  const finalReply = thread.getByText(answer, { exact: true })
+  await send(
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'log', content: 'ok' }] } },
+    { type: 'assistant', message: { content: answer, stop_reason: 'end_turn' } },
+  )
+  await finalReply.waitFor()
+  assert.equal(await worked.count(), 0)
+  await send({
+    ...receipt,
+    timestamp: stamp(12000),
+    duration_ms: 3000,
+    origin: { kind: 'task-notification' },
+    result: answer,
+  })
+  await progressReport.waitFor({ state: 'detached' })
+  assert.deepEqual(await worked.allInnerTexts(), ['Worked for 12s'])
+  assert.equal(await worked.getAttribute('aria-expanded'), 'false')
+  assert.equal(await thread.locator('.process + article .prose').innerText(), answer)
+  await worked.click()
+  const body = thread.locator('.process-body')
+  await body.getByText(report, { exact: true }).waitFor()
+  assert.equal(await body.locator('section > .summary').count(), 2)
+  assert.equal(await body.getByText(answer, { exact: true }).count(), 0)
   await worked.click()
   await thread.locator('.fold-body').waitFor({ state: 'detached' })
 
@@ -757,12 +818,6 @@ try {
   // Advance the wall clock only, leaving real paint and progress timers running.
   const start = Date.now()
   const at = (seconds) => page.clock.setFixedTime(new Date(start + seconds * 1000))
-  const send = (...events) =>
-    page.evaluate(async (events) => {
-      const { app } = (await import('/src/lib/session.svelte.ts')).ui
-      for (const event of events) app.consume(event)
-    }, events)
-  const status = (status) => ({ type: 'system', subtype: 'status', status })
   const command = { task_id: 'scan', tool_use_id: 'scan-call', task_type: 'local_bash' }
   await at(0)
   await send(
@@ -825,10 +880,7 @@ try {
   await checkProgress(76, true)
   await page.setViewportSize({ width: 420, height: 740 })
   for (const lang of ['zh', 'en']) {
-    await page.evaluate(async (lang) => {
-      const { app } = (await import('/src/lib/session.svelte.ts')).ui
-      app.setLang(lang)
-    }, lang)
+    await setLanguage(lang)
     const wait = lang === 'zh' ? '等待回复 · 10s' : 'Waiting for a response · 10s'
     assert.equal(await progress.locator('.response-wait').innerText(), wait)
     assert.ok(await tools.locator('.glyph img').isVisible())
@@ -875,7 +927,7 @@ try {
   await thread.locator('.status').filter({ hasText: 'Retrying' }).waitFor()
   assert.equal(await row.getAttribute('title'), '30s')
   assert.deepEqual(errors, [])
-  console.log('Activity transitions, narrow layout, command states and idle timing passed')
+  console.log('Activity transitions, narrow layout, background wake-up and idle timing passed')
 } finally {
   await browser?.close()
   await server.close()

@@ -290,7 +290,82 @@ it.each(['local_agent', 'local_workflow'])(
   },
 )
 
-it('keeps queued follow-ups open but lets independent background commands outlive an answer', async () => {
+it('keeps the full report outside one fold when the last wake only closes a monitor', async () => {
+  const app = await chat()
+  const { Feed } = await import('./fold/feed')
+  const feed = new Feed()
+  const rows = () => feed.display(app.events, app.busy)
+  const request = { type: 'system', subtype: 'status', status: 'requesting' }
+  const receipt = { type: 'result', duration_ms: 1000, queued_turn_count: 0 }
+  const jobs = ['Bash', 'Monitor'].map((name) => ({
+    task_id: 'job-' + name,
+    tool_use_id: name,
+    task_type: 'local_bash',
+  }))
+  const finish = (task_id: string) =>
+    app.consume({ type: 'system', subtype: 'task_notification', task_id, status: 'completed' })
+  app.consume({ type: 'user', message: { content: 'clean up' } })
+  app.consume(request)
+  app.consume({
+    type: 'assistant',
+    message: { content: jobs.map(({ tool_use_id: id }) => ({ type: 'tool_use', name: id, id })) },
+  })
+  app.consume({ type: 'system', subtype: 'background_tasks_changed', tasks: jobs })
+  app.consume({ ...receipt, result: '18/54' })
+  expect(rows().map((r) => r.kind)).toEqual(['user', 'group', 'assistant'])
+  expect(app.background.map((job) => job.category).sort()).toEqual(['commands', 'monitor'])
+  finish('job-Bash')
+  app.consume(request)
+  app.consume({ type: 'assistant', message: { content: '84 complete' } })
+  app.consume({ type: 'assistant', message: { content: 'results table' } })
+  app.consume({ ...receipt, result: 'results table' })
+  expect(app.background.map((job) => job.category)).toEqual(['monitor'])
+  expect(rows().some((r) => r.kind === 'process')).toBe(false)
+  finish('job-Monitor')
+  app.consume(request)
+  app.consume({ ...receipt, result: 'monitor ended' })
+  expect(app.background).toEqual([])
+  const final = rows()
+  expect(final).toMatchObject([
+    { kind: 'user' },
+    { kind: 'process', rows: [{ kind: 'group' }, { text: '18/54' }] },
+    { text: '84 complete' },
+    { text: 'results table' },
+    { text: 'monitor ended' },
+  ])
+  expect(new Feed().display(app.events, false)).toEqual(final)
+})
+
+it('detects a foreground command detaching in the same batch as the reply', async () => {
+  const app = await chat()
+  const { Feed } = await import('./fold/feed')
+  app.consume({ type: 'user', message: { content: 'build' } })
+  app.consume({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'call', name: 'Bash' }] },
+  })
+  app.consume({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: 'shell',
+    tool_use_id: 'call',
+    task_type: 'local_bash',
+  })
+  app.consume({
+    type: 'user',
+    tool_use_result: { backgroundTaskId: 'shell' },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'call', content: 'Started' }] },
+  })
+  app.consume({ type: 'result', result: 'Building', duration_ms: 2000 })
+  expect(app.background).toMatchObject([{ category: 'commands', target: 'shell' }])
+  expect(new Feed().display(app.events, false).map((r) => r.kind)).toEqual([
+    'user',
+    'group',
+    'assistant',
+  ])
+})
+
+it('keeps queued follow-ups open but ignores foreground shell registrations after an answer', async () => {
   const app = await chat()
   const { Feed } = await import('./fold/feed')
   app.consume({ type: 'user', message: { content: 'start' } })
@@ -381,7 +456,7 @@ it('keeps a send pending across an overlapping background result until its own r
   const { Feed } = await import('./fold/feed')
   const rows = new Feed().display(app.events, app.busy)
   expect(rows.map((row) => row.kind)).toEqual(['user', 'assistant'])
-  expect(rows.at(-1)).toMatchObject({ text: 'Task done.', completion: { more: true } })
+  expect(rows.at(-1)).toMatchObject({ text: 'Task done.', pending: 'continuation' })
   app.beginEdit(id, 0)
   expect(app.editing).toBeNull()
   app.consume({ type: 'system', subtype: 'init', user_message_uuids: [id] })

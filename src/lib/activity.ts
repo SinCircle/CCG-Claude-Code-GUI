@@ -5,7 +5,7 @@ import type { Lang } from './claude'
 import { activeJobSection, type Job } from './jobs'
 import type { WorkflowView } from './workflows'
 
-export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor'] as const
+export const categories = ['agents', 'workflows', 'tasks', 'question', 'monitor', 'commands'] as const
 export type Category = (typeof categories)[number]
 export type Activity = {
   key: string
@@ -84,6 +84,7 @@ export function sessionActivity(
   agents: readonly AgentView[] = agentRows([], tasks, [], false),
   lang: Lang = 'en',
   workflows: readonly WorkflowView[] = [],
+  showBackgroundCommands = false,
 ): Activity[] {
   const rows: Activity[] = []
   for (const [id, task] of Object.entries(tasks)) {
@@ -116,10 +117,12 @@ export function sessionActivity(
         (item.status === 'in_progress' && description(item.activeForm)) || description(item.subject),
     })
   }
-  // Commands live on their initiating tool, never in the delayed footer.
   for (const job of jobs) {
     const category = activeJobSection(job)
-    if (!category || category === 'commands') continue
+    if (!category) continue
+    // While Claude works, its tool group already shows the command.
+    // A child agent's commands stay in its own timeline.
+    if (category === 'commands' && (!showBackgroundCommands || !job.background || job.parent)) continue
     rows.push({
       key: 'job:' + job.id,
       category,
