@@ -39,8 +39,6 @@ function mockDesktop({ cwd, other, ids }) {
         case 'take_launches':
         case 'read_session':
           return []
-        case 'cli_trust':
-          return true
         case 'start_cli':
           mock.starts.push(args.resume)
           return

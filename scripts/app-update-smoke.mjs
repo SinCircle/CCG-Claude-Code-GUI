@@ -56,8 +56,6 @@ function desktop({ version, latest }) {
         case 'plugin:window|set_title':
           test.titles.push(args.value)
           return
-        case 'cli_trust':
-          return true
         case 'launch_args':
           return { mode: 'new', cwd: 'D:\\Mock\\Project' }
         case 'default_workspace':

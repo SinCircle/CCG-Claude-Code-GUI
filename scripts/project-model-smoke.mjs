@@ -31,6 +31,7 @@ function mockDesktop({ a, b, folders, useDefaults }) {
     : { model: 'baseline', effort: 'medium' }
   const fixture = (window.fixture = {
     starts: 0,
+    trustChecks: 0,
     launches: [],
     probes: [],
     drop(type, position, paths) {
@@ -69,7 +70,8 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           fixture.probes.push(args.path)
           return args.path === a.cwd || args.path === b.cwd || args.path === workspace
         case 'cli_trust':
-          return cwd !== fixture.untrusted
+          fixture.trustChecks++
+          return false
         case 'launch_args':
           return { mode: folders ? 'new' : 'global', cwd: a.cwd }
         case 'default_workspace':
@@ -365,7 +367,6 @@ async function projectDrop(browser, base) {
   const startup = page.locator('.landing')
   await startup.waitFor()
   await page.locator(sidebar + ' .settings-link').waitFor()
-  await page.evaluate((cwd) => (window.fixture.untrusted = cwd), b.cwd)
   await send(sidebar, 'enter', [a.cwd])
   await page.locator(sidebar + '[data-file-drop]').waitFor()
   await send(sidebar, 'leave')
@@ -406,14 +407,15 @@ async function projectDrop(browser, base) {
   assert.equal(await page.evaluate(() => window.fixture.starts), 1)
   const draft = await page.locator(editor).inputValue()
   await send(newChat, 'drop', [b.cwd])
-  const trust = page.locator('dialog button.primary')
-  await trust.waitFor()
-  const pending = await page.evaluate(() => window.fixture.probes.length)
-  await send(sidebar, 'drop', [a.cwd])
-  assert.equal(await page.evaluate(() => window.fixture.probes.length), pending)
-  assert.equal(await page.evaluate(() => window.fixture.starts), 1)
-  await trust.click()
   await page.waitForFunction(() => window.fixture.starts === 2)
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  assert.equal(await page.evaluate(() => window.fixture.trustChecks), 0)
+  assert.deepEqual(
+    await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('cf:trust:'))),
+    [],
+  )
+  assert.deepEqual(await page.evaluate(() => window.fixture.launches.map((s) => s.cwd)), [a.cwd, b.cwd])
+  assert.equal(await page.evaluate(() => window.fixture.launches.at(-1).permission), null)
   await send(sidebar, 'drop', [a.cwd])
   await page.waitForFunction(
     (text) => document.querySelector('.composer textarea')?.value === text,
@@ -436,7 +438,7 @@ try {
   await projectSwitch(browser, server.resolvedUrls.local[0])
   console.log('Recent projects, hover, keyboard, narrow layout and default folder passed')
   await projectDrop(browser, server.resolvedUrls.local[0])
-  console.log('Project drop zones, DPI, trust, attachments and tab reuse passed')
+  console.log('Project drop zones, DPI, direct opening, attachments and tab reuse passed')
   for (const folders of [false, true]) {
     for (const useDefaults of [false, true]) {
       const label = (folders ? 'folders + idle' : 'history') + (useDefaults ? ' inherited' : ' explicit')

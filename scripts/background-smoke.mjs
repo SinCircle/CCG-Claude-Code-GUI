@@ -351,10 +351,8 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   }
   await input.fill(firstDraft)
   await relaunch('--cwd', nested)
-  const trust = page.locator('dialog[open]').filter({ hasText: nested })
-  await trust.locator('.end .primary').click()
-  await trust.waitFor({ state: 'hidden' })
   await checkFolder(nested, '')
+  assert.equal(await page.locator('dialog[open]').count(), 0)
   await input.fill(otherDraft)
   await page.keyboard.press('Control+Tab')
   await checkFolder(cwd, firstDraft)

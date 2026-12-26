@@ -140,38 +140,6 @@ pub fn cli_info() -> Result<Value, String> {
     }))
 }
 
-fn trusted_in(profile: &Value, cwd: &Path) -> bool {
-    // A recent transcript is not a grant of trust. Only accept an exact project
-    // explicitly trusted by Claude Code in this profile, not a parent directory.
-    if !cwd.is_absolute() || !cwd.is_dir() {
-        return false;
-    }
-    let normalize = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
-    let key = normalize(&cwd.to_string_lossy());
-    profile["projects"].as_object().is_some_and(|dirs| {
-        dirs.iter()
-            .any(|(path, p)| p["hasTrustDialogAccepted"] == true && normalize(path) == key)
-    })
-}
-
-#[tauri::command(async)]
-pub fn cli_trust(cwd: String) -> bool {
-    let path = if let Some(custom) = env::var_os("CLAUDE_CONFIG_DIR").filter(|p| !p.is_empty()) {
-        PathBuf::from(custom).join(".claude.json")
-    } else if let Some(home) = env::var_os("USERPROFILE") {
-        PathBuf::from(home).join(".claude.json")
-    } else {
-        return false;
-    };
-    if !path.is_absolute() {
-        return false;
-    }
-    std::fs::read(path)
-        .ok()
-        .and_then(|s| serde_json::from_slice::<Value>(&s).ok())
-        .is_some_and(|profile| trusted_in(&profile, Path::new(&cwd)))
-}
-
 fn stream_command(cwd: &Path) -> Result<Command, String> {
     if !cwd.is_absolute() || !cwd.is_dir() {
         return Err("Working directory does not exist".into());

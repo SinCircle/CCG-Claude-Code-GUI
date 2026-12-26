@@ -4,12 +4,20 @@ use std::{cell::RefCell, process::Child, sync::mpsc::Receiver, time::Duration};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[test]
-fn only_explicit_trust_and_applied_preferences_cross_the_bridge() {
-    let dir = std::env::current_dir().unwrap();
-    let key = dir.to_string_lossy().replace('\\', "/");
-    let profile = json!({"projects":{key:{"hasTrustDialogAccepted":true}}});
-    assert!(trusted_in(&profile, &dir));
-    assert!(!trusted_in(&profile, &dir.join("src")));
+fn project_start_still_requires_an_existing_absolute_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file.txt");
+    std::fs::write(&file, "").unwrap();
+    for path in [Path::new("."), &file, &root.path().join("missing")] {
+        assert_eq!(
+            stream_command(path).unwrap_err(),
+            "Working directory does not exist"
+        );
+    }
+}
+
+#[test]
+fn only_applied_preferences_cross_the_bridge() {
     let data = json!({"type":"control_response","response":{"response":{
         "applied":{"model":"example","effort":"high"},"effective":{"env":{"TOKEN":"secret"}},
         "sources":[{"foo":"secret"}]}}});

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { X, ChevronRight, AlertTriangle, LoaderCircle, ShieldCheck } from 'lucide-svelte'
+  import { X, ChevronRight, AlertTriangle, LoaderCircle } from 'lucide-svelte'
   import { surface } from './motion'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
@@ -9,7 +9,6 @@
   const names = $derived({
     settings: t('设置', 'Settings'),
     bypass: t('允许跳过权限检查？', 'Bypass permission checks?'),
-    trust: t('信任此项目？', 'Trust this project?'),
     context: t('上下文', 'Context usage'),
     native: t('原生 Claude Code', 'Native Claude Code'),
     commands: t('命令与技能', 'Commands and skills'),
@@ -46,8 +45,7 @@
   const ctx = $derived(app.context ?? app.summary)
   function close() {
     if (app.rewindPending) return
-    if (app.panel === 'trust') app.trust(false)
-    else app.panel = ''
+    app.panel = ''
   }
   const selected = $derived(app.checkpoints.find((c) => c.id === target))
   const earlier = $derived(target !== app.checkpoints.at(-1)?.id)
@@ -172,28 +170,12 @@
           {app.error}
           <X size={14} />
         </button>{/if}
-      {#if app.panel === 'trust'}
-        <div class="callout"><ShieldCheck size={17} />{app.cwd}</div>
-        <p>
-          {t(
-            'Claude Code 启动时会加载此目录中的项目配置，可能运行钩子并连接 MCP 服务器。仅在你信任其来源时继续。',
-            'Claude Code may run project hooks and connect to MCP servers on startup. Continue only if you trust this folder.',
-          )}
-        </p>
-        <div class="end">
-          <button class="soft" onclick={close}>{t('取消', 'Cancel')}</button><button
-            class="primary"
-            onclick={() => app.trust(true)}
-          >
-            {t('信任此目录并继续', 'Trust folder and continue')}
-          </button>
-        </div>
-      {:else if app.panel === 'bypass'}
+      {#if app.panel === 'bypass'}
         <div class="callout"><AlertTriangle size={17} />{app.cwd}</div>
         <p>
           {t(
-            'Claude Code 可以直接执行命令、编辑和删除文件，无需逐次确认。在所有已信任的项目中新建或恢复会话时，都将沿用此模式，直到你手动选择其他权限模式。请仅在隔离环境中使用。',
-            'Claude Code can run commands, edit and delete files without asking. New and resumed sessions in all trusted projects will use this mode until you choose another. Use only in an isolated environment.',
+            'Claude Code 可以直接执行命令、编辑和删除文件，无需逐次确认。此模式会用于所有项目中新建或恢复的会话，包括首次打开的目录，直到你手动选择其他权限模式。请仅在隔离环境中使用。',
+            'Claude Code can run commands, edit and delete files without asking. This applies to new and resumed sessions in all projects, including folders you open for the first time, until you choose another mode. Use only in an isolated environment.',
           )}
         </p>
         <div class="end">

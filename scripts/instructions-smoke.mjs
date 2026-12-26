@@ -108,8 +108,6 @@ function desktop({ project, config, workspace }) {
           test.prepared.push(args.path)
           if (test.rejectFolder) throw 'invalid_path'
           return config
-        case 'cli_trust':
-          return args.cwd === project || args.cwd === workspace
         case 'start_cli':
           test.starts.push(args)
           reply(args.generation, 'ccg-init')
@@ -516,19 +514,10 @@ try {
 
   await page.evaluate(() => (window.fixture.rejectFolder = false))
   await action('Handle it for me').click()
-  const trust = page.getByRole('button', { name: 'Trust folder and continue' })
-  await trust.waitFor()
-  const pending = await fixture()
-  assert.equal(pending.copies.at(-1), prompt)
-  assert.deepEqual(
-    pending.starts.map((s) => s.cwd),
-    [project],
-  )
-  assert.deepEqual(pending.turns, [])
-  assert.equal(await editor.inputValue(), prompt)
-  await trust.click()
   await page.waitForFunction(() => window.fixture.turns.length > 0)
-  const { starts, turns, files } = await fixture()
+  const { starts, turns, files, copies: sentCopies } = await fixture()
+  assert.equal(sentCopies.at(-1), prompt)
+  assert.equal(await page.locator('dialog[open]').count(), 0)
   assert.deepEqual(
     starts.map((s) => s.cwd),
     [project, config],
@@ -545,8 +534,7 @@ try {
   }, project)
   assert.deepEqual(previous, { draft, panel: '' })
 
-  // The same config directory is now trusted. Running setup again must start
-  // a fresh session, not steer the one currently handling the first request.
+  // Running setup again must start a fresh session.
   await page.setViewportSize({ width: 440, height: 650 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.evaluate(async () => (await import('/src/lib/session.svelte.ts')).ui.app.setLang('zh'))
@@ -580,7 +568,9 @@ try {
   assert.deepEqual(repeat.turns[1].message.message.content, [{ type: 'text', text: zh }])
   assert.deepEqual(repeat.files, [])
   assert.deepEqual(errors, [])
-  console.log('CCG instructions, copy failures, custom location, trust and draft retention passed')
+  console.log(
+    'CCG instructions, copy failures, custom location, direct opening and draft retention passed',
+  )
 } finally {
   await browser?.close()
   await server.close()

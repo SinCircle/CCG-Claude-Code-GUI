@@ -2,6 +2,13 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.69 Open projects directly
+
+- Select or drop a folder to connect to Claude Code immediately. CCG also skips its folder trust prompt when opening a project from Explorer or resuming a session.
+- Global history stays isolated. Opening a folder keeps the current tool approval mode and does not enable Bypass Permissions.
+- Reopening Settings immediately after switching projects now loads the new session’s instruction editor.
+- **Open only projects you trust.** Project settings can run hooks and connect to MCP servers when Claude Code starts.
+
 ## 0.4.68 Charts and media previews
 
 - View bar, line and doughnut charts in replies and switch to a table for exact values. Zoom in on mind maps, flowcharts and sequence diagrams. Flowcharts use wider decision diamonds and wrap long questions.

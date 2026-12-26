@@ -74,7 +74,7 @@
       ? t('返回会话后即可管理 MCP 服务器。', 'Return to the chat to manage MCP servers.')
       : t('打开项目后即可管理 MCP 服务器。', 'Open a project to manage MCP servers.')}
   </p>
-{:else if app.status === 'starting' || app.checkingTrust}
+{:else if app.status === 'starting'}
   <p class="settings-empty" role="status">
     <RunIcon state="running" label={t('正在连接 Claude Code', 'Connecting to Claude Code')} />
   </p>

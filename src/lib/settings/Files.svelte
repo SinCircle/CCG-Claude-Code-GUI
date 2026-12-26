@@ -516,13 +516,10 @@
       <p class="settings-note hint">
         {memory
           ? t(
-              '打开已信任的项目后，可查看和编辑它的记忆文件。',
-              'Open a trusted project to view and edit its memory files.',
+              '打开项目后，可查看和编辑它的记忆文件。',
+              'Open a project to view and edit its memory files.',
             )
-          : t(
-              '打开已信任的项目后，可编辑项目指令。',
-              'Open a trusted project to edit project instructions.',
-            )}
+          : t('打开项目后，可编辑项目指令。', 'Open a project to edit project instructions.')}
       </p>
     {/if}
   {/if}

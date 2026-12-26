@@ -62,18 +62,11 @@ await desktopSmoke(async ({ page, cwd, profile, env }) => {
     timeout: 10000,
   })
 
-  // Only a new directory needs consent. Request it on entry and respect Cancel.
-  const prompt = dialog.locator('.callout').filter({ hasText: other })
-  await prompt.waitFor()
-  await dialog.locator('.end .soft').click()
-  await dialog.waitFor({ state: 'hidden' })
-  assert.equal(await project.getAttribute('title'), other)
-  assert.equal(await input.inputValue(), '')
-  assert.deepEqual((await trace()).init, [])
-
-  await page.keyboard.press('Control+n')
-  await prompt.waitFor()
-  await dialog.locator('.end .primary').click()
+  // A folder the app has never seen must start without a click or a keystroke.
+  await page.waitForFunction(
+    (path) => document.querySelector('.composer .shelf .project')?.title === path,
+    other,
+  )
   await ready(other)
   await page.waitForFunction(
     () => window.startupTrace.settings.includes(window.startupTrace.init[0]),
@@ -108,5 +101,5 @@ await desktopSmoke(async ({ page, cwd, profile, env }) => {
   const after = await trace()
   assert.deepEqual(after.init, [generation], 'First send started a second CLI')
   assert.deepEqual(after.results, [generation], 'First send did not reuse the prepared CLI')
-  console.log('Startup settings, project trust, cancellation and first-send reuse passed.')
+  console.log('Direct project startup, settings and first-send reuse passed.')
 })

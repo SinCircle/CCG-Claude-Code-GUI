@@ -156,7 +156,6 @@ try {
   await page.evaluate(() => {
     const { app } = window.fixture
     app.cwd = 'D:/Notes'
-    app.knownTrusted = true
     app.status = 'ready'
     app.view = 'chat'
     app.meta = { skills: ['test', 'calendar:sync'] }

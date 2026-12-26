@@ -17,8 +17,8 @@ const exe = resolve(process.argv[2] || 'src-tauri/target/release/ccg.exe')
 const execute = promisify(execFile)
 const temp = await realpath(tmpdir())
 const root = await mkdtemp(join(temp, 'ccg-permission-'))
-const project = join(root, 'trusted project')
-const other = join(root, 'second trusted project')
+const project = join(root, 'first project')
+const other = join(root, 'second project')
 const profile = join(root, 'webview')
 const config = join(root, '.claude')
 const bin = join(root, '.local', 'bin')
@@ -51,15 +51,6 @@ async function prepare() {
   const dir = join(config, 'projects', 'fixture')
   for (const path of [project, other, bin, profile, dir, env.APPDATA, env.LOCALAPPDATA])
     await mkdir(path, { recursive: true })
-  await writeFile(
-    join(config, '.claude.json'),
-    JSON.stringify({
-      projects: {
-        [project]: { hasTrustDialogAccepted: true },
-        [other]: { hasTrustDialogAccepted: true },
-      },
-    }),
-  )
   const row = {
     type: 'user',
     uuid: randomUUID(),
@@ -384,7 +375,7 @@ try {
   )
   await launch('default', (page) => check(page, 'Selected Auto · original project', true))
   assert.deepEqual(failures, [], 'Toolbar regressions, see frame logs above')
-  console.log('PASS: Auto and Bypass across new chats, trusted projects, history and process restarts.')
+  console.log('PASS: Auto and Bypass across new chats, projects, history and process restarts.')
 } finally {
   assert.equal(dirname(root), temp)
   assert.ok(basename(root).startsWith('ccg-permission-'))

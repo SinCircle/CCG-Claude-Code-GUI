@@ -16,8 +16,8 @@ if (process.platform !== 'win32') throw Error('This test requires Windows PowerS
 const app = resolve(process.argv[2] || 'src-tauri/target/release/ccg.exe')
 const temp = await realpath(tmpdir())
 const root = await mkdtemp(join(temp, 'ccg-landing-'))
-const launch = join(root, 'untrusted launch folder')
-const project = join(root, 'trusted project')
+const launch = join(root, 'launch folder')
+const project = join(root, 'new project')
 const profile = join(root, 'webview')
 const config = join(root, '.claude')
 const bin = join(root, '.local', 'bin')
@@ -47,10 +47,6 @@ async function prepare() {
   const folder = join(config, 'projects', 'test')
   for (const path of [bin, launch, project, profile, folder, env.APPDATA, env.LOCALAPPDATA])
     await mkdir(path, { recursive: true })
-  await writeFile(
-    join(config, '.claude.json'),
-    JSON.stringify({ projects: { [project]: { hasTrustDialogAccepted: true } } }),
-  )
   const sessionId = randomUUID()
   const row = {
     type: 'user',

@@ -101,8 +101,6 @@ function desktop({ scenario, version, latest, home, secret }) {
         case 'prepare_instruction_directory':
           fixture.prepared.push(args.path)
           return home
-        case 'cli_trust':
-          return false
         case 'start_landing_cli':
         case 'start_cli':
           fixture.starts.push(args)
@@ -382,15 +380,10 @@ async function run(browser, base, scenario) {
       assert.equal(await dot.count(), 0)
     } else {
       await button('Optimize now').click()
-      const trust = page.getByRole('button', { name: 'Trust folder and continue' })
-      await trust.waitFor()
-      const pending = await fixture()
-      assert.deepEqual(pending.prepared, [home + '\\CLAUDE.md'])
-      assert.deepEqual(pending.starts, [])
-      assert.deepEqual(pending.sent, [])
-      await trust.click()
       await page.waitForFunction(() => window.fixture.sent.length > 0)
       const chat = await fixture()
+      assert.deepEqual(chat.prepared, [home + '\\CLAUDE.md'])
+      assert.equal(await page.locator('dialog[open]').count(), 0)
       assert.deepEqual(
         chat.starts.map((s) => s.cwd),
         [home],

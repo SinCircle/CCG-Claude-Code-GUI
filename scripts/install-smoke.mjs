@@ -42,7 +42,6 @@ function mockDesktop({ scenario, mode }) {
         case 'list_sessions':
           return []
         case 'window_in_foreground':
-        case 'cli_trust':
           return true
         case 'start_landing_cli':
         case 'start_cli':

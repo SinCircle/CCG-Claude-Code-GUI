@@ -437,7 +437,6 @@ server.listen(0, '127.0.0.1', () => {
       hasCompletedOnboarding: true,
       lastOnboardingVersion: '2.1.352',
       theme: 'dark',
-      projects: { [cwd]: { hasTrustDialogAccepted: true } },
     }),
   )
   for (const [i, title] of [

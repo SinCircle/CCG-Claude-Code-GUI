@@ -20,8 +20,8 @@ for (const legacy of [false, true]) await run(legacy)
 
 async function run(legacy) {
   const root = await mkdtemp(join(temp, 'ccg-cli-compat-'))
-  const launch = join(root, 'untrusted launch folder')
-  const project = join(root, 'trusted project')
+  const launch = join(root, 'launch folder')
+  const project = join(root, 'new project')
   const profile = join(root, 'webview')
   const config = join(root, '.claude')
   const bin = join(root, '.local', 'bin')
@@ -53,10 +53,6 @@ async function run(legacy) {
     const folder = join(config, 'projects', 'test')
     for (const path of [bin, launch, project, profile, folder, env.APPDATA, env.LOCALAPPDATA])
       await mkdir(path, { recursive: true })
-    await writeFile(
-      join(config, '.claude.json'),
-      JSON.stringify({ projects: { [project]: { hasTrustDialogAccepted: true } } }),
-    )
     const row = {
       type: 'user',
       uuid: randomUUID(),
@@ -258,7 +254,7 @@ public class CompatCLI {
       legacy ? ['--forward-subagent-text'] : [],
     )
     const active = sessions.filter((t) => !t.rejected)
-    assert.equal(active.length, 1, 'Expected a single usable trusted project session')
+    assert.equal(active.length, 1, 'Expected a single usable project session')
     const [session] = active
     if (legacy) {
       assert.deepEqual(

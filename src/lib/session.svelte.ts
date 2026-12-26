@@ -101,7 +101,7 @@ const save = (key: string, value: string) => localStorage.setItem('cf:' + key, v
 const load = (key: string) => localStorage.getItem('cf:' + key) || ''
 export type SideTab =
   'agents' | 'workflows' | 'tasks' | 'monitor' | 'question' | 'status' | 'mcp' | 'document'
-type Panel = '' | 'settings' | 'trust' | 'bypass' | 'commands' | 'rewind' | 'native' | 'context'
+type Panel = '' | 'settings' | 'bypass' | 'commands' | 'rewind' | 'native' | 'context'
 type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer: number }
 const navigation = $state({
   lang: (load('lang') as Lang) || ((navigator.language.startsWith('zh') ? 'zh' : 'en') as Lang),
@@ -132,7 +132,7 @@ class Workspace {
   notice = $state<SessionNotice>('')
   folderTab = $state(false)
   get waitingForInput() {
-    return !!this.approvals.length || this.panel === 'trust'
+    return !!this.approvals.length
   }
   get running() {
     return !!(this.busy || this.sidePending || this.hasTasks())
@@ -466,13 +466,12 @@ class Workspace {
   setupHint = $state(false)
   key = $state(0)
   generation = 0
-  checkingTrust = $state(false)
   private initialSettings = $state(false)
   private landingPath = ''
   private retriedIdleExit = false
   private retriedStartup = false
   get settingUp() {
-    return this.checkingTrust || this.status === 'starting' || this.initialSettings
+    return this.status === 'starting' || this.initialSettings
   }
   status = $state<'off' | 'starting' | 'ready'>('off')
   busy = $state(false)
@@ -727,7 +726,6 @@ class Workspace {
   private modeOverride = ''
   private contextSeq = 0
   private prefSeq = 0
-  private knownTrusted = false
   mcp = $state.raw<any[]>([])
   mcpBusy = $state(false)
   rewindTarget = $state('')
@@ -822,11 +820,8 @@ class Workspace {
   private waiting: (() => void)[] = []
   private launchSeq = 0
   private watchdog = 0
-  private trusted() {
-    return this.knownTrusted || load('trust:' + normalize(this.cwd)) === '1'
-  }
   get settingsCwd() {
-    return this.view === 'chat' && this.trusted() ? this.cwd : ''
+    return this.view === 'chat' ? this.cwd : ''
   }
   setLang(x: Lang) {
     this.lang = x
@@ -1301,8 +1296,7 @@ class Workspace {
       next.acknowledge()
       if (this.scope && normalize(this.scope) !== normalize(cwd)) this.scope = ''
       if (historyIsDrawer(innerWidth)) this.historyOpen = false
-      // Submit only on the freshly created workspace. The ordinary send
-      // path waits for trust and keeps the draft if connection is declined.
+      // Only an explicit instruction request should send on entry.
       if (prompt) void next.submit()
       else if (resume && next.status === 'off') {
         next.restorePermission()
@@ -1447,7 +1441,6 @@ class Workspace {
     clearTimeout(this.watchdog)
     const running = this.status !== 'off'
     this.status = 'off'
-    this.checkingTrust = false
     this.landingPath = ''
     this.retriedStartup = false
     this.initialSettings = false
@@ -1481,19 +1474,6 @@ class Workspace {
     this.pending.clear()
     if (running) await invoke('stop_cli', { generation }).catch(this.fail)
   }
-  trust(yes: boolean) {
-    this.panel = ''
-    if (yes) {
-      save('trust:' + normalize(this.cwd), '1')
-      void this.connect()
-    } else {
-      this.waiting = []
-      this.connectingSend = false
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus(),
-      )
-    }
-  }
   private prepare() {
     if (desktop) void this.connect()
   }
@@ -1501,7 +1481,6 @@ class Workspace {
     if (
       this.view === 'chat' &&
       this.status === 'off' &&
-      this.trusted() &&
       !this.panel &&
       !this.fork &&
       !this.rewindPending &&
@@ -1521,12 +1500,10 @@ class Workspace {
     else await kernel.update(action === 'install')
     if (!reconnect || !kernel.info || kernel.missing || exiting) return
     // The settings panel may have closed or the current workspace changed.
-    // Never restart a running CLI or load a project before trust is granted.
     for (const tab of [active, ...parked]) tab.setupHint = false
     if (
       active.status === 'off' &&
-      (active.view === 'history' ||
-        (active.view === 'chat' && active.trusted() && !active.fork && !active.rewindPending))
+      (active.view === 'history' || (active.view === 'chat' && !active.fork && !active.rewindPending))
     )
       active.prepare()
   }
@@ -1538,22 +1515,8 @@ class Workspace {
     }
     if (!desktop) return
     if (next) this.waiting.push(next)
-    if (this.status === 'starting' || this.checkingTrust || this.panel === 'trust') return
+    if (this.status === 'starting') return
     const landing = this.view === 'history'
-    if (!landing && !this.trusted()) {
-      // An early send or picker action joins the same trust check. Never prompt
-      // just because Claude Code has not yet returned its project decision.
-      const pending = this.generation
-      this.checkingTrust = true
-      const ok = await invoke<boolean>('cli_trust', { cwd: this.cwd }).catch(() => false)
-      if (pending !== this.generation) return
-      this.checkingTrust = false
-      this.knownTrusted = ok
-      if (!this.trusted()) {
-        this.panel = 'trust'
-        return
-      }
-    }
     const generation = (this.generation = ++sequence)
     connections.set(generation, this)
     this.status = 'starting'

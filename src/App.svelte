@@ -276,7 +276,7 @@
       e.preventDefault()
       if (settings) return void settingsPage?.escape()
       if (app.rewindPending) return
-      app.panel === 'trust' ? app.trust(false) : (app.panel = '')
+      app.panel = ''
       return
     }
     if (app.panel || app.view === 'native' || e.defaultPrevented) return
@@ -457,7 +457,8 @@
     </main>
   {/if}
   {#if settings}
-    <Settings bind:this={settingsPage} />
+    <!-- Reopening during the exit animation must not reuse the previous project's editors. -->
+    {#key app}<Settings bind:this={settingsPage} />{/key}
   {/if}
   {#if onboarding.active}
     <Welcome bind:this={welcome} bind:configuring />

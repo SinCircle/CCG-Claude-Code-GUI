@@ -204,7 +204,6 @@ fn main() {
             agents::list_agents,
             agents::read_agent,
             agents::workflow_actions,
-            bridge::cli_trust,
             claude_prefs::claude_preferences,
             claude_prefs::set_claude_preference,
             claude_prefs::options::claude_options,
