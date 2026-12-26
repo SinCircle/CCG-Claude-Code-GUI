@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '../session.svelte'
+  import SectionBar from './SectionBar.svelte'
 
   let { hours }: { hours: number[][] } = $props()
   const days = $derived(
@@ -30,12 +31,11 @@
   }
 </script>
 
-<div class="settings-toolbar">
-  <h2>{t('消息发送时段', 'Messages by hour')}</h2>
+<SectionBar label={t('消息发送时段', 'Messages by hour')}>
   <span class="readout">
     {#if hover === undefined && focus === undefined}{t('高峰 ', 'Peak ')}{/if}{label(slot)}
   </span>
-</div>
+</SectionBar>
 <div class="settings-list hours" bind:this={grid}>
   {#each hours as row, day}
     <span class="weekday">{days[day]}</span>
@@ -61,8 +61,13 @@
 
 <style>
   .hours {
+    --row-height: clamp(18px, 3.65cqi, 26px);
     display: grid;
     grid-template-columns: 36px repeat(24, minmax(0, 1fr));
+    grid-template-rows: repeat(7, var(--row-height)) auto;
+    /* Reserve the seven rows and axis before this section enters the viewport. */
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto calc(7 * var(--row-height) + 24px);
     padding: 16px var(--inset) 13px;
     align-items: center;
     color: var(--subtle);
@@ -84,10 +89,7 @@
     text-align: right;
   }
   button {
-    display: grid;
-    grid-template-columns: 100%;
-    place-items: center;
-    height: clamp(18px, 3.65cqi, 26px);
+    height: 100%;
     min-width: 0;
     background: transparent;
   }

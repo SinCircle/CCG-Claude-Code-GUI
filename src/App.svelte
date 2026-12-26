@@ -37,6 +37,7 @@
   import Modal from './lib/Modal.svelte'
   import Toast from './lib/Toast.svelte'
   import Settings from './lib/settings/Settings.svelte'
+  import { appearance, loadAppearance } from './lib/settings/personalization.svelte'
   let settingsPage = $state.raw<ReturnType<typeof Settings>>()
   const settings = $derived(app.panel === 'settings')
   const updatePrompt = $derived(appUpdate.phase === 'prompt')
@@ -51,7 +52,7 @@
     const reset = () => appUpdate.activity()
     untrack(reset)
     if (blocked) return
-    const events = ['pointerdown', 'keydown', 'wheel', 'input']
+    const events = ['pointerdown', 'keydown', 'wheel', 'input', 'focus']
     for (const event of events) window.addEventListener(event, reset, { capture: true, passive: true })
     return () => {
       for (const event of events) window.removeEventListener(event, reset, true)
@@ -163,10 +164,8 @@
     if (next) void app.switchTo(next)
   }
   $effect(() => {
-    document.documentElement.classList.toggle(
-      'dark',
-      app.theme === 'system' ? dark : app.theme === 'dark',
-    )
+    appearance.dark = app.theme === 'system' ? dark : app.theme === 'dark'
+    document.documentElement.classList.toggle('dark', appearance.dark)
     document.documentElement.lang = app.lang === 'zh' ? 'zh-CN' : 'en'
   })
   $effect(() => {
@@ -197,6 +196,7 @@
     void tick().then(() => sidebar?.focusSearch(true))
   }
   onMount(trackReferenceSelection)
+  onMount(loadAppearance)
   onMount(() => {
     const stopUpdates = desktop
       ? appUpdate.start({

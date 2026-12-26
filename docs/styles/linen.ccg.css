@@ -1,0 +1,27 @@
+/* @ccg-style 1 | Linen | CCG */
+
+:root:not(.dark) {
+  --bg: #faf6ed;
+  --panel: #fffcf5;
+  --ink: #3d3329;
+  --muted: #6b5d4d;
+  --subtle: #7c6a55;
+  --line: #e7dece;
+  --hover: #f0e8d8;
+  --accent: #9c642c;
+  --accent-text: #88511d;
+  --activity: #74634d;
+}
+
+:root.dark {
+  --bg: #27221e;
+  --panel: #302a24;
+  --ink: #f6ebda;
+  --muted: #c8bba8;
+  --subtle: #b5a58f;
+  --line: #4d4337;
+  --hover: #41372d;
+  --accent: #e9b470;
+  --accent-text: #f4c585;
+  --activity: #c1b097;
+}

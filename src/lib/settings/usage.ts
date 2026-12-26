@@ -8,6 +8,40 @@ export type UsageDay = {
 export type Usage = { days: UsageDay[]; partial: boolean }
 export type Period = 7 | 30 | 90
 
+// Per WebView, shared across settings mounts. A manual refresh always bypasses
+// completed results, but joins a scan already running for the same dates.
+export function usageReader(scan: (dates: number[]) => Promise<Usage>) {
+  let last: { key: string; time: number; request: Promise<Usage> } | undefined
+  let displayed: { key: string; result: Usage } | undefined
+  function read(dates: number[], force = false) {
+    const key = dates.join(',')
+    if (
+      last?.key === key &&
+      (last.time === Infinity || (!force && performance.now() - last.time < 30_000))
+    )
+      return last.request
+    const request = scan(dates)
+      .then((result) => {
+        if (result.days.length !== 90) throw Error('Invalid usage response')
+        if (last?.request === request) {
+          last.time = performance.now()
+          displayed = { key, result }
+        }
+        return result
+      })
+      .catch((error) => {
+        if (last?.request === request) last = undefined
+        throw error
+      })
+    last = { key, time: Infinity, request }
+    return request
+  }
+  // Reopening Settings can show the previous chart while a stale read is
+  // being refreshed. Never pair an old range with today's date labels.
+  read.peek = (dates: number[]) => (displayed?.key === dates.join(',') ? displayed.result : undefined)
+  return read
+}
+
 // Construct each local midnight separately. Not every day lasts 24 hours.
 export function boundaries(today = new Date()) {
   return Array.from({ length: 91 }, (_, i) =>

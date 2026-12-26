@@ -1,17 +1,25 @@
-<script lang="ts">
-  import { onMount, type Snippet } from 'svelte'
+<script module lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  import { ChartNoAxesColumn, ChevronRight, RotateCw } from 'lucide-svelte'
+  import { usageReader, type Usage } from './usage'
+  const read = usageReader((days) => invoke<Usage>('claude_usage', { days }))
+</script>
+
+<script lang="ts">
+  import { untrack, type Snippet } from 'svelte'
+  import { ChartNoAxesColumn, ChevronRight } from 'lucide-svelte'
+  import PageActions from './PageActions.svelte'
+  import SectionBar from './SectionBar.svelte'
   import { t } from '../session.svelte'
   import { modelLabels } from '../claude'
   import { disclose } from '../motion'
   import Segmented from '../Segmented.svelte'
   import MessageHours from './MessageHours.svelte'
-  import { axisLimit, boundaries, shortNumber, summarize, type Usage, type Period } from './usage'
+  import { axisLimit, boundaries, shortNumber, summarize, type Period } from './usage'
 
-  let { heading }: { heading: Snippet<[Snippet?]> } = $props()
-  let data = $state.raw<Usage>()
-  let dates = $state.raw<number[]>([])
+  let { heading, active }: { heading: Snippet<[Snippet?]>; active: boolean } = $props()
+  const initial = boundaries()
+  let data = $state.raw<Usage | undefined>(read.peek(initial))
+  let dates = $state.raw<number[]>(initial)
   let period = $state<Period>(30)
   let metric = $state<'messages' | 'sessions' | 'tools' | 'tokens'>('messages')
   let loading = $state(false)
@@ -46,23 +54,35 @@
   const percent = (ratio: number) =>
     ratio > 0 && ratio < 0.001 ? '<0.1%' : Number((ratio * 100).toFixed(1)) + '%'
 
-  async function load() {
-    if (loading) return
+  let pending: Promise<Usage> | undefined
+  async function load(force = false) {
+    const days = boundaries()
+    const request = read(days, force)
+    if (pending === request && !force) return
+    pending = request
     loading = true
     failure = false
-    const days = boundaries()
     try {
-      const next = await invoke<Usage>('claude_usage', { days })
-      if (next.days.length !== 90) throw Error()
+      const next = await request
+      if (pending !== request) return
       dates = days
       data = next
     } catch {
-      failure = true
+      if (pending === request) failure = true
     } finally {
-      loading = false
+      if (pending === request) loading = false
     }
   }
-  onMount(() => void load())
+  $effect(() => {
+    if (!active) return
+    let timer: number
+    const refreshDay = () => {
+      void load()
+      timer = window.setTimeout(refreshDay, Math.max(1000, boundaries()[90] - Date.now() + 100))
+    }
+    untrack(refreshDay)
+    return () => clearTimeout(timer)
+  })
   function move(event: PointerEvent & { currentTarget: HTMLElement }) {
     const rect = event.currentTarget.getBoundingClientRect()
     index = Math.max(
@@ -100,7 +120,7 @@
 </script>
 
 {#snippet controls()}
-  <div class="controls">
+  <PageActions label={refresh} {loading} refresh={() => void load(true)}>
     <Segmented
       label={t('统计周期', 'Time range')}
       value={period}
@@ -110,10 +130,7 @@
         period = next
       }}
     />
-    <button class="icon reload" disabled={loading} aria-label={refresh} title={refresh} onclick={load}>
-      <RotateCw size={15} class={loading ? 'spin' : ''} />
-    </button>
-  </div>
+  </PageActions>
 {/snippet}
 
 {#snippet breakdown(tokens: ReturnType<typeof summarize>['tokens'])}
@@ -127,8 +144,8 @@
   </dl>
 {/snippet}
 
-<div class="usage" aria-busy={loading}>
-  {@render heading(controls)}
+<div class="usage" hidden={!active} aria-busy={loading}>
+  {#if active}{@render heading(controls)}{/if}
   {#if failure}
     <div class="settings-error" role="alert">
       {t('无法读取本机使用记录，请刷新重试。', 'Could not read local activity. Refresh to try again.')}
@@ -145,7 +162,7 @@
   {#if !summary && loading}
     <div class="settings-empty">{t('正在汇总本机记录…', 'Reading local activity…')}</div>
   {:else if summary && !summary.active}
-    <div class="settings-list empty">
+    <div class="settings-list settings-empty empty">
       <ChartNoAxesColumn size={24} />
       <span>{t('这段时间暂无本机会话记录', 'No local conversations in this period')}</span>
     </div>
@@ -220,7 +237,7 @@
     </div>
 
     {#if report.totals.tokens}
-      <h2>{t('模型用量', 'Model usage')}</h2>
+      <SectionBar label={t('模型用量', 'Model usage')} />
       <div class="settings-list models">
         {@render breakdown(report.tokens)}
         {#each report.models as model (model.model)}
@@ -254,7 +271,7 @@
       </p>
     {/if}
     {#if report.totals.messages}
-      {#key period}<MessageHours hours={report.hours} />{/key}
+      <MessageHours hours={report.hours} />
     {/if}
   {/if}
 </div>
@@ -264,20 +281,10 @@
     font-variant-numeric: tabular-nums;
     --clay: color-mix(in srgb, var(--accent) 82%, var(--panel));
   }
-  .controls,
   .caption {
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .empty {
-    display: grid;
-    justify-items: center;
-    gap: 12px;
-    padding: 70px 10px;
-    text-align: center;
-    color: var(--muted);
-    font: var(--ui-font);
   }
   .partial {
     margin-bottom: 12px;

@@ -36,7 +36,10 @@
         if (controller.signal.aborted || !result) return
         svg = result
         update()
-        theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+        theme.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['class', 'data-appearance'],
+        })
       })
       .catch(() => {}) // Unsupported syntax keeps the original snippet.
       .finally(() => {

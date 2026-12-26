@@ -154,6 +154,36 @@ try {
     await dialog.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
     await page.screenshot({ path: process.env.CCG_SCREENSHOTS + '/' + name + '.png' })
   }
+  const checkUpdateRow = async (role, name) => {
+    const row = page.locator('.settings-row.ccg')
+    const detail = row.getByRole(role)
+    await detail.waitFor()
+    assert.equal(await action.getAttribute('aria-describedby'), await detail.getAttribute('id'))
+    const layout = await row.evaluate(async (el) => {
+      await document.fonts.ready
+      const rect = (selector) => el.querySelector(selector).getBoundingClientRect()
+      const title = rect('.ccg-name')
+      const note = rect('.settings-note')
+      const button = rect('.ccg-update')
+      return {
+        gap: note.top - title.bottom,
+        inset: note.left - title.left,
+        center: (title.top + note.bottom - button.top - button.bottom) / 2,
+        space: button.left - note.right,
+        clipped: [el, ...el.querySelectorAll('*')].some(
+          (node) => node.clientWidth && node.scrollWidth > node.clientWidth + 1,
+        ),
+      }
+    })
+    assert.ok(Math.abs(layout.gap - 3) < 1, name + ' description spacing')
+    assert.ok(Math.abs(layout.inset) < 1 && Math.abs(layout.center) < 1, name + ' alignment')
+    assert.ok(layout.space >= 8 && !layout.clipped, name + ' overflow')
+    if (process.env.CCG_SCREENSHOTS)
+      await row.locator('..').screenshot({
+        path: process.env.CCG_SCREENSHOTS + '/' + name + '.png',
+        animations: 'disabled',
+      })
+  }
 
   // The first foreground visit probes both products without installing.
   // Opening General during that probe must not start a second request.
@@ -332,6 +362,9 @@ try {
   await page.clock.fastForward(12 * hour - minute)
   assert.deepEqual(await calls(), [])
   await page.clock.fastForward(2 * minute)
+  await page.waitForFunction(() => window.fixture.calls.length === 2)
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await page.clock.fastForward(5 * minute)
   await restarted()
   assert.deepEqual(await calls(), [check, download, install, restart])
   assert.equal(await page.evaluate(() => window.fixture.restart.cwd), 'D:\\Mock\\Project')
@@ -366,11 +399,17 @@ try {
   })
   await open()
   await auto.click()
-  await button('Update now').waitFor()
-  await snapshot('app-update-dialog')
-  await button('Update when idle').click()
+  await action.filter({ hasText: 'Update now' }).waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert.equal(await button('Update when idle').count(), 0)
+  for (const width of [1280, 800, 440, 390]) {
+    await page.setViewportSize({ width, height: 760 })
+    await checkUpdateRow('status', 'ccg-ready-' + width)
+  }
+  await page.setViewportSize(fullSize)
   await button('Back to app').click()
   await page.clock.fastForward(6 * minute)
+  assert.equal(await page.getByRole('dialog').count(), 0)
   assert.deepEqual(await calls(), [check, download])
   await page.evaluate(() => window.fixture.finish())
   await page.clock.fastForward(4 * minute)
@@ -402,6 +441,9 @@ try {
   await button('现在更新').click()
   await restarted()
   assert.deepEqual(await calls(), [check, download, install, restart])
+  await reset('offline')
+  await open()
+  await checkUpdateRow('alert', 'ccg-offline')
   assert.deepEqual(errors, [])
   console.log(
     'Daily CCG and CLI checks, update dots, offline retry, 10-minute cache, manual refresh, taskbar title, opt-out, 12-hour schedule, idle restart, parked task, drafts and immediate update passed',

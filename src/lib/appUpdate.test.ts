@@ -158,6 +158,10 @@ it('opts in immediately, persists the switch, and updates automatically on the n
   await vi.advanceTimersByTimeAsync(interval - 1)
   expect(invoke.mock.calls).toEqual([check])
   await vi.advanceTimersByTimeAsync(1)
+  expect(updater.phase).toBe('waiting')
+  await vi.advanceTimersByTimeAsync(grace - 1)
+  expect(invoke.mock.calls).toEqual([check, check, download])
+  await vi.advanceTimersByTimeAsync(1)
   expect(invoke.mock.calls).toEqual([check, check, download, install, restart])
   expect(updater.installed).toBe(latest)
 })
@@ -306,11 +310,51 @@ it('cancels a deferred automatic install when the switch is turned off', async (
   invoke.mockResolvedValueOnce(update).mockResolvedValueOnce(update)
   updater.setAutomatic(true)
   await vi.advanceTimersByTimeAsync(0)
-  updater.whenIdle()
+  expect(updater.phase).toBe('waiting')
   blocked = false
   updater.activity()
   updater.setAutomatic(false)
   await vi.advanceTimersByTimeAsync(interval * 2)
+  expect(invoke.mock.calls).toEqual([check, download])
+})
+
+it('silently waits again when work arrives during an automatic install', async () => {
+  const { updater, invoke, store } = await fixture()
+  store.set(automatic, '1')
+  let blocked = true
+  invoke
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockImplementationOnce(async () => {
+      blocked = true
+      return installed
+    })
+  updater.start({ ...idle, blocked: () => blocked })
+  await vi.advanceTimersByTimeAsync(grace * 2)
+  expect(updater.phase).toBe('waiting')
+  expect(invoke.mock.calls).toEqual([check, download])
+  blocked = false
+  updater.activity()
+  await vi.advanceTimersByTimeAsync(grace * 2)
+  expect(updater.phase).toBe('waiting')
+  expect(invoke.mock.calls).toEqual([check, download, install])
+  blocked = false
+  updater.activity()
+  await vi.advanceTimersByTimeAsync(grace)
+  expect(invoke.mock.calls).toEqual([check, download, install, restart])
+})
+
+it('keeps a downloaded release manual when auto-update is disabled during transfer', async () => {
+  const { updater, invoke } = await fixture()
+  invoke.mockResolvedValueOnce(update).mockImplementationOnce(async () => {
+    updater.setAutomatic(false)
+    return update
+  })
+  updater.start(idle)
+  updater.setAutomatic(true)
+  await vi.advanceTimersByTimeAsync(interval)
+  expect(updater.phase).toBe('idle')
+  expect(updater.release?.available).toBe(true)
   expect(invoke.mock.calls).toEqual([check, download])
 })
 

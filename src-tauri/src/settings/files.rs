@@ -132,14 +132,18 @@ pub(super) fn open(path: &Path) -> Result<Option<File>, String> {
 }
 
 pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
+    read_limited(path, MAX_BYTES)
+}
+
+fn read_limited(path: &Path, limit: usize) -> Result<Option<String>, String> {
     let Some(file) = open(path)? else {
         return Ok(None);
     };
     let mut bytes = Vec::new();
-    file.take((MAX_BYTES + 1) as u64)
+    file.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "read_failed")?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > limit {
         return Err("too_large".into());
     }
     if bytes.contains(&0) {
@@ -160,9 +164,41 @@ pub(super) fn recycle(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn write(path: &Path, original: Option<&str>, content: &str) -> Result<(), String> {
+    write_limited(path, original, content, MAX_BYTES)
+}
+
+// A portable stylesheet may contain one 8 MiB image encoded as Base64.
+// Keep the smaller limit on Claude configuration and workspace files.
+pub(super) const STYLE_LIMIT: usize = 12 * 1024 * 1024;
+pub(super) fn save_style(path: &Path, css: &str) -> Result<(), String> {
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or(INVALID)?;
+    if !name.to_ascii_lowercase().ends_with(".ccg.css") {
+        // Only the exact filename in the native dialog has overwrite consent.
+        let stem = if name.to_ascii_lowercase().ends_with(".css") {
+            &name[..name.len() - 4]
+        } else {
+            name
+        };
+        return write_limited(
+            &path.with_file_name(format!("{stem}.ccg.css")),
+            None,
+            css,
+            STYLE_LIMIT,
+        );
+    }
+    let original = read_limited(path, STYLE_LIMIT)?;
+    write_limited(path, original.as_deref(), css, STYLE_LIMIT)
+}
+
+fn write_limited(
+    path: &Path,
+    original: Option<&str>,
+    content: &str,
+    limit: usize,
+) -> Result<(), String> {
     static WRITES: Mutex<()> = Mutex::new(());
     let _guard = WRITES.lock().map_err(|_| "write_failed")?;
-    if content.len() > MAX_BYTES {
+    if content.len() > limit {
         return Err("too_large".into());
     }
     if content.contains('\0') {
@@ -179,7 +215,7 @@ pub(crate) fn write(path: &Path, original: Option<&str>, content: &str) -> Resul
             .and_then(|_| file.sync_all())
             .map_err(|_| "write_failed")?;
         drop(file);
-        if read(&path)?.as_deref() != original {
+        if read_limited(&path, limit)?.as_deref() != original {
             return Err("conflict".into());
         }
         // Both paths have already passed local(), which rules out UNC,

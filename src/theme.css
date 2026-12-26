@@ -51,6 +51,31 @@
   --menu-shadow: 0 10px 35px #0004;
 }
 
+@media (forced-colors: none) {
+  :root[data-wallpaper] :is(.workspace, .style-sample) {
+    --veil: color-mix(in srgb, var(--bg) var(--ccg-veil), transparent);
+    --wallpaper: linear-gradient(var(--veil), var(--veil)), var(--ccg-image) center / cover no-repeat;
+  }
+  :root[data-wallpaper] .style-sample {
+    background: var(--wallpaper);
+  }
+  /* Keep the image aligned across the fixed input and the scrolling chat.
+     The rail still hides messages passing beneath it. */
+  :root[data-wallpaper] .workspace > :is(.surface, .landing),
+  :root[data-wallpaper] .surface > .dock-rail,
+  :root[data-wallpaper] .surface.fadedTop::before,
+  :root[data-wallpaper] .fadedBottom + .dock-rail::before {
+    background: var(--wallpaper);
+    background-attachment: fixed;
+  }
+  :root[data-wallpaper] .surface.fadedTop::before {
+    mask-image: linear-gradient(black, transparent);
+  }
+  :root[data-wallpaper] .fadedBottom + .dock-rail::before {
+    mask-image: linear-gradient(transparent, black);
+  }
+}
+
 /* Shared by the file reader and fenced code in conversations. */
 .syntax :is(.hljs-comment, .hljs-quote) {
   color: var(--muted);

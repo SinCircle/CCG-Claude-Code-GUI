@@ -136,9 +136,10 @@
   {label}
 {/snippet}
 
-{#snippet product(name: string, available: boolean)}
-  <span class="product">
-    {name}
+{#snippet product(name: 'CCG' | 'Claude Code', value: string, available: boolean, path?: string)}
+  <span>{name}</span>
+  <span class="product-version {name === 'CCG' ? 'ccg-version' : 'kernel-version'}" title={path}>
+    <span class="ellipsis">{value}</span>
     {#if available}<span class="unread-dot" aria-hidden="true"></span>{/if}
   </span>
 {/snippet}
@@ -308,9 +309,20 @@
 <h2>{t('版本与更新', 'Version and updates')}</h2>
 <div class="settings-list">
   <div class="settings-row ccg">
-    <div class="ccg-name">
-      {@render product('CCG', dailyUpdates.ccg)}
-      <span class="ccg-version ellipsis">v{version}</span>
+    <div class="ccg-copy">
+      <div class="settings-label ccg-name">
+        {@render product('CCG', 'v' + version, dailyUpdates.ccg)}
+      </div>
+      {#if appUpdate.waiting}
+        <div class="settings-note" id="ccg-detail" role="status">
+          {t(
+            `v${appUpdate.release?.latest} 已下载，连续空闲 5 分钟后自动更新并重启。`,
+            `v${appUpdate.release?.latest} downloaded. CCG will update and restart after 5 idle minutes.`,
+          )}
+        </div>
+      {:else if appUpdate.error}
+        <div class="settings-note" id="ccg-detail" role="alert">{t(...appUpdate.error)}</div>
+      {/if}
     </div>
     <button
       class="settings-action ccg-update"
@@ -319,6 +331,7 @@
         !!appUpdate.limitedUntil ||
         (!!appUpdate.installed && !appUpdate.waiting)}
       aria-busy={appUpdate.busy}
+      aria-describedby={appUpdate.waiting || appUpdate.error ? 'ccg-detail' : undefined}
       title={!appUpdate.busy && !appUpdate.installed && appUpdate.release?.available === false
         ? checkCcg
         : undefined}
@@ -354,23 +367,13 @@
       </span>
     </button>
   </div>
-  {#if appUpdate.waiting}
-    <div class="settings-note ccg-detail" role="status">
-      {t(
-        `v${appUpdate.release?.latest} 已下载，连续空闲 5 分钟后自动更新并重启。`,
-        `v${appUpdate.release?.latest} downloaded. CCG will update and restart after five idle minutes.`,
-      )}
-    </div>
-  {:else if appUpdate.error}
-    <div class="settings-note ccg-detail" role="alert">{t(...appUpdate.error)}</div>
-  {/if}
   <div class="settings-row ccg-auto">
     <div>
       <div class="settings-label">{autoLabel}</div>
       <div class="settings-note">
         {t(
-          '每 12 小时检查 GitHub 稳定版。下载后自动重启，有任务或未保存内容时先询问。',
-          'Check GitHub for stable releases every 12 hours. Restart automatically after downloading, or ask first if tasks or unsaved changes remain.',
+          '每 12 小时检查稳定版。等任务结束、草稿和编辑处理完，连续空闲 5 分钟后静默更新。',
+          'Check every 12 hours. Update silently after tasks finish, changes are saved and CCG is idle for 5 minutes.',
         )}
       </div>
       {#if appUpdate.unsaved}
@@ -390,12 +393,14 @@
     />
   </div>
   <div class="settings-row kernel">
-    <div class="kernel-name">
-      {@render product('Claude Code', dailyUpdates.cli)}
-      <span class="kernel-version ellipsis" title={kernel.info?.path}>
-        {kernel.info?.version.replace(/\s*\(Claude Code\)$/i, '') ||
-          (kernel.missing ? t('未检测到', 'Not found') : kernel.reading ? '…' : '')}
-      </span>
+    <div class="settings-label kernel-name">
+      {@render product(
+        'Claude Code',
+        kernel.info?.version.replace(/\s*\(Claude Code\)$/i, '') ||
+          (kernel.missing ? t('未检测到', 'Not found') : kernel.reading ? '…' : ''),
+        dailyUpdates.cli,
+        kernel.info?.path,
+      )}
     </div>
     {#if kernel.missing || kernel.checkFailed}
       <button
@@ -475,34 +480,34 @@
   .kernel {
     position: relative;
   }
-  .ccg-detail {
-    margin: -7px var(--inset, 0) 12px;
+  .ccg-copy,
+  .kernel-name {
+    flex: 1;
+    min-width: 0;
   }
-  .ccg-detail + .ccg-auto {
-    box-shadow: inset 0 1px var(--line);
+  #ccg-detail {
+    text-wrap: pretty;
   }
-  .product {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  #ccg-detail[role='alert'] {
+    color: var(--red);
   }
   .ccg-name,
   .kernel-name {
     display: flex;
+    align-items: baseline;
+    gap: 0 6px;
+    white-space: nowrap;
+  }
+  .product-version {
+    display: flex;
     align-items: center;
+    gap: 6px;
     min-width: 0;
     flex: 1;
-    white-space: nowrap;
-    font-weight: 500;
-  }
-  .ccg-version,
-  .kernel-version {
-    flex: 1;
-    height: 20px;
-    line-height: 20px;
+    min-height: 21px;
+    line-height: 21px;
     color: var(--muted);
     font-size: 13px;
-    margin-left: 5px;
     font-variant-numeric: tabular-nums;
     user-select: text;
     font-weight: 400;
@@ -568,8 +573,7 @@
     opacity: 1;
     transition-delay: 0.25s;
   }
-  div.settings-row.kernel,
-  div.settings-row.ccg {
+  div.settings-row.kernel {
     gap: 6px;
   }
 
@@ -583,14 +587,13 @@
     .default-project > div {
       max-width: 100%;
     }
-    .ccg-name,
     .kernel-name {
       flex-direction: column;
       align-items: flex-start;
     }
-    .ccg-version,
-    .kernel-version {
-      margin: 0;
+    .kernel-name .product-version {
+      flex: none;
+      max-width: 100%;
     }
   }
   @container settings (max-width:325px) {

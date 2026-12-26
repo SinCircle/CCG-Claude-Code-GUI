@@ -2,13 +2,15 @@
 use super::{
     blocking, checked_child, is_id, project_dirs, projects, title_line, valid_workflow_run,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -17,6 +19,7 @@ const MAX_FILES: usize = 16_384;
 const MAX_READ: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_RECORDS: usize = 100_000;
 const MAX_MODELS: usize = 128;
+const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Default, Serialize)]
 pub struct Usage {
@@ -24,8 +27,9 @@ pub struct Usage {
     days: Vec<Day>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Day {
+    #[serde(skip_deserializing)]
     sessions: Vec<usize>,
     // Sparse counts per quarter hour. The WebView maps each interval to a
     // local hour, including fractional offsets and daylight saving changes.
@@ -34,7 +38,7 @@ struct Day {
     models: Vec<Model>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Model {
     model: String,
     #[serde(flatten)]
@@ -60,13 +64,19 @@ impl Day {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Tokens {
-    #[serde(rename(deserialize = "input_tokens"))]
+    #[serde(rename(deserialize = "input_tokens"), alias = "input")]
     input: u64,
-    #[serde(rename(deserialize = "output_tokens"))]
+    #[serde(rename(deserialize = "output_tokens"), alias = "output")]
     output: u64,
-    #[serde(rename(deserialize = "cache_read_input_tokens", serialize = "cacheRead"))]
+    #[serde(
+        rename(deserialize = "cache_read_input_tokens", serialize = "cacheRead"),
+        alias = "cacheRead"
+    )]
     cache_read: u64,
-    #[serde(rename(deserialize = "cache_creation_input_tokens", serialize = "cacheWrite"))]
+    #[serde(
+        rename(deserialize = "cache_creation_input_tokens", serialize = "cacheWrite"),
+        alias = "cacheWrite"
+    )]
     cache_write: u64,
 }
 
@@ -141,6 +151,7 @@ fn valid_key(id: &&str) -> bool {
 #[derive(Default)]
 struct Tally {
     days: HashMap<usize, Day>,
+    future: bool,
     usage: HashMap<String, Tokens>,
     prompts: HashSet<String>,
     tools: HashSet<String>,
@@ -174,6 +185,7 @@ impl Tally {
             Err(_) => timestamp.parse::<i64>().map_err(|_| ())?,
         };
         if ms < days[0] || ms >= days[DAYS] {
+            self.future |= ms >= days[DAYS];
             return Ok(());
         }
         let index = days.partition_point(|d| *d <= ms) - 1;
@@ -258,6 +270,12 @@ impl Catalog {
     // Only follow the same checked project/session/subagent layout used by
     // history and the agent viewer. Never interpret paths supplied by a row.
     fn visit(&mut self, dir: &Path, parent: Option<&str>, since: SystemTime) -> io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        // Windows already supplies type, size and timestamps with directory
+        // entries. Avoid opening every unchanged file and probing a missing
+        // subagent folder for each session.
+        let mut session_dirs = HashSet::new();
+        let mut sessions = Vec::new();
         for entry in fs::read_dir(dir)? {
             if self.logs.len() >= MAX_FILES {
                 self.partial = true;
@@ -266,6 +284,10 @@ impl Catalog {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
+            if parent.is_none() && is_id(name) && entry.file_type()?.is_dir() {
+                session_dirs.insert(name.to_ascii_lowercase());
+                continue;
+            }
             let Some(stem) = name.strip_suffix(".jsonl") else {
                 continue;
             };
@@ -279,15 +301,18 @@ impl Catalog {
                 None if is_id(stem) => (stem, None),
                 _ => continue,
             };
-            let Ok(path) = checked_child(dir, name, false) else {
+            let meta = entry.metadata()?;
+            if !meta.is_file()
+                || meta.file_attributes() & 0x400 != 0
+                || name.contains(['/', '\\', ':'])
+            {
                 self.partial = true;
                 continue;
-            };
-            let meta = entry.metadata()?;
+            }
             let modified = meta.modified()?;
             if modified >= since && meta.len() > 0 {
                 self.logs.push(Log {
-                    path,
+                    path: dir.join(name),
                     session: session.into(),
                     agent,
                     modified,
@@ -295,7 +320,12 @@ impl Catalog {
                 });
             }
             if parent.is_none() {
-                if let Err(e) = self.subagents(dir, session, since) {
+                sessions.push(session.to_owned());
+            }
+        }
+        for session in sessions {
+            if session_dirs.contains(&session.to_ascii_lowercase()) {
+                if let Err(e) = self.subagents(dir, &session, since) {
                     self.partial |= e.kind() != io::ErrorKind::NotFound;
                 }
             }
@@ -318,17 +348,25 @@ impl Catalog {
     }
 }
 
+#[derive(Deserialize, Serialize)]
 struct Cached {
     modified: SystemTime,
     bytes: u64,
     days: HashMap<usize, Day>,
     partial: bool,
+    future: bool,
 }
 
-fn scan(log: &Log, days: &[i64], budget: &mut u64) -> io::Result<Cached> {
-    let mut file = File::open(&log.path)?;
-    let size = log.bytes.min(*budget);
-    *budget -= size;
+fn scan(log: &Log, days: &[i64], size: u64) -> io::Result<Cached> {
+    // All parent directories were canonicalized while walking the catalog.
+    // Validate each changed leaf immediately before opening it.
+    let name = log
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = log.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut file = File::open(checked_child(dir, name, false)?)?;
     let mut partial = size < log.bytes;
     file.seek(SeekFrom::Start(log.bytes - size))?;
     let mut reader = BufReader::with_capacity(128 * 1024, file.take(size));
@@ -363,16 +401,95 @@ fn scan(log: &Log, days: &[i64], budget: &mut u64) -> io::Result<Cached> {
         bytes: log.bytes,
         days: tally.days,
         partial,
+        future: tally.future,
     })
 }
 
-#[derive(Default)]
+// Persist only per-file aggregates. A digest of the canonical path keeps
+// project names, session IDs and unrelated Claude profiles out of the index.
+fn cache_key(path: &Path) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+
+#[derive(Default, Deserialize, Serialize)]
 struct Cache {
     boundaries: Vec<i64>,
-    files: HashMap<PathBuf, Cached>,
+    files: HashMap<String, Cached>,
+    #[serde(skip)]
+    path: Option<PathBuf>,
 }
 
 impl Cache {
+    fn open(path: Option<PathBuf>) -> Self {
+        let mut cache = path
+            .as_deref()
+            .and_then(|path| {
+                let meta = path.symlink_metadata().ok()?;
+                if !meta.is_file() || meta.len() > MAX_CACHE_BYTES {
+                    return None;
+                }
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                File::open(path)
+                    .ok()?
+                    .take(MAX_CACHE_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                let cache: Self = serde_json::from_slice(&bytes).ok()?;
+                (cache.boundaries.len() == DAYS + 1
+                    && cache.files.len() <= MAX_FILES
+                    && cache
+                        .files
+                        .values()
+                        .all(|f| f.days.keys().all(|i| *i < DAYS)))
+                .then_some(cache)
+            })
+            .unwrap_or_default();
+        cache.path = path;
+        cache
+    }
+
+    fn persist(&self, path: &Path) -> io::Result<()> {
+        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        let mut writer = BufWriter::new(&mut file);
+        serde_json::to_writer(&mut writer, self)?;
+        writer.flush()?;
+        drop(writer);
+        if file.as_file().metadata()?.len() <= MAX_CACHE_BYTES {
+            file.persist(path)?;
+        }
+        Ok(())
+    }
+
+    // Reuse the overlapping local days. Re-read logs when dropping earlier
+    // rows could affect ID deduplication, or future rows might now count.
+    fn align(&mut self, days: &[i64]) {
+        if self.boundaries == days {
+            return;
+        }
+        let Some(shift) = self
+            .boundaries
+            .iter()
+            .position(|d| *d == days[0])
+            .filter(|&n| n < DAYS && self.boundaries[n..] == days[..=DAYS - n])
+        else {
+            self.files.clear();
+            return;
+        };
+        self.files.retain(|_, entry| {
+            if entry.future || entry.days.keys().any(|&index| index < shift) {
+                return false;
+            }
+            entry.days = entry
+                .days
+                .drain()
+                .map(|(i, day)| (i - shift, day))
+                .collect();
+            true
+        });
+    }
+
     fn collect(&mut self, root: &Path, days: &[i64]) -> io::Result<Usage> {
         let mut result = Usage {
             days: (0..DAYS).map(|_| Day::default()).collect(),
@@ -380,7 +497,13 @@ impl Cache {
         };
         let root = match root.canonicalize() {
             Ok(root) => root,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.files.clear();
+                if let Some(path) = &self.path {
+                    let _ = fs::remove_file(path);
+                }
+                return Ok(result);
+            }
             Err(e) => return Err(e),
         };
         let mut catalog = Catalog::default();
@@ -404,26 +527,66 @@ impl Cache {
         let mut sessions = HashMap::new();
         let mut seen = HashSet::new();
         let mut next = HashMap::new();
-        // Reuse only numeric aggregates, and only at identical local day boundaries.
-        // Rebuilding the map also drops deleted transcripts and stale model names.
-        for log in catalog.logs {
-            // Match session history when a project has been moved or copied.
-            if !seen.insert((log.session.clone(), log.agent.clone())) {
-                continue;
+        // Rebuild membership on every scan so deleted transcripts disappear.
+        catalog
+            .logs
+            .retain(|log| seen.insert((log.session.clone(), log.agent.clone())));
+        let mut dirty = self.boundaries != days || self.files.len() != catalog.logs.len();
+        self.align(days);
+        let mut entries = Vec::with_capacity(catalog.logs.len());
+        let mut pending = Vec::new();
+        // Reserve the budget in date order before dispatching any reads.
+        for (index, log) in catalog.logs.iter().enumerate() {
+            let key = cache_key(&log.path);
+            let cached = self
+                .files
+                .remove(&key)
+                .filter(|entry| entry.modified == log.modified && entry.bytes == log.bytes);
+            dirty |= cached.is_none();
+            let size = if cached.is_some() {
+                log.bytes
+            } else {
+                log.bytes.min(budget)
+            };
+            if cached.is_none() && size > 0 {
+                pending.push((index, size));
+                budget -= size;
             }
-            let cached = self.files.remove(&log.path).filter(|entry| {
-                self.boundaries == days
-                    && entry.modified == log.modified
-                    && entry.bytes == log.bytes
-            });
-            let complete = cached.is_some() || budget >= log.bytes;
-            let Some(entry) = cached.or_else(|| {
-                if budget > 0 {
-                    scan(&log, days, &mut budget).ok()
-                } else {
-                    None
+            entries.push((cached, size == log.bytes, key));
+        }
+        let read =
+            |&(index, size): &(usize, u64)| (index, scan(&catalog.logs[index], days, size).ok());
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(if MAX_READ - budget >= 128 * 1024 * 1024 {
+                6
+            } else {
+                3
+            })
+            .min(pending.len());
+        if workers < 2 || MAX_READ - budget < 4 * 1024 * 1024 {
+            for (index, entry) in pending.iter().map(read) {
+                entries[index].0 = entry;
+            }
+        } else {
+            pending.sort_unstable_by_key(|item| std::cmp::Reverse(item.1));
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = (0..workers)
+                    .map(|worker| {
+                        let slice = pending.iter().skip(worker).step_by(workers);
+                        scope.spawn(move || slice.map(read).collect::<Vec<_>>())
+                    })
+                    .collect();
+                for job in jobs {
+                    for (index, entry) in job.join().map_err(|_| io::ErrorKind::Other)? {
+                        entries[index].0 = entry;
+                    }
                 }
-            }) else {
+                Ok::<_, io::Error>(())
+            })?;
+        }
+        for (log, (entry, complete, key)) in catalog.logs.into_iter().zip(entries) {
+            let Some(entry) = entry else {
                 result.partial = true;
                 continue;
             };
@@ -434,9 +597,10 @@ impl Cache {
                 let dst = &mut result.days[index];
                 dst.sessions.push(session);
                 for (&time, &count) in &row.messages {
-                    *dst.messages.entry(time).or_default() += count;
+                    let total = dst.messages.entry(time).or_default();
+                    *total = total.saturating_add(count);
                 }
-                dst.tools += row.tools;
+                dst.tools = dst.tools.saturating_add(row.tools);
                 for m in &row.models {
                     match dst.model(&m.model) {
                         Ok(tokens) => tokens.add(&m.tokens, &mut Tokens::default()),
@@ -445,7 +609,7 @@ impl Cache {
                 }
             }
             if complete {
-                next.insert(log.path, entry);
+                next.insert(key, entry);
             }
         }
         for day in &mut result.days {
@@ -455,12 +619,19 @@ impl Cache {
         }
         self.files = next;
         self.boundaries = days.to_vec();
+        if dirty {
+            if let Some(path) = &self.path {
+                // An unwritable cache must never prevent viewing usage.
+                let _ = self.persist(path);
+            }
+        }
         Ok(result)
     }
 }
 
 #[tauri::command]
-pub async fn claude_usage(days: Vec<i64>) -> Result<Usage, String> {
+pub async fn claude_usage(app: tauri::AppHandle, days: Vec<i64>) -> Result<Usage, String> {
+    use tauri::Manager;
     // Bounds are local midnights supplied by the WebView, including DST changes.
     if days.len() != DAYS + 1
         || days[0] < 0
@@ -472,11 +643,17 @@ pub async fn claude_usage(days: Vec<i64>) -> Result<Usage, String> {
         return Err("invalid_usage_range".into());
     }
     let root = projects()?;
+    let path = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|dir| dir.join(format!("usage-v1-{}.json", cache_key(&root))));
     blocking(move || {
-        static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+        static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
         CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| Cache::open(path))
             .collect(&root, &days)
     })
     .await
@@ -490,6 +667,51 @@ mod tests {
 
     const SESSION: &str = "01234567-89ab-4cde-a012-abcdef012345";
     const DAY: i64 = 86_400_000;
+
+    #[test]
+    #[ignore = "synthetic disk and parsing benchmark"]
+    fn usage_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("fixture");
+        fs::create_dir(&project).unwrap();
+        let days = days();
+        let day = days[DAYS - 1];
+        let row = json!({"type":"user","timestamp":day,"message":{"content":[{"type":"tool_result","content":"x".repeat(12_000)}]}}).to_string();
+        let answer = json!({"type":"assistant","timestamp":day,"message":{"model":"demo","content":[{"type":"text","text":"a".repeat(2048)}],"usage":{"output_tokens":5}}}).to_string();
+        let prompt =
+            json!({"type":"user","timestamp":day,"message":{"content":"test"}}).to_string();
+        let content = format!("{prompt}\n{answer}\n{row}\n").repeat(24);
+        let count = 512;
+        for n in 0..count {
+            fs::write(
+                project.join(format!("{n:08x}-89ab-4cde-a012-abcdef012345.jsonl")),
+                &content,
+            )
+            .unwrap();
+        }
+        for run in 0..3 {
+            let mut cache = Cache::default();
+            for mode in ["cold", "warm"] {
+                let start = std::time::Instant::now();
+                let report = cache.collect(dir.path(), &days).unwrap();
+                println!(
+                    "usage {run} {mode}: {:?}, {} bytes",
+                    start.elapsed(),
+                    content.len() * count
+                );
+                assert!(!report.partial);
+                assert_eq!(report.days[DAYS - 1].sessions.len(), count);
+                assert_eq!(
+                    report.days[DAYS - 1].messages.values().sum::<usize>(),
+                    count * 24
+                );
+                assert_eq!(
+                    report.days[DAYS - 1].models[0].tokens.output,
+                    (count * 24 * 5) as u64
+                );
+            }
+        }
+    }
     fn days() -> Vec<i64> {
         // 2025-01-01 at UTC+08:00.
         (0..=DAYS)
@@ -594,6 +816,89 @@ mod tests {
         assert_eq!(second.tools, 2);
         assert_eq!(second.models.len(), 1);
         assert_eq!(second.models[0].tokens.output, 200);
+    }
+
+    #[test]
+    fn persisted_statistics_reopen_roll_forward_and_validate_the_current_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir
+            .path()
+            .join("private-project")
+            .join(format!("{SESSION}.jsonl"));
+        let path = dir.path().join("usage.json");
+        let save = || Cache::open(Some(path.clone()));
+        let dates = days();
+        let row = json!({"type":"user","timestamp":dates[4],"uuid":"private-uuid","message":{"content":"private prompt"}});
+        let answer = json!({"type":"assistant","timestamp":dates[4],"message":{
+            "id":"private-id","model":"test","content":[{"type":"tool_use","id":"private-tool"}],
+            "usage":{"input_tokens":30,"output_tokens":10,"cache_creation_input_tokens":6,"cache_read_input_tokens":64}}});
+        fixture(&file, &[row.clone(), answer]);
+        let first = save().collect(dir.path(), &dates).unwrap();
+        let bytes = fs::read_to_string(&path).unwrap();
+        for secret in ["private", SESSION, "jsonl"] {
+            assert!(!bytes.contains(secret));
+        }
+        let mut reopened = save();
+        assert_eq!(reopened.files.len(), 1);
+        let restored = reopened.collect(dir.path(), &dates).unwrap();
+        assert_eq!(
+            serde_json::to_value(first).unwrap(),
+            serde_json::to_value(restored).unwrap()
+        );
+        let shifted = dates.iter().map(|ms| ms + DAY).collect::<Vec<_>>();
+        reopened.align(&shifted);
+        assert!(reopened
+            .files
+            .values()
+            .next()
+            .unwrap()
+            .days
+            .contains_key(&3));
+        let moved = save().collect(dir.path(), &shifted).unwrap();
+        assert_eq!(moved.days[3].models[0].tokens.cache_read, 64);
+        assert_eq!(moved.days[3].tools, 1);
+        assert_eq!(save().boundaries, shifted);
+        fixture(&file, &[row]);
+        assert_eq!(
+            save().collect(dir.path(), &shifted).unwrap().days[3].tools,
+            0
+        );
+        fs::remove_file(file).unwrap();
+        let deleted = save().collect(dir.path(), &shifted).unwrap();
+        assert!(deleted.days.iter().all(|day| day.sessions.is_empty()));
+        assert!(save().files.is_empty());
+    }
+
+    #[test]
+    fn unusable_cache_and_newly_in_range_rows_recover_from_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("p").join(format!("{SESSION}.jsonl"));
+        let path = dir.path().join("usage.json");
+        fs::write(&path, b"{ broken").unwrap();
+        let dates = days();
+        fixture(
+            &file,
+            &[json!({"type":"user","timestamp":dates[DAYS],"message":{"content":"future"}})],
+        );
+        let mut cache = Cache::open(Some(path.clone()));
+        assert!(cache
+            .collect(dir.path(), &dates)
+            .unwrap()
+            .days
+            .iter()
+            .all(|day| day.sessions.is_empty()));
+        let mut cache = Cache::open(Some(path));
+        assert_eq!(cache.files.len(), 1);
+        let shifted = dates.iter().map(|ms| ms + DAY).collect::<Vec<_>>();
+        let moved = cache.collect(dir.path(), &shifted).unwrap();
+        assert_eq!(moved.days[DAYS - 1].messages[&dates[DAYS]], 1);
+        let mut unwritable = Cache::open(Some(file.join("invalid")));
+        assert_eq!(
+            unwritable.collect(dir.path(), &shifted).unwrap().days[DAYS - 1]
+                .sessions
+                .len(),
+            1
+        );
     }
 
     #[test]

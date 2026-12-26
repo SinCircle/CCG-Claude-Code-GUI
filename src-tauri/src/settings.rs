@@ -274,6 +274,44 @@ pub fn import_prompt_file(path: PathBuf) -> Result<(), String> {
     Roots::current("", Kind::Prompts)?.import_prompt(&path)
 }
 
+// The renderer supplies the stylesheet only. The user chooses the destination
+// in the native Save As dialog, including its overwrite confirmation.
+#[tauri::command(async)]
+pub fn export_style(app: tauri::AppHandle, css: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    if css.len() > files::STYLE_LIMIT || !css.trim_start().starts_with("/* @ccg-style 1 |") {
+        return Err("invalid_style".into());
+    }
+    let name = css
+        .lines()
+        .next()
+        .and_then(|s| s.split('|').nth(1))
+        .unwrap_or("")
+        .trim_end_matches("*/")
+        .trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
+        .take(60)
+        .collect::<String>();
+    let name = if name.trim().is_empty() {
+        "theme"
+    } else {
+        name.trim()
+    };
+    let Some(file) = app
+        .dialog()
+        .file()
+        .set_file_name(format!("{name}.ccg.css"))
+        .add_filter("CCG Style", &["css"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|_| "invalid_path")?;
+    files::save_style(&path, &css)?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn delete_prompt_file(key: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {

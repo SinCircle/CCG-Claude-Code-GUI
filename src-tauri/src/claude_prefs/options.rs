@@ -3,6 +3,22 @@ use super::{files, path, Object, INVALID};
 use serde_json::{Map, Value};
 use std::path::Path;
 
+const CONCISE: &str = "CCG Concise";
+const STYLE: &str = include_str!("ccg-concise.md");
+
+// Install into the same config root as settings.json only on explicit choice.
+// The CLI reads the Markdown itself, including its coding-instructions flag.
+fn install_concise(settings: &Path) -> Result<(), String> {
+    let file = settings
+        .with_file_name("output-styles")
+        .join("ccg-concise.md");
+    match files::read(&file)? {
+        None => files::write(&file, None, STYLE),
+        Some(s) if s.replace("\r\n", "\n") == STYLE.replace("\r\n", "\n") => Ok(()),
+        Some(_) => Err("style_exists".into()),
+    }
+}
+
 enum Kind {
     Toggle,
     Name,
@@ -83,6 +99,9 @@ fn write_option(
     if result.get(key).unwrap_or(&Value::Null) != &expected {
         return Err("conflict".into());
     }
+    if key == "outputStyle" && value.as_str() == Some(CONCISE) {
+        install_concise(file)?;
+    }
     if value == expected {
         return Ok(result);
     }
@@ -98,6 +117,31 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn native_style_is_opt_in_and_keeps_user_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let style = dir.path().join("output-styles/ccg-concise.md");
+        let select = |expected| write_option(&file, "outputStyle", json!(CONCISE), expected);
+        assert_eq!(select(json!("Learning")).unwrap_err(), "conflict");
+        assert!(!style.exists());
+        let result = select(Value::Null).unwrap();
+        assert_eq!(result["outputStyle"], CONCISE);
+        let contents = fs::read_to_string(&style).unwrap();
+        assert!(contents.contains("name: CCG Concise"));
+        assert!(contents.contains("keep-coding-instructions: true"));
+        select(json!(CONCISE)).unwrap();
+        write_option(&file, "outputStyle", Value::Null, json!(CONCISE)).unwrap();
+        fs::write(&style, "my own file").unwrap();
+        assert_eq!(select(Value::Null).unwrap_err(), "style_exists");
+        assert_eq!(fs::read_to_string(&style).unwrap(), "my own file");
+        assert!(
+            options(&Object::parse(&fs::read_to_string(&file).unwrap()).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn filters_private_data_and_preserves_custom_settings() {

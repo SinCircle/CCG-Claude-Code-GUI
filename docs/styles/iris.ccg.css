@@ -1,0 +1,27 @@
+/* @ccg-style 1 | Iris | CCG */
+
+:root:not(.dark) {
+  --bg: #f6f6fc;
+  --panel: #fcfcff;
+  --ink: #29293e;
+  --muted: #5c5b73;
+  --subtle: #6a6984;
+  --line: #dfdfed;
+  --hover: #eae9f7;
+  --accent: #6761af;
+  --accent-text: #554e9c;
+  --activity: #686580;
+}
+
+:root.dark {
+  --bg: #1e1e2a;
+  --panel: #282838;
+  --ink: #ecedfc;
+  --muted: #b9b8d5;
+  --subtle: #a7a6c5;
+  --line: #40405a;
+  --hover: #37374f;
+  --accent: #b8acf3;
+  --accent-text: #cac1ff;
+  --activity: #adabc8;
+}

@@ -108,7 +108,7 @@ class AppUpdate {
     if (!this.guard || this.phase !== 'idle' || this.installed) return
     if (this.automatic && (!this.release || !freshCheck(this.release.checked, interval)))
       void this.check()
-    else if (this.automatic && this.release?.available) void this.download()
+    else if (this.automatic && this.release?.available) void this.download('automatic')
     else this.schedule()
   }
 
@@ -167,7 +167,7 @@ class AppUpdate {
     this.resume()
   }
 
-  async download() {
+  async download(source: 'manual' | 'automatic' = 'manual') {
     if (this.phase !== 'idle' || this.installed || !this.release?.available) return
     clearTimeout(this.timer)
     this.phase = 'downloading'
@@ -180,15 +180,25 @@ class AppUpdate {
       this.fail(e)
       return
     }
-    await this.apply()
+    if (source === 'automatic') {
+      // Downloading in the background never opens a dialog or takes focus.
+      if (this.automatic) this.waitForIdle()
+      else this.phase = 'idle'
+      return
+    }
+    await this.apply('manual')
   }
 
   updateNow() {
-    if (this.phase === 'prompt' || this.waiting) return this.apply(this.phase === 'prompt')
+    if (this.phase === 'prompt') return this.apply('confirmed')
+    if (this.waiting) return this.apply('manual')
   }
 
   whenIdle() {
-    if (this.phase !== 'prompt') return
+    if (this.phase === 'prompt') this.waitForIdle()
+  }
+
+  private waitForIdle() {
     this.phase = 'waiting'
     this.activity()
   }
@@ -200,18 +210,22 @@ class AppUpdate {
     clearTimeout(this.timer)
     if (this.guard.blocked()) return
     this.timer = window.setTimeout(() => {
-      if (this.waiting && this.guard && !this.guard.blocked()) void this.apply()
+      if (this.waiting && this.guard && !this.guard.blocked()) void this.apply('idle')
     }, idleDelay)
   }
 
-  private async apply(force = false) {
+  private deferIfBusy(mode: 'manual' | 'confirmed' | 'idle') {
+    if (mode === 'confirmed' || !this.guard?.blocked()) return false
+    if (mode === 'idle') this.waitForIdle()
+    else this.phase = 'prompt'
+    return true
+  }
+
+  private async apply(mode: 'manual' | 'confirmed' | 'idle') {
     if (!this.release || !this.guard) return
     clearTimeout(this.timer)
     const expectedVersion = this.release.latest
-    if (!force && this.guard.blocked()) {
-      this.phase = 'prompt'
-      return
-    }
+    if (this.deferIfBusy(mode)) return
     if (!this.installed) {
       this.phase = 'installing'
       try {
@@ -225,11 +239,7 @@ class AppUpdate {
       }
     }
     // Native events can still arrive during the file swap.
-    if (!this.guard) return
-    if (!force && this.guard.blocked()) {
-      this.phase = 'prompt'
-      return
-    }
+    if (!this.guard || this.deferIfBusy(mode)) return
     this.release = undefined
     await this.restart()
   }

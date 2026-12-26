@@ -13,7 +13,12 @@ mod notifications;
 mod settings;
 mod tray;
 mod update_progress;
-use std::{os::windows::process::CommandExt, path::Path, process::Command};
+use std::{
+    os::windows::process::CommandExt,
+    path::Path,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tauri::{Manager, WindowEvent};
 
 fn valid_id(s: &str) -> bool {
@@ -126,6 +131,8 @@ fn shutdown(app: &tauri::AppHandle) {
 
 fn main() {
     let restore = app_update::WindowState::take();
+    let sync_after_restore =
+        AtomicBool::new(restore.as_ref().is_some_and(|s| s.starts_minimized()));
     // Only the launching process can distinguish a terminal from an Explorer
     // double-click. Give single-instance forwarding an explicit directory intent.
     if std::env::args_os().len() == 1 && launch::from_shell() {
@@ -177,11 +184,19 @@ fn main() {
             app_update::cleanup();
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() != "main" {
                 return;
             }
             match event {
+                WindowEvent::Focused(true) | WindowEvent::Resized(_)
+                    if sync_after_restore.load(Ordering::Relaxed)
+                        && window.is_visible().unwrap_or(false)
+                        && !window.is_minimized().unwrap_or(true)
+                        && sync_after_restore.swap(false, Ordering::Relaxed) =>
+                {
+                    let _ = window.show();
+                }
                 WindowEvent::CloseRequested { api, .. }
                     if tray::available(window.app_handle()) && window.hide().is_ok() =>
                 {
@@ -217,6 +232,7 @@ fn main() {
             settings::read_claude_file,
             settings::save_claude_file,
             settings::import_prompt_file,
+            settings::export_style,
             settings::delete_prompt_file,
             history::project_files,
             bridge::start_cli,

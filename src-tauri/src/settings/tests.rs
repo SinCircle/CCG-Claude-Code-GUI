@@ -3,6 +3,21 @@ use std::{fs, path::PathBuf};
 
 struct Temp(PathBuf);
 
+#[test]
+fn stylesheet_exports_keep_their_own_limit_and_never_replace_an_implicit_name() {
+    let dir = Temp::new();
+    let short = dir.0.join("fog.css");
+    let path = dir.0.join("fog.ccg.css");
+    let big = "a".repeat(11_300_000);
+    files::save_style(&short, &big).unwrap();
+    assert!(!short.exists());
+    assert_eq!(fs::metadata(&path).unwrap().len(), big.len() as u64);
+    assert_eq!(files::read(&path).unwrap_err(), "too_large");
+    assert_eq!(files::save_style(&short, "new").unwrap_err(), "conflict");
+    files::save_style(&path, "new").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
 impl Temp {
     fn new() -> Self {
         let id = unsafe { windows::Win32::System::Com::CoCreateGuid() }.unwrap();

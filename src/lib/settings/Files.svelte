@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte'
+  import { onMount, tick, untrack, type Snippet } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { open as pickFiles } from '@tauri-apps/plugin-dialog'
   import {
@@ -7,7 +7,6 @@
     Pencil,
     Import,
     Trash2,
-    RefreshCw,
     BookOpen,
     FileText,
     Folder,
@@ -22,16 +21,19 @@
   import RunIcon from '../RunIcon.svelte'
   import { fileError, type FileKind, type ClaudeFile, type Preferences } from './files'
   import SearchBox from './SearchBox.svelte'
+  import PageActions from './PageActions.svelte'
+  import SectionBar from './SectionBar.svelte'
   import Switch from './Switch.svelte'
   import Choice from './Choice.svelte'
   import FileEditor from './FileEditor.svelte'
   import Instructions from './Instructions.svelte'
 
   let {
+    heading,
     kind,
     editing = $bindable(false),
     onsaved,
-  }: { kind: FileKind; editing?: boolean; onsaved: () => void } = $props()
+  }: { heading: Snippet<[Snippet?]>; kind: FileKind; editing?: boolean; onsaved: () => void } = $props()
   // Keep the edit target stable while the page is open, even during a reconnect.
   const app = untrack(() => ui.app)
   const cwd = untrack(() => (kind === 'prompts' ? '' : app.settingsCwd))
@@ -273,15 +275,19 @@
     (file.exists ? t('编辑 ', 'Edit ') : t('新建 ', 'Create ')) +
     (file.scope === 'user' && kind === 'instructions' ? title(file) + ' · ' : '') +
     file.name}
-  <div class="settings-row file" class:skill={skills} transition:disclose={!prompts || !!term}>
+  <div
+    class="settings-row collection-row file"
+    class:skill={skills}
+    transition:disclose={!prompts || !!term}
+  >
     <button
       class="file-open"
       aria-label={label}
       title={file.description || file.path}
       onclick={() => open(file)}
     >
-      <Icon size={17} />
-      <span class="summary">
+      <Icon size={17} class="row-icon" />
+      <span class="row-copy">
         <span class="settings-label">{title(file)}</span>
         {#if note(file)}<span class="settings-note">{note(file)}</span>{/if}
       </span>
@@ -316,20 +322,34 @@
   {#if problem}<div class="settings-error file-error" role="alert">{problem}</div>{/if}
 {/snippet}
 
-{#snippet reload()}
-  <button
-    class="icon"
-    title={t('重新加载', 'Reload')}
-    aria-label={t('重新加载', 'Reload')}
-    disabled={writing || pending || loading}
-    onclick={refresh}
-  >
-    {#if loading}<RunIcon state="running" label={t('加载', 'Loading')} />{:else}<RefreshCw
-        size={15}
-      />{/if}
-  </button>
+{#snippet actions()}
+  <PageActions label={t('重新加载', 'Reload')} {refresh} {loading} disabled={writing || pending}>
+    {#if prompts}
+      <button
+        class="settings-action secondary"
+        disabled={loading || writing}
+        title={t(
+          '复制 .txt 或 .md 文件，不覆盖同名文件',
+          'Copy .txt or .md files without overwriting existing prompts',
+        )}
+        onclick={importPrompts}
+      >
+        <Import size={15} />{t('导入', 'Import')}
+      </button>
+    {/if}
+    {#if prompts || skills || (memory && cwd && !problem)}
+      <button class="settings-action" disabled={loading || writing} onclick={() => open(null)}>
+        <Plus size={15} />{skills
+          ? t('新建技能', 'New skill')
+          : memory
+            ? t('新建记忆', 'New note')
+            : t('新建提示词', 'New prompt')}
+      </button>
+    {/if}
+  </PageActions>
 {/snippet}
 
+{@render heading(actions)}
 <div bind:this={root}>
   {#if edit !== undefined}
     <div in:surface={'hint'}>
@@ -343,30 +363,15 @@
       />
     </div>
   {:else if prompts}
-    <p class="settings-note">
+    <p class="settings-note settings-intro">
       {t(
-        '悬停在会话标题上，点击出现的箭头。勾选的文件会按顺序追加到默认系统提示词。',
-        'Hover over the chat title and click the arrow. Selected files are appended to the default system prompt in order.',
+        '悬停在会话标题上，点击箭头选择提示词。多选时按勾选顺序追加。',
+        'Hover over the chat title and click the arrow. Prompts are appended in selection order.',
       )}
     </p>
-    <div class="settings-toolbar prompt-tools">
+    <SectionBar label={t('个人提示词', 'Personal prompts')}>
       <SearchBox label={t('搜索提示词', 'Search prompts')} bind:value={filter} />
-      {@render reload()}
-      <button
-        class="settings-action secondary"
-        disabled={loading || writing}
-        title={t(
-          '复制 .txt 或 .md 文件，不覆盖同名文件',
-          'Copy .txt or .md files without overwriting existing prompts',
-        )}
-        onclick={importPrompts}
-      >
-        <Import size={15} />{t('导入', 'Import')}
-      </button>
-      <button class="settings-action" disabled={loading || writing} onclick={() => open(null)}>
-        <Plus size={15} />{t('新建提示词', 'New prompt')}
-      </button>
-    </div>
+    </SectionBar>
     {@render error()}
     <div class:settings-list={filtered.length > 0}>
       {#each filtered as file (file.key)}
@@ -406,39 +411,43 @@
         {/if}
       </div>
     </div>
-    <div class="settings-toolbar">
-      <SearchBox label={t('搜索技能', 'Search skills')} bind:value={filter} />
-      {@render reload()}
-      <button class="settings-action" disabled={loading} onclick={() => open(null)}>
-        <Plus size={15} />{t('新建技能', 'New skill')}
-      </button>
-    </div>
     {@render error()}
-    {#each ['user', 'project'] as scope}
-      {@const group = filtered.filter((f) => f.scope === scope)}
-      {#if group.length}
-        <h2>
-          {scope === 'user'
-            ? t('个人技能', 'Personal skills')
-            : t('项目技能', 'Project skills')}{#if scope === 'project'}<span
-              class="settings-context"
-              title={cwd}
-            >
-              · {projectName}
-            </span>{/if}
-        </h2>
-        <div class="settings-list">
-          {#each group as file (file.key)}
-            {@render row(file)}
-          {/each}
-        </div>
-      {/if}
+    {@const groups = ['user', 'project']
+      .map((scope) => ({ scope, items: filtered.filter((f) => f.scope === scope) }))
+      .filter((group) => group.items.length)}
+    {@const first = groups[0]?.scope}
+    <SectionBar
+      label={first === 'user'
+        ? t('个人技能', 'Personal skills')
+        : first === 'project'
+          ? t('项目技能', 'Project skills')
+          : extra.length
+            ? t('其他技能', 'Other skills')
+            : t('已安装技能', 'Installed skills')}
+      context={first === 'project' ? projectName : ''}
+      title={first === 'project' ? cwd : ''}
+    >
+      <SearchBox label={t('搜索技能', 'Search skills')} bind:value={filter} />
+    </SectionBar>
+    {#each groups as { scope, items: group }}
+      {#if scope !== first}<SectionBar
+          label={t('项目技能', 'Project skills')}
+          context={projectName}
+          title={cwd}
+        />{/if}
+      <div class="settings-list">
+        {#each group as file (file.key)}
+          {@render row(file)}
+        {/each}
+      </div>
     {/each}
     {#if extra.length}
-      <h2>{t('其他技能', 'Other skills')}</h2>
+      {#if first}<SectionBar label={t('其他技能', 'Other skills')} />{/if}
       <div class="settings-list">
-        {#each extra as name (name)}<div class="settings-row skill">
-            <span class="settings-label">{name}</span>{@render policy(name)}
+        {#each extra as name (name)}<div class="settings-row collection-row skill">
+            <BookOpen size={17} class="row-icon" /><span class="settings-label row-copy">
+              {name}
+            </span>{@render policy(name)}
           </div>{/each}
       </div>
     {/if}
@@ -485,31 +494,17 @@
     {/if}
     {@render error()}
     {#if !memory || cwd}
-      <div class="settings-toolbar">
-        <h2>
-          {memory ? t('项目记忆', 'Project notes') : t('指令文件', 'Instruction files')}{#if cwd}<span
-              class="settings-context"
-              title={cwd}
-            >
-              · {projectName}
-            </span>{/if}
-        </h2>
-        {@render reload()}
-        {#if memory && !problem}
-          <button
-            class="settings-action"
-            aria-label={t('新建记忆', 'New note')}
-            disabled={loading}
-            onclick={() => open(null)}
-          >
-            <Plus size={15} />{t('新建记忆', 'New note')}
-          </button>
-        {/if}
-      </div>
+      <SectionBar
+        label={memory ? t('项目记忆', 'Project notes') : t('指令文件', 'Instruction files')}
+        context={cwd ? projectName : ''}
+        title={cwd}
+      />
       {#if files.length}
         <div class="settings-list">
           {#each files as file (file.key)}{@render row(file)}{/each}
         </div>
+      {:else if memory && !loading && !problem}
+        <p class="settings-empty">{t('此项目暂无记忆文件。', 'No notes for this project yet.')}</p>
       {/if}
     {/if}
     {#if !cwd}
@@ -550,15 +545,6 @@
   div.settings-error.file-error {
     white-space: pre-line;
   }
-  @container settings (max-width: 400px) {
-    .prompt-tools {
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-    .prompt-tools :global(.filter) {
-      flex: 1 0 100%;
-    }
-  }
   .hint {
     margin-top: 16px;
   }
@@ -570,14 +556,13 @@
     margin-top: 4px;
     color: var(--accent-text);
   }
-  div.settings-row.file {
+  div.settings-row.collection-row.file {
     padding-block: 4px;
-    gap: 5px;
   }
   button.file-open {
     flex: 1;
     min-width: 0;
-    gap: 12px;
+    gap: var(--row-gap);
     padding-block: 6px;
     text-align: left;
     white-space: normal;
@@ -609,14 +594,7 @@
       opacity: 0;
     }
   }
-  .summary {
-    flex: 1;
-    min-width: 0;
-  }
-  .summary span {
-    display: block;
-  }
-  .summary .settings-note {
+  .row-copy .settings-note {
     display: -webkit-box;
     line-clamp: 2;
     -webkit-line-clamp: 2;
@@ -631,16 +609,9 @@
     font-weight: 500;
     flex: none;
   }
-  div.settings-row.skill {
-    padding-block: 5px;
-    min-height: 50px;
-  }
   @container settings (max-width:440px) {
     .skill .file-open > :global(svg:first-child) {
       display: none;
-    }
-    button.file-open {
-      gap: 9px;
     }
   }
 </style>

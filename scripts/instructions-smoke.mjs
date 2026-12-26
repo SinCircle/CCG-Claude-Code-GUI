@@ -284,7 +284,7 @@ try {
           active: actions.map((node) => !clear(node)),
           opacity: actions.map((node) => Number(getComputedStyle(node).opacity)),
           sizes: actions.map((node) => [node.offsetWidth, node.offsetHeight]),
-          width: el.querySelector('.summary').offsetWidth,
+          width: el.querySelector('.row-copy').offsetWidth,
         }
       })
     await settings.locator('h1').hover()
@@ -346,7 +346,8 @@ try {
   await page.locator('html.dark').waitFor()
   await checkFileActions()
   await screenshot('prompt-settings-narrow', settings)
-  assert.ok(await settings.locator('.prompt-tools').evaluate((el) => el.scrollWidth <= el.clientWidth))
+  for (const selector of ['.page-heading', '.page-actions', '.section-bar'])
+    assert.ok(await settings.locator(selector).evaluate((el) => el.scrollWidth <= el.clientWidth))
   await page.keyboard.press('Escape')
   await settings.waitFor({ state: 'detached' })
   assert.equal(await editor.inputValue(), draft)
@@ -535,6 +536,7 @@ try {
   assert.deepEqual(previous, { draft, panel: '' })
 
   // Running setup again must start a fresh session.
+  await settings.waitFor({ state: 'detached' })
   await page.setViewportSize({ width: 440, height: 650 })
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.evaluate(async () => (await import('/src/lib/session.svelte.ts')).ui.app.setLang('zh'))

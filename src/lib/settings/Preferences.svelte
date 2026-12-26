@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
-  import { Check, RotateCcw, RotateCw, X } from 'lucide-svelte'
-  import { t } from '../session.svelte'
+  import { Check, RotateCcw, X } from 'lucide-svelte'
+  import { t, ui } from '../session.svelte'
   import Choice from './Choice.svelte'
+  import PageActions from './PageActions.svelte'
   import Switch from './Switch.svelte'
-  import { chatOptions, type Preferences, type Option } from './claudeOptions'
+  import { chatOptions, custom, outputStyles, type Preferences, type Option } from './claudeOptions'
   import { fileError } from './files'
 
   let { heading }: { heading: Snippet<[Snippet?]> } = $props()
@@ -20,11 +21,12 @@
   let origin: HTMLElement | null
   const reset = $derived(t('恢复默认', 'Reset to default'))
   const refresh = $derived(t('重新读取设置', 'Reload settings'))
-  const custom = '\u0001'
   const groups = $derived(chatOptions())
   const busy = $derived(!!pending || loading || !!edit)
 
   function choices(option: Option, current: string | boolean | undefined) {
+    if (option.key === 'outputStyle')
+      return outputStyles(ui.app.caps?.available_output_styles, prefs?.outputStyle)
     const entries = new Map(option.choices?.map(([id, name]) => [id, name] as const))
     if (typeof current === 'string' && !entries.has(current)) entries.set(current, current)
     if (option.placeholder) entries.set(custom, t('自定义…', 'Custom…'))
@@ -92,18 +94,10 @@
 </script>
 
 {#snippet actions()}
-  <button
-    class="icon"
-    aria-label={refresh}
-    title={refresh}
-    disabled={loading || !!pending}
-    onclick={load}
-  >
-    <RotateCw size={15} class={loading ? 'spin' : ''} />
-  </button>
+  <PageActions label={refresh} {loading} disabled={!!pending} refresh={load} />
 {/snippet}
 {@render heading(actions)}
-<div class="settings-note intro">
+<div class="settings-note settings-intro">
   {t(
     '适用于所有项目，项目单独设置的选项优先。',
     'Personal defaults for all projects. Project settings take priority.',
@@ -193,7 +187,9 @@
               {:else}
                 <Choice
                   {label}
-                  value={String(current ?? '')}
+                  value={key === 'outputStyle' && String(current).toLowerCase() === 'default'
+                    ? ''
+                    : String(current ?? '')}
                   options={choices(option, current)}
                   disabled={busy}
                   choose={(value) => choose(option, value)}
@@ -208,9 +204,6 @@
 {/if}
 
 <style>
-  .intro {
-    margin-top: -16px;
-  }
   .controls,
   form {
     display: flex;
@@ -267,9 +260,6 @@
     }
   }
   @container settings (max-width:440px) {
-    .intro {
-      margin-top: -10px;
-    }
     .settings-row:has(form) {
       flex-direction: column;
       align-items: stretch;

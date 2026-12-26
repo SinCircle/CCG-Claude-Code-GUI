@@ -84,17 +84,20 @@
 {#if expanded}
   <div
     class="options"
+    class:described={options.some((option) => option[2])}
     id={listId}
     role="listbox"
     aria-label={label}
     use:position
     transition:surface={'context'}
   >
-    {#each options as [key, text], index (key)}
+    {#each options as [key, text, description], index (key)}
       <button
         type="button"
         id={listId + '-' + index}
         role="option"
+        aria-label={description ? text : undefined}
+        aria-describedby={description ? listId + '-hint-' + index : undefined}
         tabindex="-1"
         class:current={index === active}
         aria-selected={key === value}
@@ -102,7 +105,14 @@
         onmousedown={(event) => event.preventDefault()}
         onclick={() => commit(key)}
       >
-        <span class="ellipsis">{text}</span>
+        {#if description}
+          <span class="option-copy">
+            <span class="ellipsis">{text}</span>
+            <span class="hint" id={listId + '-hint-' + index}>{description}</span>
+          </span>
+        {:else}
+          <span class="ellipsis">{text}</span>
+        {/if}
         {#if key === value}<Check size={14} />{/if}
       </button>
     {/each}
@@ -163,5 +173,30 @@
   .options button[aria-selected='false']::after {
     content: '';
     flex: 0 0 14px;
+  }
+  .options.described {
+    max-width: min(336px, calc(100vw - 14px));
+  }
+  .described button {
+    align-items: flex-start;
+    text-align: left;
+    gap: 12px;
+    padding: 6px 10px;
+  }
+  .option-copy {
+    display: grid;
+    min-width: 0;
+    gap: 1px;
+    font-weight: 500;
+  }
+  .hint {
+    font: var(--meta-font);
+    color: var(--muted);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .described :global(svg) {
+    margin-top: 3px;
+    flex: none;
   }
 </style>

@@ -2,6 +2,15 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.70 Personalization and focused replies
+
+- Choose background and accent colors independently in Settings → Personalization. Adjust colors separately for light and dark mode, choose a chat wallpaper and set its opacity.
+- Share a complete style in one `.ccg.css` file. Import to apply, undo the last change, or edit CSS in Settings.
+- The Output style menu describes each option. Select native `Concise` or use `CCG Concise` to lead with the result and keep relevant evidence, risks and verification in new chats.
+- Usage reuses local totals for unchanged files across restarts and date changes. It keeps your time range, metric and expanded model when switching settings pages. Refresh at the top right to update the figures immediately.
+- Usage, MCP servers, Skills, System prompts, CLAUDE.md and Memory share consistent headings, sections and lists.
+- Automatic updates wait quietly for idle time and preserve hidden or minimized windows on restart. Update details now sit directly under the version.
+
 ## 0.4.69 Open projects directly
 
 - Chart labels share space and wrap when needed. Eight data rows fit at typical window sizes. Native WebView2 overlay scrollbars keep the layout steady as content grows.

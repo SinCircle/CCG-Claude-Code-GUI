@@ -22,6 +22,11 @@ export function fileError(error: unknown, creating = false) {
       'A file with this name already exists. Choose a different name.',
     )
   switch (String(error)) {
+    case 'style_exists':
+      return t(
+        'output-styles/ccg-concise.md 已有不同内容，原文件和风格设置已保留。',
+        'Your output-styles/ccg-concise.md differs. Your file and current selection are unchanged.',
+      )
     case 'invalid_name':
     case 'invalid_preference':
       return t('名称或选项无效，请检查后重试。', 'Check the name or option and try again.')

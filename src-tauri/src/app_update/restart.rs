@@ -106,14 +106,18 @@ impl WindowState {
         }
     }
 
+    pub fn starts_minimized(&self) -> bool {
+        !self.hidden && self.minimized
+    }
+
     pub fn restore(&self, window: &tauri::WebviewWindow) {
         if let Ok(hwnd) = window.hwnd() {
             unsafe { SetWindowPlacement(hwnd.0, &self.placement()) };
         }
-        // SetWindowPlacement can show the HWND, but Tao still considers the
-        // initially hidden window invisible. Its first hide() would be a no-op.
-        // Register every visible restore with Tauri, leaving tray restarts hidden.
-        if !self.hidden {
+        // Sync Tao's visibility flag for the next hide(). Calling show() on
+        // an iconic HWND would undo SW_SHOWMINNOACTIVE. Defer that sync until
+        // the user actually restores the window from the taskbar.
+        if !self.hidden && !self.minimized {
             let _ = window.show();
         }
     }
@@ -199,10 +203,13 @@ mod tests {
             focused: false,
         };
         assert_eq!(state.placement().showCmd, SW_HIDE as u32);
+        assert!(!state.starts_minimized());
         state.hidden = false;
         assert_eq!(state.placement().showCmd, SW_SHOWMINNOACTIVE as u32);
+        assert!(state.starts_minimized());
         assert_eq!(state.placement().flags, WPF_RESTORETOMAXIMIZED);
         state.minimized = false;
+        assert!(!state.starts_minimized());
         assert_eq!(state.placement().showCmd, SW_SHOWMAXIMIZED as u32);
         state.maximized = false;
         assert_eq!(state.placement().showCmd, SW_SHOWNOACTIVATE as u32);

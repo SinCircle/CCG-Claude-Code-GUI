@@ -140,6 +140,26 @@ async function run(browser, base, locale, colorScheme) {
     ['language', 'outputStyle', 'autoCompactEnabled', 'enableWorkflows'],
   )
   const style = page.locator('[data-option=outputStyle]')
+  assert.equal(await style.locator('.settings-note').count(), 0)
+  await style.getByRole('combobox').click()
+  assert.equal(await style.locator('[role=option] .hint').count(), 7)
+  await capture('style-menu')
+  const concise = locale === 'zh-CN' ? '精简' : 'Concise'
+  assert.deepEqual(
+    await style.locator('[role=option] .option-copy .ellipsis').allTextContents(),
+    locale === 'zh-CN'
+      ? ['默认', '精简', 'CCG 精简', '主动推进', '解释', '学习', '自定义…']
+      : ['Default', 'Concise', 'CCG Concise', 'Proactive', 'Explanatory', 'Learning', 'Custom…'],
+  )
+  await style.getByRole('option', { name: concise, exact: true }).click()
+  assert.equal((await fixture()).options.outputStyle, 'Concise')
+  assert.equal((await style.getByRole('combobox').innerText()).trim(), concise)
+  await style.getByRole('combobox').click()
+  const ccg = locale === 'zh-CN' ? 'CCG 精简' : 'CCG Concise'
+  await style.getByRole('option', { name: ccg, exact: true }).click()
+  assert.equal((await style.getByRole('combobox').innerText()).trim(), ccg)
+  assert.equal((await fixture()).options.outputStyle, 'CCG Concise')
+  await capture('concise')
   await style.getByRole('combobox').click()
   await style.getByRole('option', { name: /Custom|自定义/ }).click()
   const input = style.getByRole('textbox')
@@ -193,6 +213,7 @@ async function run(browser, base, locale, colorScheme) {
   const hours = usage.locator('.hours')
   const peak = hours.locator('button.active')
   assert.equal(await hours.locator('button').count(), 7 * 24)
+  const firstCell = await hours.locator('button').first().elementHandle()
   await peak.focus()
   const first = await peak.getAttribute('aria-label')
   await page.keyboard.press('ArrowUp')
@@ -214,6 +235,16 @@ async function run(browser, base, locale, colorScheme) {
   await usage.locator('.segments').getByRole('button', { name: /^90/ }).click()
   assert.equal(await plot.getAttribute('aria-valuemax'), '90')
   await usage.locator('.model-line').first().click()
+  assert.equal(await usage.locator('.model .breakdown dd').count(), 4)
+  await settings.locator('[data-page=keys]').click()
+  await plot.waitFor({ state: 'hidden' })
+  assert.equal(await reload.count(), 0)
+  assert.equal(await settings.getByRole('heading', { level: 1 }).count(), 1)
+  await settings.locator('[data-page=usage]').click()
+  await plot.waitFor()
+  assert.equal(await plot.getAttribute('aria-valuemax'), '90')
+  assert.equal(await metrics.last().getAttribute('aria-pressed'), 'true')
+  assert.equal(await firstCell.evaluate((cell) => cell.isConnected), true)
   assert.equal(await usage.locator('.model .breakdown dd').count(), 4)
   assert.equal((await fixture()).scans.length, 1)
   await page.setViewportSize({ width: 390, height: 690 })

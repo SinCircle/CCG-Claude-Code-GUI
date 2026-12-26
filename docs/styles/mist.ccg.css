@@ -1,0 +1,35 @@
+/* @ccg-style 1 | Mist | CCG */
+
+:root:not(.dark) {
+  --bg: #f3f7f6;
+  --panel: #fbfcfb;
+  --ink: #203632;
+  --muted: #516960;
+  --subtle: #5c726d;
+  --line: #d7e3de;
+  --hover: #e1ede9;
+  --accent: #227869;
+  --accent-text: #146556;
+  --activity: #597069;
+}
+
+:root.dark {
+  --bg: #182421;
+  --panel: #202e2b;
+  --ink: #e5f2ec;
+  --muted: #acc5bb;
+  --subtle: #9cb7ac;
+  --line: #344a43;
+  --hover: #2d423d;
+  --accent: #77cfb8;
+  --accent-text: #84d9c2;
+  --activity: #a4bdb3;
+}
+
+.timeline .prompt {
+  border-radius: 16px;
+}
+
+.composer .box {
+  border-radius: 18px;
+}

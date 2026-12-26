@@ -1,10 +1,51 @@
-import { describe, expect, it } from 'vitest'
-import { axisLimit, boundaries, summarize, type UsageDay } from './usage'
+import { describe, expect, it, vi } from 'vitest'
+import { axisLimit, boundaries, summarize, usageReader, type UsageDay } from './usage'
 
 const dates = boundaries(new Date(2026, 0, 2, 23, 59))
 const empty = (): UsageDay => ({ sessions: [], messages: {}, tools: 0, models: [] })
 
 describe('Claude usage', () => {
+  it('shows the latest chart immediately during one shared background refresh', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+    try {
+      const scan = vi.fn(async () => ({ days: Array.from({ length: 90 }, empty), partial: false }))
+      const read = usageReader(scan)
+      const first = await read(dates)
+      clock.mockReturnValue(30_001)
+      const refresh = read(dates)
+      expect(read.peek(dates)).toBe(first)
+      expect(read(dates)).toBe(refresh)
+      expect(read(dates, true)).toBe(refresh)
+      const next = await refresh
+      expect(next).not.toBe(first)
+      expect(read.peek(dates)).toBe(next)
+      expect(scan).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+  it('shares in-flight reads, retries failures and invalidates on refresh or a changed midnight', async () => {
+    let calls = 0
+    const read = usageReader(async () => {
+      if (++calls === 2) throw Error('offline')
+      return { days: Array.from({ length: 90 }, empty), partial: false }
+    })
+    const first = read(dates)
+    expect(read([...dates], true)).toBe(first)
+    const snapshot = await first
+    expect(read.peek(dates)).toBe(snapshot)
+    expect(read(dates)).toBe(first)
+    const refresh = read(dates, true)
+    expect(read.peek(dates)).toBe(snapshot)
+    await expect(refresh).rejects.toThrow('offline')
+    expect(read.peek(dates)).toBe(snapshot)
+    await read(dates)
+    const tomorrow = boundaries(new Date(2026, 0, 3))
+    expect(read.peek(tomorrow)).toBeUndefined()
+    await read(tomorrow)
+    expect(read.peek(dates)).toBeUndefined()
+    expect(calls).toBe(4)
+  })
   it('covers 90 local dates including today across a year boundary', () => {
     expect(dates).toHaveLength(91)
     expect(dates[89]).toBe(new Date(2026, 0, 2).getTime())

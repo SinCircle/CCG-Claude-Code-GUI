@@ -73,8 +73,8 @@
       </div>
       <div class="settings-note">
         {t(
-          '让 Claude Code 在汇报前核对子代理和后台任务，先说结论，在相关语句中附上依据和成果链接。',
-          'Ask Claude Code to check subagents and background tasks before reporting, lead with the result and link to sources and deliverables in context.',
+          '汇报前核对子代理和后台任务。先给结论，按需附上依据和成果链接。',
+          'Check subagents and background tasks before reporting. Lead with the result and link to evidence and files.',
         )}
       </div>
     </div>

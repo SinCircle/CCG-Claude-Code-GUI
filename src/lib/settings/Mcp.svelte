@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { untrack, type Snippet } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { ChevronRight, RefreshCw, RotateCcw } from 'lucide-svelte'
+  import { ChevronRight, Server, RotateCcw } from 'lucide-svelte'
+  import PageActions from './PageActions.svelte'
+  import SectionBar from './SectionBar.svelte'
   import { desktop, t, ui } from '../session.svelte'
   import { disclose } from '../motion'
   import RunIcon from '../RunIcon.svelte'
@@ -9,6 +11,7 @@
   import Switch from './Switch.svelte'
   import { McpList } from './mcpServers.svelte'
 
+  let { heading }: { heading: Snippet<[Snippet?]> } = $props()
   const app = $derived(ui.app)
   const project = $derived(app.view === 'chat' && !!app.cwd)
   const list = $derived.by(() => {
@@ -68,6 +71,16 @@
   })
 </script>
 
+{#snippet actions()}
+  {#if list}
+    <PageActions
+      label={t('刷新', 'Refresh')}
+      loading={list.refreshing}
+      refresh={() => void list?.refresh()}
+    />
+  {/if}
+{/snippet}
+{@render heading(actions)}
 {#if !project}
   <p class="settings-empty" role="status">
     {app.view === 'native'
@@ -90,30 +103,15 @@
     </div>
   </div>
 {:else}
-  <div class="settings-toolbar">
+  <SectionBar
+    label={t('当前项目', 'Current project')}
+    context={app.cwd.split(/[\\/]/).filter(Boolean).pop() || app.cwd}
+    title={app.cwd}
+  >
     {#if servers.length >= 5 || query}
       <SearchBox label={t('搜索服务器', 'Search servers')} bind:value={query} />
-    {:else}
-      <h2 title={app.cwd}>
-        {t('当前项目', 'Current project')}<span class="settings-context">
-          · {app.cwd.split(/[\\/]/).filter(Boolean).pop() || app.cwd}
-        </span>
-      </h2>
     {/if}
-    <button
-      class="icon"
-      title={t('刷新', 'Refresh')}
-      aria-label={t('刷新', 'Refresh')}
-      aria-busy={list.refreshing}
-      disabled={list.refreshing}
-      onclick={() => void list.refresh()}
-    >
-      {#if list.refreshing && !list.changing}<RunIcon
-          state="running"
-          label={t('刷新', 'Refresh')}
-        />{:else}<RefreshCw size={15} />{/if}
-    </button>
-  </div>
+  </SectionBar>
   {#if issue && (!list.issueFor || !visible.some((row) => row.name === list.issueFor))}
     <p class="issue empty" role="alert">{issue}</p>
   {/if}
@@ -122,8 +120,9 @@
       {@const pending = list.changing?.serverName === server.name ? list.changing : undefined}
       {@const count = server.tools?.length ?? 0}
       {@const open = expanded.has(server.name)}
-      <div class="settings-row server">
-        <div class="details">
+      <div class="settings-row collection-row server">
+        <Server size={17} class="row-icon" />
+        <div class="row-copy">
           <div class="settings-label name">{server.name}</div>
           <div class="meta settings-note">
             <span class="state" data-state={server.status}>{status[server.status]}</span>
@@ -207,18 +206,11 @@
     align-items: center;
     gap: 8px;
   }
-  div.settings-row.server {
+  div.settings-row.collection-row.server {
     flex-wrap: wrap;
     row-gap: 0;
-    padding-block: 12px;
-  }
-  .details {
-    min-width: 0;
-    flex: 1;
-    overflow-wrap: anywhere;
   }
   .meta {
-    margin-top: 3px;
     flex-wrap: wrap;
     gap: 2px 10px;
   }

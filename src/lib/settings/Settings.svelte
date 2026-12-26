@@ -3,6 +3,7 @@
   import { MediaQuery } from 'svelte/reactivity'
   import {
     Settings2,
+    Palette,
     SlidersHorizontal,
     ChartNoAxesColumn,
     Keyboard,
@@ -21,6 +22,7 @@
   import Toast from '../Toast.svelte'
   import Sidebar from '../Sidebar.svelte'
   import General from './General.svelte'
+  import Appearance from './Appearance.svelte'
   import About from './About.svelte'
   import Shortcuts from './Shortcuts.svelte'
   import Files from './Files.svelte'
@@ -36,6 +38,13 @@
       title: t('通用', 'General'),
       terms:
         '界面语言 外观 主题 时间分隔 自动生成会话标题 命名 系统通知 通知声音 提示音 显示通知预览 内容 静音 隐私 自动更新 版本 安装 资源管理器右键菜单 对话宽度 正文字号 字体 消息 新会话 默认项目文件夹 默认目录 路径 language theme appearance system notifications notification sound chime mute show notification previews privacy timestamps time markers session title generate chat titles explorer context menu update cli install windows dark light chat width message text size font new chats default project folder directory path CCG GitHub release version',
+    },
+    {
+      id: 'appearance',
+      icon: Palette,
+      title: t('个性化', 'Personalization'),
+      terms:
+        '样式 风格 主题 配色 背景色 强调色 正文颜色 背景图 壁纸 外观 文件 导入 导出 CSS theme colors background accent text wallpaper styles appearance import export',
     },
     {
       id: 'keys',
@@ -55,7 +64,7 @@
       icon: SlidersHorizontal,
       title: t('对话偏好', 'Chat preferences'),
       terms:
-        'Claude Code 偏好设置 回复语言 输出风格 上下文与工具 自动压缩上下文 动态工作流 response language output style outputStyle auto-compact context autoCompactEnabled dynamic workflows enableWorkflows',
+        'Claude Code 偏好设置 回复语言 输出风格 CCG 精简 CCG Concise 主动推进 解释 学习 上下文与工具 自动压缩上下文 动态工作流 response language output style outputStyle proactive explanatory learning auto-compact context autoCompactEnabled dynamic workflows enableWorkflows',
     },
     {
       id: 'usage',
@@ -98,6 +107,7 @@
   ] as const)
   type Page = (typeof pages)[number]['id']
   let current = $state<Page>(untrack(() => app.settingsPage))
+  let visitedUsage = $state(false)
   let query = $state('')
   let area: HTMLElement
   let sidebar: ReturnType<typeof Sidebar>
@@ -114,12 +124,13 @@
   })
   let files = $state.raw<ReturnType<typeof Files>>()
   let preferences = $state.raw<ReturnType<typeof Preferences>>()
+  let styleEditor = $state.raw<ReturnType<typeof Appearance>>()
   const selected = $derived(pages.find((p) => p.id === current)!)
   const compact = new MediaQuery('(max-width: 699px)')
   const groups = $derived(
     [
-      { title: t('应用', 'Application'), items: pages.slice(0, 3) },
-      { title: 'Claude Code', items: pages.slice(3) },
+      { title: t('应用', 'Application'), items: pages.slice(0, 4) },
+      { title: 'Claude Code', items: pages.slice(4) },
     ]
       .map((g) => ({
         ...g,
@@ -142,17 +153,20 @@
       return
     }
     if (files && !(await files.canLeave())) return
+    if (styleEditor && !(await styleEditor.canLeave())) return
     editing = saved = false
     current = page
+    if (page === 'usage') visitedUsage = true
     query = ''
     area.scrollTop = 0
   }
   export function blocksRestart() {
-    return !!files?.blocksRestart() || !!preferences?.saving()
+    return !!files?.blocksRestart() || !!preferences?.saving() || !!styleEditor?.busy()
   }
   export async function close() {
     if (preferences?.saving()) return
     if (files && !(await files.canLeave())) return
+    if (styleEditor && !(await styleEditor.canLeave())) return
     app.panel = ''
   }
   export async function escape() {
@@ -204,41 +218,50 @@
     </div>
   </Sidebar>
   <div class="settings-scroll" class:editing bind:this={area}>
-    {#key current}
-      <section aria-labelledby="settings-title">
-        {#snippet heading(actions?: Snippet)}
-          {#if !editing}
-            <div class="page-heading">
-              <h1 id="settings-title">{selected.title}</h1>
-              {@render actions?.()}
-            </div>
-          {/if}
-          {#if app.error}
-            <button class="settings-error" onclick={() => (app.error = '')}>
-              {app.error}<X size={15} />
-            </button>
-          {/if}
-        {/snippet}
-        {#if current === 'usage'}
-          <Usage {heading} />
-        {:else if current === 'preferences'}
-          <Preferences {heading} bind:this={preferences} />
-        {:else}
-          {@render heading()}
-          {#if current === 'general'}
-            <General />
-          {:else if current === 'keys'}
-            <Shortcuts />
-          {:else if current === 'about'}
-            <About />
-          {:else if current === 'mcp'}
-            <Mcp />
-          {:else}
-            <Files kind={current} bind:this={files} bind:editing onsaved={() => (saved = true)} />
-          {/if}
+    <section aria-labelledby="settings-title" data-section={current}>
+      {#snippet heading(actions?: Snippet)}
+        {#if !editing}
+          <div class="page-heading">
+            <h1 id="settings-title">{selected.title}</h1>
+            {@render actions?.()}
+          </div>
         {/if}
-      </section>
-    {/key}
+        {#if app.error}
+          <button class="settings-error" onclick={() => (app.error = '')}>
+            {app.error}<X size={15} />
+          </button>
+        {/if}
+      {/snippet}
+      {#if visitedUsage}
+        <Usage {heading} active={current === 'usage'} />
+      {/if}
+      {#key current}
+        {#if current !== 'usage'}
+          <div class="page-content">
+            {#if current === 'preferences'}
+              <Preferences {heading} bind:this={preferences} />
+            {:else if current === 'appearance'}
+              <Appearance {heading} bind:this={styleEditor} />
+            {:else if current === 'mcp'}
+              <Mcp {heading} />
+            {:else if current === 'skills' || current === 'prompts' || current === 'instructions' || current === 'memory'}
+              <Files
+                {heading}
+                kind={current}
+                bind:this={files}
+                bind:editing
+                onsaved={() => (saved = true)}
+              />
+            {:else}
+              {@render heading()}
+              {#if current === 'general'}<General />
+              {:else if current === 'keys'}<Shortcuts />
+              {:else if current === 'about'}<About />{/if}
+            {/if}
+          </div>
+        {/if}
+      {/key}
+    </section>
   </div>
 </div>
 
@@ -288,6 +311,9 @@
   section {
     width: min(100%, 720px);
     margin: 0 auto;
+  }
+  .page-content,
+  section :global(.usage:not([hidden])) {
     animation: reveal 205ms var(--ease-out);
   }
   @keyframes reveal {
@@ -302,7 +328,8 @@
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-    margin-bottom: 26px;
+    margin-bottom: 20px;
+    min-height: 34px;
   }
   h1 {
     font-size: 25px;
@@ -342,6 +369,22 @@
   }
   .settings :global(.settings-row + .settings-row) {
     box-shadow: inset 0 1px var(--line);
+  }
+  .settings :global(.settings-row.collection-row) {
+    --row-gap: 10px;
+    min-height: 52px;
+    gap: var(--row-gap);
+    padding-block: 10px;
+  }
+  .settings :global(.collection-row .row-copy) {
+    display: grid;
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+  .settings :global(.collection-row .row-icon) {
+    color: var(--muted);
+    flex: none;
   }
   .settings :global(.settings-row > :first-child) {
     min-width: 0;
@@ -388,15 +431,25 @@
   .settings :global(.settings-toolbar h2) {
     margin-block: 0;
   }
-  .settings :global(.settings-toolbar .settings-action:not(.secondary)) {
+  .settings :global(:is(.settings-toolbar, .page-actions) .settings-action:not(.secondary)) {
     background: var(--ink);
     color: var(--bg);
   }
-  .settings :global(.settings-toolbar .settings-action:not(.secondary):hover:not(:disabled)) {
+  .settings
+    :global(
+      :is(.settings-toolbar, .page-actions) .settings-action:not(.secondary):hover:not(:disabled)
+    ) {
     background: color-mix(in srgb, var(--ink) 85%, var(--bg));
   }
   .settings :global(.settings-empty) {
-    padding: 24px 16px;
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    padding: 30px 16px;
+    margin: 0;
+    border-radius: 14px;
+    background: var(--panel);
+    border: 1px solid var(--line);
     color: var(--muted);
     text-align: center;
     font: var(--ui-font);
@@ -416,6 +469,15 @@
     font-weight: 400;
     color: var(--subtle);
     overflow-wrap: anywhere;
+  }
+  .settings :global(.settings-intro) {
+    margin: -9px 0 18px;
+    text-wrap: balance;
+  }
+  .settings :global(.settings-toolbar.section-bar) {
+    margin: 20px 0 10px;
+    min-height: 21px;
+    justify-content: space-between;
   }
   @container settings (max-width:440px) {
     .settings :global(.settings-list) {
@@ -460,7 +522,8 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    section {
+    .page-content,
+    section :global(.usage:not([hidden])) {
       animation: none;
     }
   }
