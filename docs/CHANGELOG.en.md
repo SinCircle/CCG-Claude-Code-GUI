@@ -4,6 +4,9 @@
 
 ## 0.4.69 Open projects directly
 
+- Chart labels share space and wrap when needed. Eight data rows fit at typical window sizes. Native WebView2 overlay scrollbars keep the layout steady as content grows.
+- Pasting 500 characters or 10 lines in either chat folds the text into a quote and sends the full content. Press `Ctrl+Shift+V` to paste plain text.
+
 - Select or drop a folder to connect to Claude Code immediately. CCG also skips its folder trust prompt when opening a project from Explorer or resuming a session.
 - Global history stays isolated. Opening a folder keeps the current tool approval mode and does not enable Bypass Permissions.
 - Reopening Settings immediately after switching projects now loads the new session’s instruction editor.

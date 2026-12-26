@@ -1,8 +1,24 @@
 import { quoteMention } from './referenceTokens'
+import { pasteReference } from './quotePaste'
+import { quotes } from './mentions'
 import { orderImages } from './inlineImages'
 import { expect, it } from 'vitest'
 import { mentions, fileMention, mentionQuery, promptLabel, iconSpace, sessionMention } from './mentions'
 import { messageFor, editablePrompt } from './claude'
+
+it('quotes 500 Unicode characters or ten pasted lines without nesting or attaching content', () => {
+  expect(pasteReference('🐳'.repeat(499))).toBeUndefined()
+  expect(pasteReference('a\r\n'.repeat(8) + 'b')).toBeUndefined()
+  expect(pasteReference(' '.repeat(600))).toBeUndefined()
+  for (const text of ['🐳'.repeat(500), 'a\r\n'.repeat(9) + '@"demo.ts" [Image #1]']) {
+    const pasted = pasteReference(text)!
+    expect(pasteReference(pasted)).toBe(pasted)
+    const view = mentions(pasted, false, 1)
+    expect(view.files).toHaveLength(1)
+    expect(view.files[0].quote?.text).toBe(text.replaceAll('\r\n', '\n'))
+    expect(quotes('@"demo.ts" ' + pasted).files).toHaveLength(1)
+  }
+})
 import { commandHints } from './commandHints'
 
 it('renders compact filenames between words while Claude receives the full paths in order', () => {

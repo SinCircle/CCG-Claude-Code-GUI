@@ -165,20 +165,36 @@ export function chartColumns(width: number, left: number, labelWidths: number[],
       : Math.min(span / 6, 38, Math.max(10, Math.ceil(edge / 2) + 1))
   const step = count === 1 ? span : (span - 2 * inset) / (count - 1)
   const x = (i: number) => left + inset + i * step
-  const preferred = Math.min(108, Math.max(...labelWidths))
+  // A single long category must not hide its neighbours. Give each label
+  // up to two lines, sampling only when even a short excerpt won't fit.
+  const preferred = Math.min(40, Math.max(...labelWidths))
   const stride = Math.max(1, Math.ceil((preferred + 10) / step))
   const intervals = Math.max(1, Math.floor((count - 1) / stride))
   const visible = new Set(
     Array.from({ length: intervals + 1 }, (_, i) => Math.round((i * (count - 1)) / intervals)),
   )
-  const halfRoom = Math.max(1, (Math.floor((count - 1) / intervals) * step) / 2 - 4)
+  const indices = [...visible]
+  const half = (i: number) => labelWidths[i] / 2 + 1
+  // Start at the midpoint between adjacent visible ticks. Let the longer
+  // label use space the shorter one leaves unused, keeping an 8px gap.
+  const limits = new Map<number, { from: number; to: number }>()
+  let from = 0
+  for (const [i, index] of indices.entries()) {
+    const next = indices[i + 1]
+    if (next === undefined) {
+      limits.set(index, { from, to: width })
+      break
+    }
+    const room = Math.max(0, (x(next) - x(index)) / 2 - 4)
+    const boundary = (x(index) + x(next)) / 2 + Math.min(room, half(index)) - Math.min(room, half(next))
+    limits.set(index, { from, to: boundary - 4 })
+    from = boundary + 4
+  }
   const slots = labelWidths.map((size, i) => {
     const center = x(i)
     const start = i === 0 ? left : center - step / 2
     const end = i === count - 1 ? width : center + step / 2
-    // Edges can use the outer whitespace but must not crowd the next tick.
-    const from = i === 0 ? 0 : center - halfRoom
-    const to = i === count - 1 ? width : center + halfRoom
+    const { from, to } = limits.get(i) ?? { from: start, to: end }
     const labelWidth = Math.max(1, Math.min(size + 2, to - from))
     const labelLeft = Math.max(from, Math.min(to - labelWidth, center - labelWidth / 2))
     return { start, end, center, labelLeft, labelWidth, visible: visible.has(i) }

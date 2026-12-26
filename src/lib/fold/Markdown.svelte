@@ -273,11 +273,6 @@
     white-space: pre;
     overflow-wrap: normal;
   }
-  @media (hover: hover) and (forced-colors: none) {
-    .prose :global(.snippet:not(:hover) code::-webkit-scrollbar-thumb:horizontal) {
-      background-color: transparent;
-    }
-  }
   .prose :global(> :first-child),
   .prose :global(:is(li, ul, ol, blockquote) > :first-child) {
     margin-top: 0;

@@ -9,7 +9,26 @@
   import Copy from './fold/Copy.svelte'
   import FailureNotice from './fold/FailureNotice.svelte'
   import ReplyStatus from './ReplyStatus.svelte'
+  import References from './References.svelte'
+  import { quotes } from './mentions'
+  import { quotePaste } from './quotePaste'
   let input: HTMLTextAreaElement, log: HTMLElement
+  let mirror = $state<HTMLElement>()
+  const draft = $derived(quotes(app.sideDraft))
+  function updateDraft(patch: { text: string; caret: number }) {
+    app.sideDraft = patch.text
+    if (input.value !== draft.value) {
+      input.value = draft.value
+      input.setSelectionRange(patch.caret, patch.caret)
+    }
+  }
+  function insertReference(text: string) {
+    const start = input.selectionStart,
+      end = input.selectionEnd
+    const prefix = start && !/\s/.test(input.value[start - 1]) ? ' ' : ''
+    const suffix = /\s/.test(input.value[end] || '') ? '' : ' '
+    updateDraft(draft.replace(start, end, prefix + text + suffix))
+  }
   const initialTail = untrack(() => app.sideHistory.at(-1))
   // A pending exchange becomes the last history entry in place. Reuse its
   // question even if the same text is submitted twice.
@@ -113,7 +132,7 @@
     {#each exchanges as item, i}
       {@const incoming = i === exchanges.length - 1 && item !== initialTail && app.side === 'question'}
       {@const reporting = item === revealing}
-      <div class="question">{item.question}</div>
+      <div class="question"><References parts={quotes(item.question, true).parts} /></div>
       <div class="reply">
         {#if item.response}
           <div class="answer" in:arrive={incoming}>
@@ -147,18 +166,37 @@
   </div>
   {#if app.sideError && !app.sideFailed}<p class="error">{app.sideError}</p>{/if}
   <div class="entry">
-    <textarea
-      rows="1"
-      bind:this={input}
-      bind:value={app.sideDraft}
-      placeholder={t('在侧聊中提问', 'Ask in side chat')}
-      onkeydown={(e) => {
-        if (e.isComposing || e.keyCode === 229) return
-        if (e.key === 'Enter' && !e.shiftKey) {
-          e.preventDefault()
-          ask()
-        }
-      }}></textarea>
+    <div class="editor">
+      {#if draft.files.length}
+        <div bind:this={mirror} class="mirror" aria-hidden="true">
+          <References parts={draft.parts} editor />
+        </div>
+      {/if}
+      <textarea
+        rows="1"
+        bind:this={input}
+        use:quotePaste={insertReference}
+        value={draft.value}
+        oninput={(e) =>
+          updateDraft(
+            draft.edit(
+              input.value,
+              input.selectionStart,
+              e instanceof InputEvent && e.inputType === 'deleteContentForward',
+            ),
+          )}
+        onscroll={() => {
+          if (mirror) mirror.scrollTop = input.scrollTop
+        }}
+        placeholder={t('在侧聊中提问', 'Ask in side chat')}
+        onkeydown={(e) => {
+          if (e.isComposing || e.keyCode === 229) return
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            ask()
+          }
+        }}></textarea>
+    </div>
     <div class="row">
       <span>/btw</span>
       <div class="spacer"></div>
@@ -276,7 +314,22 @@
     background: var(--panel);
     box-shadow: var(--shadow);
   }
+  .editor,
   textarea {
+    position: relative;
+  }
+  .mirror {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    color: transparent;
+    overflow: hidden;
+  }
+  textarea,
+  .mirror {
+    display: block;
     field-sizing: content;
     resize: none;
     width: 100%;

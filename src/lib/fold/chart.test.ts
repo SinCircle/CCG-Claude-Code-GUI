@@ -39,6 +39,14 @@ describe('preview fences', () => {
 })
 
 describe('chart alignment', () => {
+  it('keeps every category when long names have room next to short labels', () => {
+    const sizes = [48, 108, 48, 123, 24, 48, 48, 48]
+    const { slots } = chartColumns(926, 16, sizes, true)
+    for (const [i, slot] of slots.entries()) {
+      expect(slot.visible).toBe(true)
+      expect(slot.labelWidth).toBeGreaterThanOrEqual(sizes[i])
+    }
+  })
   it('aligns evenly spaced labels, points and hit areas in a weekly chart', () => {
     const { slots, step } = chartColumns(676, 24, Array(8).fill(32), false)
     expect(slots[0].center - 24).toBe(17)

@@ -431,6 +431,52 @@ try {
   })
   assert.ok(motion.length && Math.max(...motion) < 2, JSON.stringify(motion))
   // Synthetic paste, no access to the Windows clipboard.
+  const pasteText = (target, text, plain = false) =>
+    target.evaluate(
+      (el, { text, plain }) => {
+        const data = new DataTransfer()
+        data.setData('text/plain', text)
+        if (plain)
+          el.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true, bubbles: true }),
+          )
+        const allowed = el.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        )
+        if (plain) el.dispatchEvent(new KeyboardEvent('keyup', { key: 'V', bubbles: true }))
+        return allowed
+      },
+      { text, plain },
+    )
+  const excerpt = '第 1 行\n'.repeat(9) + '@"demo.ts"'
+  await page.evaluate(() => {
+    app.side = 'question'
+  })
+  const sideInput = page.locator('.side-chat textarea')
+  await sideInput.fill('旁注')
+  assert.ok(!(await pasteText(sideInput, excerpt)))
+  await page.keyboard.insertText('追加')
+  assert.equal(
+    await page.evaluate(() => app.sideDraft),
+    '旁注 [Quoted from Clipboard]\n> ' + excerpt.replaceAll('\n', '\n> ') + '\n[/quote] 追加',
+  )
+  assert.equal(await sideInput.inputValue(), await page.locator('.side-chat .mirror').textContent())
+  await page.evaluate(() => {
+    app.sideDraft = ''
+    app.side = ''
+  })
+  await area.fill('说明原文结尾')
+  await area.evaluate((el) => el.setSelectionRange(2, 4))
+  assert.ok(await pasteText(area, '一句话'))
+  assert.ok(await pasteText(area, excerpt, true))
+  assert.ok(!(await pasteText(area, excerpt)))
+  assert.equal(await area.inputValue(), await mirror.textContent())
+  assert.equal(await mirror.locator('[data-quote-ref]').count(), 1)
+  await page.keyboard.insertText('补充')
+  assert.equal(
+    await page.evaluate(() => app.draft.text),
+    '说明 [Quoted from Clipboard]\n> ' + excerpt.replaceAll('\n', '\n> ') + '\n[/quote] 补充结尾',
+  )
   await area.fill('')
   await area.evaluate(async (el) => {
     const data = new DataTransfer()

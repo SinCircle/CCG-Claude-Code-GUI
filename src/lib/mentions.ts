@@ -35,7 +35,17 @@ function quoteLabel(text: string) {
 
 // The draft and transcript always use CLI notation. Only the textarea's
 // display offsets refer to the short names. Same-named files stay distinct.
-export function mentions(raw: string, history = false, imageCount = 0, names?: (string | undefined)[]) {
+export function quotes(raw: string, history = false) {
+  return mentions(raw, history, 0, undefined, true)
+}
+
+export function mentions(
+  raw: string,
+  history = false,
+  imageCount = 0,
+  names?: (string | undefined)[],
+  quotesOnly = false,
+) {
   const parts: MentionPart[] = []
   let value = '',
     cursor = 0
@@ -66,6 +76,7 @@ export function mentions(raw: string, history = false, imageCount = 0, names?: (
     parts.push({ label, path, image, sessionId, quote, start, end: value.length, raw: source })
   }
   for (const ref of referenceTokens(raw)) {
+    if (quotesOnly && !ref.quote) continue
     if (ref.image && ref.image > imageCount) continue
     if (ref.bare && (!history || !/[\\/]|^.+\.[a-z0-9_-]+$/i.test(ref.bare) || ref.bare.includes('://')))
       continue
@@ -92,7 +103,7 @@ export function mentions(raw: string, history = false, imageCount = 0, names?: (
     const from = offset(start)
     const before = raw.slice(0, from) + insert
     const after = raw.slice(offset(end, true))
-    const prefix = mentions(before, false, imageCount, names)
+    const prefix = mentions(before, false, imageCount, names, quotesOnly)
     // A prefix in the middle of a sentence has no trailing caret space.
     const caret = after ? (prefix.parts.findLast((p) => p.raw)?.end ?? 0) : prefix.value.length
     return { text: before + after, caret }

@@ -49,7 +49,12 @@ let page
 try {
   await server.listen()
   const base = server.resolvedUrls.local[0]
-  browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--mute-audio'] })
+  browser = await chromium.launch({
+    channel: 'msedge',
+    headless: true,
+    ignoreDefaultArgs: ['--hide-scrollbars'],
+    args: ['--mute-audio'],
+  })
   page = await browser.newPage({ viewport: { width: 980, height: 1050 } })
   page.setDefaultTimeout(10000)
   const errors = []
@@ -194,6 +199,44 @@ try {
     fence(diagrams[0], 'mermaid'),
     fence(diagrams[1]),
   ].join('\n\n')
+  const categories = [
+    '回复格式',
+    '进度汇报与关键决策',
+    '工程原则',
+    '执行环境（Windows）',
+    '读图',
+    '工具选择',
+    '文件引用',
+    '会话检索',
+  ]
+  await show(
+    fence({
+      type: 'bar',
+      title: '个人 CLAUDE.md 各节规则条数',
+      unit: '条',
+      labels: categories,
+      values: [6, 6, 4, 4, 1, 3, 3, 4],
+    }),
+  )
+  const rules = prose.locator('.preview').first()
+  await rules.locator('.targets span').last().waitFor()
+  const labels = rules.locator('.targets span:visible')
+  assert.deepEqual(
+    (await labels.allTextContents()).map((label) => label.trim()),
+    categories,
+  )
+  assert.ok(
+    await labels.evaluateAll((nodes) =>
+      nodes.every(
+        (node, i) =>
+          !i || node.getBoundingClientRect().left > nodes[i - 1].getBoundingClientRect().right,
+      ),
+    ),
+  )
+  await shot('categories', rules)
+  await rules.getByRole('button', { name: '数据表' }).click()
+  assert.ok(await rules.locator('.data').evaluate((el) => el.scrollHeight === el.clientHeight))
+  await shot('categories-table', rules)
   await show(first)
   await allImages(2)
   await checkLabels()

@@ -3,6 +3,7 @@
   import { open } from '@tauri-apps/plugin-dialog'
   import { invoke } from '@tauri-apps/api/core'
   import { quoteMention } from './referenceTokens'
+  import { quotePaste } from './quotePaste'
   import { composerDrop, type ComposerItem } from './composerDrop'
   import {
     Plus,
@@ -1076,6 +1077,7 @@
       {/if}
       <textarea
         bind:this={area}
+        use:quotePaste={insertReference}
         value={view.value}
         readonly={draftLocked}
         rows="1"
@@ -1414,9 +1416,6 @@
     color: var(--ink);
     min-width: min(188px, calc(100vw - 14px));
     max-width: min(280px, calc(100vw - 14px));
-  }
-  .floating::-webkit-scrollbar-track {
-    margin: 9px 0;
   }
   .floating.choice {
     width: min(100%, 324px);

@@ -21,6 +21,7 @@
         "center": true,
         "decorations": false,
         "shadow": true,
+        "scrollBarStyle": "fluentOverlay",
         "backgroundColor": "#f9f9f7",
         "zoomHotkeysEnabled": false
       }

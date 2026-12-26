@@ -25,6 +25,9 @@
   const left = $derived(metrics.ticks + 10)
   const bars = $derived(series.filter((s) => (s.mark ?? type) === 'bar'))
   const { step, slots } = $derived(chartColumns(width, left, metrics.labels, !!bars.length))
+  const wrapped = $derived(
+    slots.some((slot, i) => slot.visible && slot.labelWidth < metrics.labels[i] + 1),
+  )
   const barWidth = $derived(Math.min(52, (step * 0.62) / Math.max(1, bars.length)))
   const amounts = $derived(series.length === 1 && bars.length === 1 && step > metrics.amount + 8)
   const top = $derived(amounts ? 18 : 10)
@@ -98,6 +101,7 @@
   {:else}
     <div
       class="plot"
+      class:wrapped
       bind:this={plot}
       role="group"
       aria-label={chart.title || (zh ? '图表' : 'Chart')}
@@ -267,6 +271,21 @@
     text-overflow: ellipsis;
     overflow: hidden;
   }
+  .plot.wrapped {
+    padding-bottom: 34px;
+  }
+  .wrapped .targets span {
+    top: calc(100% - 34px);
+    bottom: auto;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    line-height: 17px;
+  }
   .readout {
     position: absolute;
     top: 0;
@@ -354,7 +373,7 @@
   }
   .data {
     overflow: auto;
-    max-height: 224px;
+    max-height: min(55vh, 252px);
     margin-top: 8px;
   }
   .data table {
@@ -367,8 +386,8 @@
     font-variant-numeric: tabular-nums;
   }
   .data table :is(th, td) {
-    height: 32px;
-    padding-block: 4px;
+    height: 28px;
+    padding-block: 3px;
     vertical-align: middle;
   }
   .data tbody tr:last-child td {
