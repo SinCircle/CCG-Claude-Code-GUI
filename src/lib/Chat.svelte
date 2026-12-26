@@ -189,6 +189,8 @@
                 void tick().then(edges)
               }}
               onedit={beginEdit}
+              onretry={app.hasFailedPrompt ? () => app.retryFailed() : undefined}
+              retryDisabled={!app.canRetry}
               onsession={(id) => {
                 const row =
                   app.sessions.find((s) => s.id === id) || app.allSessions.find((s) => s.id === id)
@@ -197,6 +199,7 @@
               }}
               editing={app.editing?.id}
               events={app.events}
+              waitingSteers={app.waitingSteers}
               queuedInputs={app.queuedInputs}
               runningCommands={app.runningCommands}
               lang={app.lang}

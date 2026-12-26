@@ -122,12 +122,26 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       return [style.borderBottomStyle, style.borderBottomWidth, style.borderBottomColor]
     })
   const inputDecoration = await decoration(mark)
-  assert.deepEqual(inputDecoration.slice(0, 2), ['solid', '1px'])
+  // WebView2 snaps a 1 CSS px border to device pixels at fractional display scales.
+  const borderWidth = await page.evaluate(() => {
+    const probe = document.createElement('span')
+    probe.style.cssText = 'position:absolute;visibility:hidden;border-bottom:1px solid'
+    document.body.append(probe)
+    const width = getComputedStyle(probe).borderBottomWidth
+    probe.remove()
+    return width
+  })
+  assert.deepEqual(inputDecoration.slice(0, 2), ['solid', borderWidth])
   await screenshot('mentions')
   await input.press('Enter')
   const links = page.locator('.thread .prose .file-link')
-  await links.nth(readdirSync(docs).length - 1).waitFor({ timeout: 25000 })
+  const fileCount = readdirSync(docs).length
+  await links.nth(fileCount - 1).waitFor({ timeout: 25000 })
   await page.locator('.thread .status').waitFor({ state: 'hidden' })
+  assert.equal(await links.count(), fileCount)
+  const plain = page.locator('.thread .prose p').filter({ hasText: '17/18' })
+  assert.equal(await plain.innerText(), '17/18（6.3 刚发布）、capture.bin、review notes.md。')
+  assert.equal(await plain.locator('a,button,svg,img').count(), 0)
   assert.equal(await prompt.innerText(), display.replaceAll(slot, ''))
   assert.deepEqual(await attributes(prompt.locator('.file-link'), 'data-file-path'), paths)
 
@@ -192,7 +206,10 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   })
   try {
     const calls = () => intercepted.evaluate((stub) => stub.calls)
-    const expected = external.map((name) => ({ cwd, path: join(docs, name) }))
+    // A missing video is handled by the media reader, never the operating system.
+    const expected = external
+      .filter((name) => name !== 'clip.mp4')
+      .map((name) => ({ cwd, path: join(docs, name) }))
     for (const name of external) {
       await link(name).click()
       await link(name).click({ button: 'right' })
@@ -230,10 +247,13 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     assert.equal(await view.locator('.document-source').textContent(), customText)
 
     await link('project icon.png').click()
-    const image = view.locator('.body img')
+    const image = page.locator('dialog.image-viewer[open] img')
     await image.waitFor()
     await image.evaluate((el) => el.decode())
     assert.ok(await image.evaluate((el) => el.naturalWidth > 0))
+    await page.keyboard.press('Escape')
+    await image.waitFor({ state: 'detached' })
+    assert.equal(await view.locator('.document-source').textContent(), customText)
     await link('review summary.pdf').click()
     await view.locator('canvas').first().waitFor()
     assert.deepEqual(await calls(), expected, 'Internal previews launched a default application')

@@ -48,7 +48,7 @@
       icon: Info,
       title: t('关于', 'About'),
       terms:
-        'CCG 关于 版本 首次启动引导 重新运行 安装 配置 第三方 许可 项目主页 仓库 反馈 问题 建议 about version setup OOBE onboarding first run licenses notices GitHub repository star issue bugs suggestions feedback',
+        'CCG 关于 版本 更新日志 更新记录 历史版本 首次启动引导 重新运行 安装 配置 第三方 许可 项目主页 仓库 反馈 问题 建议 about version changelog release notes updates setup OOBE onboarding first run licenses notices GitHub repository star issue bugs suggestions feedback',
     },
     {
       id: 'preferences',

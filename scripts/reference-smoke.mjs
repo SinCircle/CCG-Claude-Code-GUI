@@ -26,7 +26,7 @@ try {
   page.setDefaultTimeout(12000)
   const id = '17bd9fb9-d7bd-4229-8e19-91b597e77614'
   const folder = 'C:\\Users\\dev\\Desktop\\tmp\\sample-media\\'
-  const decks = ['./输出/汇报 终稿.pptx', 'D:\\资料\\汇报 终稿.pptx']
+  const decks = ['./输出/汇报 终稿.pptx', 'D:\\资料\\.drafts\\_导出\\汇报 终稿.pptx']
   await page.evaluate(
     async ({ id, folder, decks }) => {
       const { ui } = await import('/src/lib/session.svelte.ts')
@@ -72,14 +72,16 @@ try {
               {
                 type: 'text',
                 text:
-                  '需要核对这段话。\n\n找到了：**Example Studio（现名 Example Media）**的动画。见 `notes.md`。\n\n存到 `' +
-                  folder +
-                  '`。见《代数.PDF》、`讲义.docx`、`公式.tex`和`摘录.txt`。\n\n' +
-                  '`D:\\Download`、`./资料`、`./README`、`D:\\Download`。\n\n' +
+                  '需要核对这段话。\n\n找到了：**Example Studio（现名 Example Media）**的动画。见 [notes.md](notes.md)。\n\n' +
+                  '存到 [sample-media](<' +
+                  folder.replaceAll('\\', '\\\\') +
+                  '>)。见《[代数.PDF](代数.PDF)》、[讲义.docx](讲义.docx)、[公式.tex](公式.tex)和[摘录.txt](摘录.txt)。\n\n' +
+                  '[Download](D:\\Download)、[资料](./资料)、[README](./README)、[Download](D:\\Download)。\n\n' +
+                  '17/18（6.3 刚发布）、notes.md、D:\\Notes\\.config\\_tmp\\sample.pdf、`./README`、`src/main.ts:12`。\n\n' +
                   '来源：([https://example.org/notice/2/840/view](https://example.org/notice/2/840/view))，同页还有其他版本。\n\n' +
                   '原文：(https://example.org/notice/2/840/view)，同页还有其他版本。\n\n' +
                   '| 文件 | 版本 |\n| --- | --- |\n' +
-                  decks.map((path, i) => '| `' + path + '` | ' + i + ' |').join('\n'),
+                  decks.map((path, i) => '| [汇报 终稿.pptx](<' + path + '>) | ' + i + ' |').join('\n'),
               },
             ],
           },
@@ -109,6 +111,13 @@ try {
   assert.match(await area.inputValue(), /代数\.PDF.*封面 图\.png.*image-2/)
   await mirror.locator('.reference-icon svg.ccg-file-pdf').waitFor()
   const prose = page.locator('.thread .prose')
+  const unlinked = prose.locator('p').filter({ hasText: '18（6.3 刚发布' })
+  assert.equal(
+    await unlinked.innerText(),
+    '17/18（6.3 刚发布）、notes.md、D:\\Notes\\.config\\_tmp\\sample.pdf、./README、src/main.ts:12。',
+  )
+  assert.equal(await unlinked.locator('a,button,svg,img').count(), 0)
+  assert.deepEqual(await unlinked.locator('code').allTextContents(), ['./README', 'src/main.ts:12'])
   for (const [name, glyph] of [
     ['notes.md', 'ccg-file-markdown'],
     ['代数.PDF', 'ccg-file-pdf'],
@@ -185,7 +194,8 @@ try {
     const { enhance } = await import('/src/lib/fold/markdown.ts')
     const body = document.createElement('div')
     const text =
-      '看`资料/代数.PDF`、`src/main.ts`、[文档](https://example.org/guide.pdf)、`D:\\Notes\\样本\\`、`./docs/`。' +
+      '看[代数.PDF](资料/代数.PDF)、[main.ts](src/main.ts)、[文档](https://example.org/guide.pdf)、' +
+      '[样本](<D:\\Notes\\样本\\\\>)、[docs](./docs/)。' +
       '\n\n<svg onload="alert(1)"></svg> [无效](javascript:alert(1))'
     const state = enhance(body, { text, lang: 'zh', streaming: true })
     const icons = [...body.querySelectorAll('.reference-icon svg')]
@@ -483,12 +493,12 @@ try {
   await page.evaluate(() => {
     const text =
       'pic.png、`pic.png`、[原图](pic.png)、![](pic.png)、![对比](<图 片.png>)\n\n' +
-      '[报告目录](<D:/Notes/报告 目录/>) 和 `research/`'
+      '[报告目录](<D:/Notes/报告 目录/>) 和 [research](research/)'
     app.events = [...app.events, { type: 'assistant', message: { content: text } }]
   })
   const pictures = prose.locator('.inline-image img')
   await pictures.nth(1).waitFor()
-  assert.equal(await prose.locator('.file-link[data-file-path="pic.png"]').count(), 4)
+  assert.equal(await prose.locator('.file-link[data-file-path="pic.png"]').count(), 2)
   assert.deepEqual(await page.evaluate(() => window.imageReads.sort()), ['pic.png', '图 片.png'])
   assert.deepEqual(await pictures.evaluateAll((imgs) => imgs.map((img) => img.alt)), ['pic.png', '对比'])
   for (const title of ['报告目录', 'research'])

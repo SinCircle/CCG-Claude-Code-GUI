@@ -194,8 +194,8 @@
           {:else}
             <p>
               {t(
-                '在新会话中请 Claude 优化个人 CLAUDE.md，让文件链接、图片预览和进度汇报更好用。保留你已有的指令。',
-                'Ask Claude in a new chat to improve file links, image previews and progress updates in your personal CLAUDE.md. Your existing instructions stay in place.',
+                '在新会话中请 Claude 更新个人 CLAUDE.md 的汇报、文件链接和媒体预览规则，保留你的自定义指令。',
+                'Ask Claude in a new chat to update the rules for progress reports, file links and media previews in your personal CLAUDE.md while keeping your custom instructions.',
               )}
             </p>
             {#if failed}<p role="alert">

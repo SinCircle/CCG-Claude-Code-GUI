@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { commandElapsed } from '../taskTime'
 import { Feed, formatValue, liveGroupFor, outputImages, outputText, type Group } from './feed'
 import {
   changeLines,
@@ -560,6 +561,55 @@ it('does not let background task events steal the live caption after their launc
   expect(liveAction(group())?.toolUseId).toBe('b')
   events.push({ type: 'system', subtype: 'task_notification', task_id: 'job', status: 'completed' })
   expect(liveAction(group())?.toolUseId).toBe('b')
+})
+
+it('starts the shell clock after argument streaming and keeps it through the canonical echo', () => {
+  const feed = new Feed()
+  const events: any[] = [
+    { ...start(use('a', 'Bash')), ccgReceivedAt: 1000 },
+    partial('{"description":"Check results","command":"test"}'),
+  ]
+  const active = () => liveAction(feed.update(events)[0] as Group)!
+  expect(active().commandStarted).toBeUndefined()
+  events.push({ ...stream('content_block_stop'), ccgReceivedAt: 21000 })
+  expect(active().commandStarted).toBe(21000)
+  events.push({ ...assistant(use('a', 'Bash')), ccgReceivedAt: 23000 })
+  const origin = active().commandStarted!
+  expect(origin).toBe(21000)
+  expect(commandElapsed(origin, 28999)).toBe('')
+  expect(commandElapsed(origin, 29000)).toBe('8s')
+  expect(commandElapsed(origin, 29999)).toBe('8s')
+  expect(commandElapsed(origin, 30000)).toBe('9s')
+  expect(commandElapsed(origin, 81000)).toBe('1m 0s')
+})
+
+it('keeps separate origins for parallel commands, late progress and a remounted feed', () => {
+  const feed = new Feed()
+  const events: any[] = [
+    { ...assistant(use('a', 'PowerShell')), timestamp: new Date(40000).toISOString() },
+    { ...assistant(use('b', 'Bash')), ccgReceivedAt: 55000 },
+  ]
+  const active = (source = feed) => liveAction(source.update(events)[0] as Group)!
+  const progress = { type: 'tool_progress', tool_use_id: 'a', ccgReceivedAt: 60000 }
+  events.push({ ...progress, elapsed_time_seconds: 25 })
+  expect(active().commandStarted).toBe(55000)
+  events.push(result('b'), { ...progress, elapsed_time_seconds: 8 })
+  expect(active()).toMatchObject({ toolUseId: 'a', commandStarted: 35000 })
+  expect(active(new Feed()).commandStarted).toBe(35000)
+  events.push(result('a'), { ...assistant(use('c', 'Read')), ccgReceivedAt: 65000 })
+  expect(active().commandStarted).toBeUndefined()
+})
+
+it('does not count the wait for permission or time a denied command', () => {
+  const feed = new Feed()
+  const events: any[] = [{ ...assistant(use('a', 'Bash')), ccgReceivedAt: 2000 }]
+  const decision = { type: 'ccg_command_decision', tool_use_id: 'a', ccgReceivedAt: 32000 }
+  const active = () => liveAction(feed.update(events)[0] as Group)!
+  events.push({ ...decision, allow: true })
+  expect(active().commandStarted).toBe(32000)
+  events.push({ ...assistant(use('b', 'PowerShell')), ccgReceivedAt: 40000 })
+  events.push({ ...decision, tool_use_id: 'b', allow: false })
+  expect(active().commandStarted).toBeUndefined()
 })
 
 it('uses actual progress and batch captions without retaining or overwriting unrelated titles', () => {

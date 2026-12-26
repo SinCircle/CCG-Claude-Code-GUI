@@ -51,7 +51,7 @@ try {
     }
     app.events = [
       { type: 'user', message: { role: 'user', content: 'Show the PDF' } },
-      { type: 'assistant', message: { role: 'assistant', content: '`./sample.pdf`' } },
+      { type: 'assistant', message: { role: 'assistant', content: '[sample.pdf](./sample.pdf)' } },
     ]
   }, pdf.toString('base64'))
   await page.locator('.thread .file-link').click()

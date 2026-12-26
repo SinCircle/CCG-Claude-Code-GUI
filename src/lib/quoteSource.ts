@@ -1,7 +1,7 @@
 // Locate the selected, rendered words rather than the event index. The
 // timeline can omit older turns and move intermediate replies into a fold.
 const hidden =
-  '[hidden], [inert], [aria-hidden="true"], .actions, .copy, .snippet-title, .katex-mathml, svg'
+  '[hidden], [inert], [aria-hidden="true"], .actions, .copy, .snippet-title, .media-card, .katex-mathml, svg'
 const blocks = 'pre, tr, li, p, h1, h2, h3, h4, h5, h6'
 const units: Record<string, string> = {
   p: 'paragraph',

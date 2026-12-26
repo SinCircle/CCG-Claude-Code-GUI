@@ -61,6 +61,10 @@
   import SidePanel from './lib/SidePanel.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
   import ImageViewer from './lib/ImageViewer.svelte'
+  import MediaControls from './lib/MediaControls.svelte'
+  import MediaViewer from './lib/MediaViewer.svelte'
+  import { player } from './lib/media.svelte'
+  let imageViewer = $state.raw<ReturnType<typeof ImageViewer>>()
   import { resumeLaunches } from './lib/session.svelte'
   $effect(() => {
     if (!app.panel && !onboarding.active) resumeLaunches()
@@ -106,7 +110,11 @@
     if (!(event.target instanceof Element) || event.defaultPrevented || app.panel || onboarding.active)
       return
     const link = event.target.closest<HTMLElement>('.file-link[data-file-path]')?.dataset
-    if (link?.filePath) app.openDocument(link.filePath, Number(link.fileLine) || undefined)
+    if (!link?.filePath || !imageViewer) return
+    void app.openDocument(link.filePath, Number(link.fileLine) || undefined, {
+      image: imageViewer.showFile,
+      media: (cwd, path, current) => player.open(cwd, path, current),
+    })
   }
   function toggleSide() {
     app.toggleSide()
@@ -381,6 +389,9 @@
       {/if}
     {/if}
     <div class="drag" data-tauri-drag-region></div>
+    {#if player.active && !onboarding.active}
+      <MediaControls track={player.active} mode="header" />
+    {/if}
     {#if !settings && !onboarding.active && app.view === 'chat'}
       <button
         class="icon side-button"
@@ -483,7 +494,8 @@
 {/if}
 {#if !onboarding.active}
   <ContextMenu />
-  <ImageViewer />
+  <ImageViewer bind:this={imageViewer} />
+  <MediaViewer />
 {/if}
 {#if app.error && !app.panel && !onboarding.active}
   <Toast kind="error" message={app.error} close={() => (app.error = '')} />
@@ -715,6 +727,14 @@
     height: 48px;
     border-radius: 0;
     color: var(--muted);
+  }
+  @media (max-width: 620px) {
+    header:has(:global(.controls.header)) .sys {
+      margin-left: 3px;
+    }
+    header:has(:global(.controls.header)) .sys button {
+      width: 36px;
+    }
   }
   .sys .close:hover {
     background: #ce3028;

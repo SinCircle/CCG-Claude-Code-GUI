@@ -198,9 +198,22 @@
     padding: 0;
     background: none;
   }
+  .prose :global(:is(.snippet, .preview-block)) {
+    margin: 0.75em 0;
+  }
+  .prose :global(.preview-block > .snippet) {
+    margin: 0;
+  }
+  .prose :global(.preview-block:has(.preview:not(.source)) > .snippet) {
+    display: none;
+  }
+  .prose :global(.preview-block:has(.preview.source) > .snippet) {
+    border-top: 0;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
   .prose :global(.snippet) {
     --snippet-inset: 13px;
-    margin: 0.75em 0;
     overflow: hidden;
     border-radius: 12px;
     border: 1px solid var(--line);

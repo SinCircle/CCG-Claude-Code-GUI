@@ -174,7 +174,7 @@
         {#key file}<viewer.default content={file.content} />{/key}
       {:catch}<p>{documentError('read_failed')}</p>{/await}
     {:else if markdown && !source}
-      <Markdown text={file.content} lang={ui.app.lang} />
+      <Markdown text={file.content} lang={ui.app.lang} {cwd} />
     {:else if code}
       <pre
         class="document-source syntax"

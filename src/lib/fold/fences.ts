@@ -1,9 +1,17 @@
 // Some CLI replies put the opening fence directly after a colon. Markdown
 // then treats its closing line as a new block and consumes the rest of the
 // answer. Only repair a matched pair, and leave real fenced examples intact.
-const attached = /[:：][ \t]*(`{3,})([\w.+#-]*)[ \t]*$/
+const attached = /[:：][ \t]*(`{3,})(ccg[ \t]+preview|[\w.+#-]*)[ \t]*$/i
 const fence = /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/
 const list = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/
+
+// Marked also emits a code token while the closing line is still streaming.
+export function closedFence(raw: string) {
+  const open = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1]
+  const end = raw.trimEnd()
+  const close = /^ {0,3}(`+|~+)$/.exec(end.slice(end.lastIndexOf('\n') + 1))?.[1]
+  return !!open && end.includes('\n') && !!close?.startsWith(open)
+}
 
 export function repairFences(text: string) {
   if (!/[:：][ \t]*```/.test(text)) return text

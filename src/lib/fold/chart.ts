@@ -1,0 +1,209 @@
+type Series = { name: string; values: number[]; mark?: 'bar' | 'line' }
+export type Chart = {
+  type: 'line' | 'bar' | 'pie'
+  title: string
+  unit: string
+  labels: string[]
+  series: Series[]
+  range?: [number, number]
+  axis?: string
+}
+
+// Model output is data only. Reject partial, ambiguous and outsize specs instead
+// of coercing values or silently dropping rows.
+function label(value: unknown, limit = 64): value is string {
+  return (
+    typeof value === 'string' && !!value.trim() && value.length <= limit && !/[\x00-\x1f]/.test(value)
+  )
+}
+
+export function parseChart(source: string): Chart | undefined {
+  if (source.length > 16384) return
+  let spec
+  try {
+    spec = JSON.parse(source)
+  } catch {
+    return
+  }
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Object.keys(spec).some(
+      (key) => !['type', 'title', 'unit', 'labels', 'values', 'series'].includes(key),
+    )
+  )
+    return
+  const { type, labels, title = '', unit = '', values, series } = spec
+  if (type !== 'bar' && type !== 'line' && type !== 'pie') return
+  if ((title !== '' && !label(title, 120)) || (unit !== '' && !label(unit, 16))) return
+  if (
+    !Array.isArray(labels) ||
+    labels.length < (type === 'line' ? 2 : 1) ||
+    labels.length > (type === 'pie' ? 8 : 48) ||
+    !labels.every((s) => label(s))
+  )
+    return
+  const data = (list: unknown): list is number[] =>
+    Array.isArray(list) &&
+    list.length === labels.length &&
+    list.every(
+      (n) =>
+        typeof n === 'number' &&
+        Number.isFinite(n) &&
+        Math.abs(n) <= Number.MAX_SAFE_INTEGER &&
+        (n === 0 || Math.abs(n) >= 1e-12),
+    )
+  if (values !== undefined) {
+    if (series !== undefined || !data(values)) return
+    if (type === 'pie' && (values.some((v) => v < 0) || !values.some((v) => v > 0))) return
+    return { type, title, unit, labels, series: [{ name: '', values }] }
+  }
+  if (
+    type === 'pie' ||
+    !Array.isArray(series) ||
+    !series.length ||
+    series.length > 4 ||
+    !series.every((s) => label(s?.name, 40) && data(s.values) && Object.keys(s).length === 2) ||
+    new Set(series.map((s) => s.name.trim())).size !== series.length
+  )
+    return
+  return { type, title, unit, labels, series }
+}
+
+// Use the same readable axes, exact data table and keyboard controls for
+// Mermaid's categorical XY and pie charts. Never ignore unknown directives.
+export function mermaidChart(source: string, zh: boolean): Chart | undefined {
+  if (source.length > 16384) return
+  const lines = source
+    .trim()
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/^%%(?!\{)/.test(s))
+  const header = lines.shift() || ''
+  const pie = /^pie(?:\s+showData)?(?:\s+title\s+(.+))?$/i.exec(header)
+  if (!pie && !/^xychart(?:-beta)?$/i.test(header)) return
+  let title = pie?.[1] || ''
+  const labels: string[] = [],
+    values: number[] = [],
+    series: Series[] = []
+  let range: Chart['range']
+  let axis = ''
+  for (const line of lines) {
+    const heading = /^title\s+(.+)$/i.exec(line)
+    if (heading && !title) {
+      title = heading[1]
+      continue
+    }
+    if (pie) {
+      const part = /^"([^"]+)"\s*:\s*(\d+(?:\.\d+)?)$/.exec(line)
+      if (!part) return
+      labels.push(part[1])
+      values.push(Number(part[2]))
+      continue
+    }
+    const x = /^x-axis\s+\[(.*)\]$/i.exec(line)
+    if (x && !labels.length) {
+      for (const name of x[1].split(',')) {
+        if (!/^(?:"[^"]+"|[^"]+)$/.test(name.trim())) return
+        labels.push(name.trim().replace(/^"(.+)"$/, '$1'))
+      }
+      continue
+    }
+    const y = /^y-axis(?:\s+"([^"]+)")?(?:\s+(-?\d+(?:\.\d+)?)\s*-->\s*(-?\d+(?:\.\d+)?))?$/i.exec(line)
+    if (y && !axis && !range && (y[1] || y[2])) {
+      axis = y[1] || ''
+      if (axis && !label(axis)) return
+      if (y[2]) range = [Number(y[2]), Number(y[3])]
+      continue
+    }
+    const seriesLine = /^(bar|line)\s+(\[[\d., +eE-]+\])$/i.exec(line)
+    if (!seriesLine || series.length >= 4) return
+    const mark = seriesLine[1].toLowerCase() === 'line' ? 'line' : 'bar'
+    const name = mark === 'bar' ? (zh ? '柱' : 'Bar') : zh ? '线' : 'Line'
+    try {
+      series.push({ mark, name: name + ' ' + (series.length + 1), values: JSON.parse(seriesLine[2]) })
+    } catch {
+      return
+    }
+  }
+  title = title.replace(/^"(.+)"$/, '$1')
+  if (pie) return parseChart(JSON.stringify({ type: 'pie', title, labels, values }))
+  if (!series.length || series.some((s) => s.mark === 'line' && s.values.length < 2)) return
+  if (!labels.length) labels.push(...series[0].values.map((_, i) => String(i + 1)))
+  const spec =
+    series.length === 1
+      ? { values: series[0].values }
+      : { series: series.map(({ name, values }) => ({ name, values })) }
+  const chart = parseChart(JSON.stringify({ type: series[0].mark, title, labels, ...spec }))
+  if (!chart) return
+  if (range) {
+    const [min, max] = range
+    if (
+      min >= max ||
+      Math.max(Math.abs(min), Math.abs(max)) > Number.MAX_SAFE_INTEGER ||
+      max - min < 1e-12 ||
+      series.some((s) => s.values.some((v) => v < min || v > max))
+    )
+      return
+    chart.range = range
+  }
+  chart.axis = axis
+  if (series.length > 1)
+    chart.series = series.sort((a, b) => Number(a.mark === 'line') - Number(b.mark === 'line'))
+  return chart
+}
+
+// Bars occupy a band. Lines only need enough space at the ends for the
+// first and last labels. Keep both endpoints when space gets tight.
+export function chartColumns(width: number, left: number, labelWidths: number[], banded: boolean) {
+  const count = labelWidths.length
+  const span = Math.max(1, width - left)
+  const edge = Math.max(labelWidths[0], labelWidths[count - 1])
+  const inset =
+    banded || count === 1
+      ? span / count / 2
+      : Math.min(span / 6, 38, Math.max(10, Math.ceil(edge / 2) + 1))
+  const step = count === 1 ? span : (span - 2 * inset) / (count - 1)
+  const x = (i: number) => left + inset + i * step
+  const preferred = Math.min(108, Math.max(...labelWidths))
+  const stride = Math.max(1, Math.ceil((preferred + 10) / step))
+  const intervals = Math.max(1, Math.floor((count - 1) / stride))
+  const visible = new Set(
+    Array.from({ length: intervals + 1 }, (_, i) => Math.round((i * (count - 1)) / intervals)),
+  )
+  const halfRoom = Math.max(1, (Math.floor((count - 1) / intervals) * step) / 2 - 4)
+  const slots = labelWidths.map((size, i) => {
+    const center = x(i)
+    const start = i === 0 ? left : center - step / 2
+    const end = i === count - 1 ? width : center + step / 2
+    // Edges can use the outer whitespace but must not crowd the next tick.
+    const from = i === 0 ? 0 : center - halfRoom
+    const to = i === count - 1 ? width : center + halfRoom
+    const labelWidth = Math.max(1, Math.min(size + 2, to - from))
+    const labelLeft = Math.max(from, Math.min(to - labelWidth, center - labelWidth / 2))
+    return { start, end, center, labelLeft, labelWidth, visible: visible.has(i) }
+  })
+  return { step, slots }
+}
+
+export function chartScale({ series, range }: Chart) {
+  if (range) {
+    const [min, max] = range
+    const ticks = Array.from({ length: 5 }, (_, i) =>
+      Number((max - ((max - min) * i) / 4).toPrecision(12)),
+    )
+    return { ticks, y: (value: number) => (max - value) / (max - min) }
+  }
+  const values = series.flatMap((s) => s.values)
+  const low = Math.min(0, ...values)
+  const high = Math.max(0, ...values)
+  const target = (high - low || 1) / 4
+  const magnitude = 10 ** Math.floor(Math.log10(target))
+  const step = [1, 2, 2.5, 5, 10].find((n) => n * magnitude >= target)! * magnitude
+  const min = Math.floor(low / step)
+  const max = Math.ceil(high / step) || (low ? 0 : 4)
+  const ticks = Array.from({ length: max - min + 1 }, (_, i) =>
+    Number(((max - i) * step).toPrecision(12)),
+  )
+  return { ticks, y: (value: number) => (max - value / step) / (max - min) }
+}

@@ -3,6 +3,8 @@
   import { Minus, Plus, X, Maximize } from 'lucide-svelte'
   import { t } from './session.svelte'
   import { imageFilePath, zoomImage } from './inlineImages'
+  import { basename } from './claude'
+  import type { Preview } from './documentTypes'
 
   let viewer: HTMLDialogElement
   type Photo = { src: string; alt: string; path?: string; w: number; h: number }
@@ -45,7 +47,7 @@
     await afterFade()
     if (viewer && !viewer.open && !pending && image === previous) image = undefined
   }
-  async function open(event: MouseEvent) {
+  function open(event: MouseEvent) {
     if (event.defaultPrevented || !(event.target instanceof Element)) return
     const img = zoomImage(event.target)
     if (!img || !img.naturalWidth || !img.naturalHeight) return
@@ -59,6 +61,30 @@
       w: img.naturalWidth,
       h: img.naturalHeight,
     }
+    void display(next, () => img.isConnected)
+  }
+  export async function showFile(file: Preview, current: () => boolean) {
+    const next = { src: file.content, path: file.path, alt: basename(file.path), w: 0, h: 0 }
+    pending = next
+    const img = new Image()
+    img.src = next.src
+    const decoded = await img.decode().then(
+      () => true,
+      () => false,
+    )
+    if (pending !== next) return
+    if (!current() || !decoded) {
+      pending = undefined
+      void releaseImage()
+      if (!decoded) throw Error('Image decode failed')
+      return
+    }
+    next.w = img.naturalWidth
+    next.h = img.naturalHeight
+    await display(next, current)
+  }
+  async function display(next: Photo, current: () => boolean) {
+    const { src } = next
     pending = next
     // A second click can arrive while the previous bitmap is still visible.
     // Reverse in place for the same picture, or finish fading before swapping.
@@ -76,7 +102,7 @@
     )
     if (pending !== next) return
     pending = undefined
-    if (ready && viewer?.isConnected && img.isConnected) viewer.showModal()
+    if (ready && viewer?.isConnected && current()) viewer.showModal()
     else image = undefined
   }
   function key(event: KeyboardEvent) {

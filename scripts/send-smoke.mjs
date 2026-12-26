@@ -145,6 +145,8 @@ try {
   assert.deepEqual(fade, ['none', 44, 'none'])
 
   await page.evaluate(() => {
+    const app = window.workspace
+    app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state: 'started' })
     window.workspace.send = () => new Promise((resolve) => (window.finishSend = resolve))
   })
   await send('Delayed receipt')
@@ -153,7 +155,7 @@ try {
   await page.evaluate(() => window.finishSend())
   await received('Delayed receipt')
   assert.equal(await editor.inputValue(), 'Already typing')
-  const bubble = rows.last().locator('.prompt')
+  const bubble = rows.locator('.prompt').filter({ hasText: 'Delayed receipt' })
   const bounds = await bubble.boundingBox()
   async function receiptStyle(state) {
     await page.evaluate((state) => {
@@ -200,7 +202,13 @@ try {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   assert.equal((await receiptStyle('queued')).animations, 1)
   assert.deepEqual(await receiptStyle('started'), { opacity: 1, boxShadow: 'none', animations: 0 })
-  assert.deepEqual(await bubble.boundingBox(), bounds)
+  const accepted = await bubble.boundingBox()
+  // The standalone status moves below this input when Claude starts it.
+  assert.deepEqual(
+    [accepted.x, accepted.width, accepted.height],
+    [bounds.x, bounds.width, bounds.height],
+  )
+  assert.ok(await bubble.evaluate((el) => el.closest('article').nextElementSibling.matches('.status')))
   await page.evaluate(() => {
     window.workspace.send = async () => {
       throw Error('Rejected')
@@ -211,6 +219,102 @@ try {
   assert.equal(await editor.inputValue(), 'Recover this draft')
   assert.equal(await rows.count(), 4)
 
+  // The CLI can continue the same tool group after accepting a steer into
+  // its queue. Only "started" establishes a boundary in the transcript.
+  await page.evaluate(async () => {
+    const app = window.workspace
+    app.send = async () => {}
+    window.command = (id) =>
+      app.consume({
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id, name: 'Bash', input: { command: 'echo ok', description: id } },
+          ],
+        },
+      })
+    window.finish = (id) =>
+      app.consume({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
+      })
+    window.receipt = (offset, state) =>
+      app.consume({
+        type: 'command_lifecycle',
+        command_uuid: app.checkpoints.at(offset).id,
+        state,
+      })
+    window.command('Initial check')
+    window.finish('Initial check')
+    await app.turn({ text: 'First adjustment', files: [] }, true)
+    window.receipt(-1, 'queued')
+    window.command('Check more files')
+    await app.turn({ text: 'Second adjustment', files: [] }, true)
+    window.receipt(-1, 'queued')
+  })
+  const live = page.locator('.timeline .summary.live')
+  const waiting = page.locator('.timeline .prompt[aria-busy=true]')
+  await live.filter({ hasText: 'Check more files' }).waitFor()
+  assert.equal(await page.locator('.timeline .summary').count(), 1)
+  assert.deepEqual(await waiting.allInnerTexts(), ['First adjustment', 'Second adjustment'])
+  const retained = await waiting.evaluateAll((nodes) => {
+    window.steerNodes = nodes
+    return nodes[0].closest('article').previousElementSibling.matches('section:has(.summary.live)')
+  })
+  assert.ok(retained)
+  await page.evaluate(() => {
+    window.finish('Check more files')
+    window.receipt(-2, 'started')
+    window.command('Apply first adjustment')
+  })
+  await live.filter({ hasText: 'Apply first adjustment' }).waitFor()
+  assert.deepEqual(await waiting.allInnerTexts(), ['Second adjustment'])
+  assert.ok(
+    await live.evaluate((node) => {
+      const [first, second] = window.steerNodes
+      return (
+        node.parentElement.previousElementSibling === first.closest('article') &&
+        node.parentElement.nextElementSibling === second.closest('article')
+      )
+    }),
+  )
+  await page.evaluate(() => {
+    window.finish('Apply first adjustment')
+    window.receipt(-1, 'started')
+    window.command('Apply second adjustment')
+  })
+  await live.filter({ hasText: 'Apply second adjustment' }).waitFor()
+  assert.equal(await waiting.count(), 0)
+  assert.ok(await page.evaluate(() => window.steerNodes.every((node) => node.isConnected)))
+  assert.equal(await editor.inputValue(), 'Recover this draft')
+
+  // A model name should only ellipsize when no usable spacer remains.
+  await page.evaluate(() => {
+    const app = window.workspace
+    app.actualModel = 'deepseek-v4.1-flash (Command Gateway)'
+    app.actualEffort = 'xhigh'
+    app.permission = 'bypassPermissions'
+  })
+  const bar = page.locator('.composer .bar')
+  await bar.locator('.effort').waitFor()
+  for (const width of [680, 540, 420, 350]) {
+    await page.locator('.composer').evaluate((node, width) => (node.style.width = width + 'px'), width)
+    const layout = await bar.evaluate((el) => {
+      const label = el.querySelector('.model .ellipsis')
+      const spacer = el.querySelector('.spacer')
+      const overflow = (node) => node.scrollWidth > node.clientWidth + 1
+      return {
+        truncated: overflow(label),
+        unused: spacer.clientWidth,
+        overflow: [el, el.querySelector('.model'), el.querySelector('.effort')].some(overflow),
+      }
+    })
+    assert.equal(layout.overflow, false)
+    if (width === 680) assert.equal(layout.truncated, false)
+    if (layout.truncated) assert.equal(layout.unused, 0)
+  }
+  await page.locator('.composer').evaluate((node) => node.style.removeProperty('width'))
+
   await page.evaluate(() => {
     const app = window.workspace
     app.caps = { ...app.caps, capabilities: ['side_question_message_v1'] }
@@ -220,7 +324,7 @@ try {
   await send('Follow up', page.locator('.side-chat textarea'))
   await received('Follow up')
   assert.deepEqual(errors, [])
-  console.log('Instant sends, edits, attachments, overflow, queued pulse and receipt recovery passed')
+  console.log('Sends, edits, attachments, toolbar widths, queued steers and receipt recovery passed')
 } finally {
   await browser?.close()
   await server.close()

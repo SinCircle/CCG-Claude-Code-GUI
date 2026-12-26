@@ -1,6 +1,7 @@
 import { eventTime } from './time'
 import { agentEventParent } from '../agents'
 import { taskNotice, toolReceipt } from '../taskState'
+import { shellCommand } from '../taskTime'
 import { isThought, mainTurnEvent, StreamProgress } from '../streamProgress'
 import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
@@ -38,6 +39,7 @@ export type Action = {
   output?: unknown
   summary?: string
   progress?: string
+  commandStarted?: number
   error?: boolean
   done?: boolean
   depth: number
@@ -369,6 +371,16 @@ export class Feed {
     return ref
   }
 
+  // An opening block can spend many seconds streaming arguments. Start only
+  // once the call is complete, and keep the same origin on its canonical echo.
+  private startCommand(ref: Ref, event: any) {
+    const item = this.action(ref)
+    if (!item || !shellCommand(item.name) || item.done || item.commandStarted != null) return
+    const started =
+      this.timestamp ?? eventTime(event.timestamp ?? event.written_at) ?? event.ccgReceivedAt
+    if (Number.isFinite(started)) this.patch(ref, { commandStarted: started })
+  }
+
   private tool(parent: string, b: any): Ref {
     const existing = this.calls.get(b.id)
     if (existing) {
@@ -463,8 +475,9 @@ export class Feed {
           patch.writeTail = block.path.tail.snapshot()
         if (path || patch.partial != null || patch.writeTail) this.patch(block.ref, patch)
       }
-    } else if (e.type === 'content_block_stop' && block.ref && isThought(block.type)) {
-      this.patch(block.ref, { done: true })
+    } else if (e.type === 'content_block_stop' && block.ref) {
+      if (isThought(block.type)) this.patch(block.ref, { done: true })
+      else if (block.type === 'tool_use') this.startCommand(block.ref, event)
     }
   }
 
@@ -504,7 +517,7 @@ export class Feed {
       }
       if (b.type === 'text' && typeof b.text === 'string') {
         this.prose(parent, b.text, block?.ref, event)
-      } else if (b.type.endsWith('tool_use')) this.tool(parent, b)
+      } else if (b.type.endsWith('tool_use')) this.startCommand(this.tool(parent, b), event)
       else if (isThought(b.type)) {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
         const ms = event.thinkingDurationMs
@@ -728,12 +741,26 @@ export class Feed {
         }
         break
       }
+      case 'ccg_command_decision': {
+        const ref = this.calls.get(e.tool_use_id)
+        const item = this.action(ref)
+        if (ref && item && shellCommand(item.name) && !item.done)
+          this.patch(ref, { commandStarted: e.allow ? e.ccgReceivedAt : undefined })
+        break
+      }
       case 'tool_progress': {
         const ref = this.calls.get(e.tool_use_id)
-        if (!ref || this.action(ref)?.done) break
+        const item = this.action(ref)
+        if (!ref || !item || item.done) break
         const patch: Partial<Action> = {}
         if (typeof e.description === 'string' && e.description.trim()) patch.summary = e.description
-        if (e.elapsed_time_seconds != null) patch.progress = e.elapsed_time_seconds + 's'
+        const seconds = e.elapsed_time_seconds
+        if (Number.isFinite(seconds) && seconds >= 0) {
+          patch.progress = seconds + 's'
+          const at = eventTime(e.timestamp ?? e.written_at) ?? e.ccgReceivedAt
+          if (shellCommand(item.name) && Number.isFinite(at))
+            patch.commandStarted = Math.min(item.commandStarted ?? at, at - seconds * 1000)
+        }
         if (patch.summary || patch.progress) this.patch(ref, patch)
         break
       }
@@ -763,6 +790,7 @@ export class Feed {
             this.calls.get(e.task_id) ||
             this.add(parent, { role: 'activity', name: e.task_type || 'Task' })
           if (e.task_id) this.calls.set(e.task_id, ref)
+          if (e.subtype === 'task_started') this.startCommand(ref, e)
           // Launch and task lifetime are independent. A background heartbeat
           // must not reopen its completed launcher or clear a real tool error.
           this.patch(ref, {

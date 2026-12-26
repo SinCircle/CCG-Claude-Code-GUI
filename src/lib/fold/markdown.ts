@@ -1,4 +1,4 @@
-import { Marked, Renderer, type Token, type TokenizerAndRendererExtension } from 'marked'
+import { Marked, Tokenizer, type Token, type TokenizerAndRendererExtension } from 'marked'
 import markedCjkFriendly from 'marked-cjk-friendly'
 import DOMPurify from 'dompurify'
 import { mount, unmount } from 'svelte'
@@ -13,12 +13,12 @@ import type { Lang } from './feed'
 import {
   fileReference,
   inlineImagePath,
+  inlineMediaPath,
   projectImage,
-  proseFiles,
   type FileReference,
 } from './fileLinks'
 import { proseMotion } from './proseMotion'
-import { repairFences } from './fences'
+import { closedFence, repairFences } from './fences'
 
 function escape(s: string) {
   return s
@@ -66,59 +66,67 @@ function math(level: 'block' | 'inline'): TokenizerAndRendererExtension {
 
 function fileButton(
   { path, line, suffix = '' }: FileReference,
-  { labelHtml, imageAlt }: { labelHtml?: string; imageAlt?: string } = {},
+  { labelHtml, imageAlt, mediaAlt }: { labelHtml?: string; imageAlt?: string; mediaAlt?: string } = {},
 ) {
   const attr = escape(path)
   const at = line ? ` data-file-line="${line}"` : ''
   // An empty alt still requests a preview. Ordinary file references omit the attribute.
   const image = imageAlt === undefined ? '' : ` data-image-alt="${escape(imageAlt)}"`
+  const media = mediaAlt === undefined ? '' : ` data-media-alt="${escape(mediaAlt)}"`
   const label = labelHtml?.trim() || escape(basename(path) + suffix)
-  return `<button type="button" class="file-link" data-file-path="${attr}"${at}${image} title="${attr}${escape(suffix)}">${label}</button>`
+  return `<button type="button" class="file-link" data-file-path="${attr}"${at}${image}${media} title="${attr}${escape(suffix)}">${label}</button>`
 }
 
-// Markdown splits "\.config" and "\_notes" into escapes. Rejoin just the
-// tokens covered by a drive path; escapes elsewhere retain Markdown semantics.
-function preserveSeparators(tokens: Token[]) {
-  for (let i = 1; i < tokens.length; i++) {
-    const prev = tokens[i - 1]
-    if (
-      tokens[i].type !== 'escape' ||
-      prev.type !== 'text' ||
-      prev.escaped ||
-      prev.tokens ||
-      !/[a-z]:/i.test(prev.text)
-    )
+// In a literal drive path, Markdown escapes such as "\." and "\_" are
+// separators. Preserve their spelling without turning the text into a link.
+function keepSeparators(tokens: Token[]) {
+  let inPath = false
+  for (const token of tokens) {
+    if (inPath && token.type === 'escape' && /^\\[._#(\[]/.test(token.raw)) {
+      token.text = token.raw
       continue
-    const start = prev.text.length
-    let raw = prev.text
-    for (let j = i; j < tokens.length && raw.length - start < 2048; j++) {
-      if (tokens[j].type !== 'escape' && tokens[j].type !== 'text') break
-      raw += tokens[j].raw
     }
-    const match = proseFiles(raw).find(({ index, end }) => index < start && end > start)
-    if (!match) continue
-    while (tokens[i] && prev.text.length < match.end) prev.text += tokens.splice(i, 1)[0].raw
+    inPath =
+      token.type === 'text' &&
+      !/\s$/.test(token.raw) &&
+      (/(?:^|[^a-z0-9])[a-z]:(?:\\[^\n:*?"<>|，。；、]*)?$/i.test(token.raw) ||
+        (inPath && !/[\n:*?"<>|，。；、]/.test(token.raw)))
   }
 }
 
 // Parser output is untrusted until sanitized in formatMessage.
 export function createParser(zh: boolean) {
   let insideLink = false
-  const plain = new Renderer()
   return new Marked(markedCjkFriendly(), {
     gfm: true,
-    // GFM can consume adjacent Chinese prose or the next Markdown link
-    // as part of a bare URL. Leave both forms of autolink in the text.
-    tokenizer: { url: () => undefined, autolink: () => undefined },
+    // Only inline [label](destination) links and ![alt](media) previews are interactive.
+    tokenizer: {
+      url: () => undefined,
+      autolink: () => undefined,
+      reflink: () => undefined,
+      def: () => undefined,
+      link(src) {
+        const token = Tokenizer.prototype.link.call(this, src)
+        if (!token?.raw.includes('\\')) return token
+        // Read the original destination of a *completed* Windows link. Marked
+        // has already removed backslashes before punctuation from token.href.
+        const raw = this.rules.inline.link.exec(token.raw)?.[2]
+        const path = raw?.startsWith('<') ? raw.slice(1, -1) : raw
+        if (path && /^(?:[a-z]:|\.{1,2})\\/i.test(path)) token.href = path.replaceAll('\\\\', '\\')
+        return token
+      },
+    },
     hooks: { preprocess: repairFences },
     extensions: [math('inline'), math('block')],
     walkTokens(token) {
-      if ('tokens' in token && token.tokens && token.raw.includes('\\')) preserveSeparators(token.tokens)
+      if ('tokens' in token && token.tokens && token.raw.includes('\\')) keepSeparators(token.tokens)
     },
     renderer: {
-      tablecell({ header, align, tokens }) {
+      tablecell({ header, align, text, tokens }) {
         const tag = header ? 'th' : 'td'
         const alignment = align ? ` align="${align}"` : ''
+        // Marked walks individual inline tokens but skips the cell itself.
+        if (text.includes('\\')) keepSeparators(tokens)
         const content = this.parser.parseInline(tokens)
         return `<${tag}${alignment}><span class="table-cell">${content}</span></${tag}>\n`
       },
@@ -126,47 +134,31 @@ export function createParser(zh: boolean) {
         return escape(text)
       },
       image({ href, text }) {
-        const ref = !insideLink && fileReference(href, true)
+        const ref = !insideLink && fileReference(href)
+        if (ref && inlineMediaPath(ref.path)) return fileButton(ref, { mediaAlt: text })
         return ref && inlineImagePath(ref.path)
           ? fileButton(ref, { imageAlt: text })
           : escape(text || (zh ? '图片' : 'Image'))
       },
-      codespan({ text }) {
-        const ref = !insideLink && fileReference(text)
-        return ref ? fileButton(ref) : false
-      },
-      text(token) {
-        if (insideLink || token.type !== 'text' || token.tokens || token.escaped) return false
-        const files = proseFiles(token.text)
-        if (!files.length) return false
-        const render = (text: string) => plain.text({ ...token, text })
-        let html = ''
-        let cursor = 0
-        for (const ref of files) {
-          html += render(token.text.slice(cursor, ref.index)) + fileButton(ref)
-          cursor = ref.end
-        }
-        return html + render(token.text.slice(cursor))
-      },
-      link({ tokens, href, raw }) {
+      link({ tokens, href }) {
         if (insideLink) return this.parser.parseInline(tokens)
         insideLink = true
         try {
           const text = this.parser.parseInline(tokens)
-          const ref = fileReference(href, true)
+          const ref = fileReference(href)
           if (ref) return fileButton(ref, { labelHtml: text })
-          // Marked also sends [label][reference] here. Only [label](url) is clickable.
-          if (!raw.endsWith(')') || !/^https?:\/\//i.test(href) || !text.trim()) return text
+          if (!/^https?:\/\//i.test(href) || !text.trim()) return text
           return '<a href="' + escape(href) + '" rel="noreferrer noopener">' + text + '</a>'
         } finally {
           insideLink = false
         }
       },
-      code({ lang, text }) {
-        const label = escape(lang?.split(/\s+/)[0] || '')
+      code({ lang = '', text, raw }) {
+        const ccg = /^ccg(?:[ \t]+|-)preview$/i.test(lang)
+        const label = ccg ? 'CCG preview' : escape(lang.split(/\s+/)[0])
         const lines = (text.match(/\n/g)?.length ?? 0) + 1
         const numbers = Array.from({ length: lines }, (_, i) => i + 1).join('\n')
-        return (
+        const snippet =
           '<div class="snippet"><div class="snippet-title"><span>' +
           label +
           '</span>' +
@@ -178,7 +170,8 @@ export function createParser(zh: boolean) {
           '</span><code class="syntax">' +
           escape(text) +
           '</code></pre></div>'
-        )
+        if (!(ccg || /^mermaid$/i.test(lang)) || !closedFence(raw)) return snippet
+        return '<div class="preview-block"><div class="preview-host"></div>' + snippet + '</div>'
       },
     },
   })
@@ -261,9 +254,10 @@ function formatMessage(text: string, lang: Lang): DocumentFragment {
         'data-file-path',
         'data-file-line',
         'data-image-alt',
+        'data-media-alt',
       ],
       // Drive letters can resemble URI schemes in inert paths and alt text.
-      ADD_URI_SAFE_ATTR: ['data-file-path', 'data-image-alt'],
+      ADD_URI_SAFE_ATTR: ['data-file-path', 'data-image-alt', 'data-media-alt'],
       ALLOW_DATA_ATTR: false,
     })
     if (clean) {
@@ -280,7 +274,7 @@ function formatMessage(text: string, lang: Lang): DocumentFragment {
   return fragment
 }
 
-// A later token can change earlier Markdown (tables and reference links).
+// A later token can change earlier Markdown (tables and incomplete links).
 // Parse the full message, but reconcile only the differences in its sanitized
 // DOM. In particular, a new paragraph must not tear down KaTeX or reset a
 // code block's scroll position, syntax highlighting or copy feedback.
@@ -304,10 +298,11 @@ function updateText(node: Text, text: string) {
 type Message = { lang: Lang; text: string; streaming?: boolean; cwd?: string }
 
 // Only inspect visible links in settled replies. Ambiguous paths need just
-// metadata. Inline images still require a bounded project-local read.
+// metadata. Automatic media reads stay in the current project.
 function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
   if (streaming || !cwd) return
   const slots = new Map<Element, ChildNode | null>()
+  const cards: ReturnType<typeof mount>[] = []
   for (const link of node.querySelectorAll<HTMLElement>('button.file-link[data-file-path]')) {
     const path = link.dataset.filePath
     if (!path || isDirectoryPath(path) || /^[\\/]/.test(path)) continue
@@ -315,7 +310,7 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
       slots.set(link, null)
       continue
     }
-    if (link.dataset.imageAlt === undefined) continue
+    if (link.dataset.imageAlt === undefined && link.dataset.mediaAlt === undefined) continue
     // A zero-size slot keeps asynchronously decoded images in document order,
     // after their paragraph (including any punctuation after the filename).
     const slot = document.createComment('')
@@ -338,6 +333,15 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
   }
   async function load(link: HTMLElement, slot: ChildNode) {
     const path = link.dataset.filePath!
+    if (cwd && link.dataset.mediaAlt !== undefined && inlineMediaPath(path)) {
+      const { default: MediaCard } = await import('../MediaCard.svelte')
+      if (!node.contains(slot)) return
+      const target = document.createElement('span')
+      slot.replaceWith(target)
+      slots.set(link, target)
+      cards.push(mount(MediaCard, { target, props: { cwd, path, description: link.dataset.mediaAlt } }))
+      return
+    }
     const src = await projectImage(cwd, path)
     if (!node.contains(slot) || !src) return
     const img = new Image()
@@ -370,6 +374,7 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
   for (const link of slots.keys()) observer.observe(link)
   return () => {
     observer.disconnect()
+    for (const card of cards) void unmount(card)
     slots.forEach((slot) => slot?.remove())
     slots.clear()
   }
@@ -378,6 +383,8 @@ function observeLinks(node: HTMLElement, { cwd, lang, streaming }: Message) {
 export function enhance(node: HTMLElement, options: Message) {
   const timers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>()
   const rendered = new WeakMap<HTMLElement, { source: string; language?: string }>()
+  type Preview = { source: string; ccg: boolean; lang: Lang; component?: ReturnType<typeof mount> }
+  const previews = new Map<HTMLElement, Preview>()
   let disposed = false
 
   function patch(parent: HTMLElement, clean: HTMLElement | DocumentFragment, depth = 0) {
@@ -395,7 +402,7 @@ export function enhance(node: HTMLElement, options: Message) {
       if (!old) parent.appendChild(child)
       else if (old instanceof Text && child instanceof Text) updateText(old, child.data)
       else if (old instanceof HTMLElement && child instanceof HTMLElement && sameElement(old, child)) {
-        if (old instanceof HTMLButtonElement && timers.has(old)) continue
+        if (previews.has(old) || (old instanceof HTMLButtonElement && timers.has(old))) continue
         const enriched = rendered.get(old)
         if (enriched) {
           const text = child.textContent || ''
@@ -421,6 +428,33 @@ export function enhance(node: HTMLElement, options: Message) {
       } else old.replaceWith(child)
     }
     while (parent.childNodes.length > next.length) parent.lastChild!.remove()
+  }
+  // The sanitized snippet remains the source of truth and copy target.
+  // Only replace a live preview if its own fence changed, not on every token.
+  function syncPreviews() {
+    for (const [host, view] of previews) {
+      if (!disposed && node.contains(host)) continue
+      if (view.component) void unmount(view.component)
+      previews.delete(host)
+    }
+    if (disposed) return
+    for (const host of node.querySelectorAll<HTMLElement>('.preview-host')) {
+      const snippet = host.nextElementSibling
+      const source = snippet?.querySelector('code')?.textContent ?? ''
+      const ccg = snippet?.querySelector('span')?.textContent === 'CCG preview'
+      const { lang } = options
+      const old = previews.get(host)
+      if (old?.source === source && old.ccg === ccg && old.lang === lang) continue
+      if (old?.component) void unmount(old.component)
+      const view: Preview = { source, ccg, lang }
+      previews.set(host, view)
+      void import('./Preview.svelte')
+        .then(({ default: Preview }) => {
+          if (previews.get(host) === view)
+            view.component = mount(Preview, { target: host, props: { source, ccg, zh: lang === 'zh' } })
+        })
+        .catch(() => {}) // Leave the snippet visible if the optional renderer fails.
+    }
   }
   async function activate(e: MouseEvent) {
     if (!(e.target instanceof Element)) return
@@ -488,7 +522,10 @@ export function enhance(node: HTMLElement, options: Message) {
       const pending = pendingCode(snippet)
       if (!pending) continue
       const { code, source, language } = pending
-      const clean = await highlightCode(source, language)
+      const clean = await highlightCode(
+        source,
+        language === 'CCG preview' && source.trimStart().startsWith('{') ? 'json' : language,
+      )
       if (disposed) return
       if (
         !node.contains(code) ||
@@ -507,6 +544,7 @@ export function enhance(node: HTMLElement, options: Message) {
     const reveal = append ? (motion ??= proseMotion(node)).prepare(clean) : undefined
     patch(node, clean)
     reveal?.()
+    syncPreviews()
     const formulas = Array.from(node.querySelectorAll<HTMLElement>('.tex-block,.tex-inline')).filter(
       (formula) => !rendered.has(formula),
     )
@@ -553,6 +591,7 @@ export function enhance(node: HTMLElement, options: Message) {
     },
     destroy() {
       disposed = true
+      syncPreviews()
       clearLinks?.()
       motion?.destroy()
       node.removeEventListener('click', activate)

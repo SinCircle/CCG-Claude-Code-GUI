@@ -679,7 +679,7 @@
         area.scrollHeight > parseFloat(getComputedStyle(area).lineHeight) * 1.85)
     )
       return
-    const previous = recall.move(up ? 'up' : 'down', $state.snapshot(app.draft), app.events)
+    const previous = recall.move(up ? 'up' : 'down', $state.snapshot(app.draft), app.inputEvents)
     if (previous || recall.active) e.preventDefault()
     if (!previous) return
     word = menu = ''
@@ -1332,15 +1332,13 @@
   }
   .bar .mode {
     color: var(--muted);
+    flex-shrink: 0;
   }
   .bar .highRisk {
     color: var(--accent-text);
   }
-  .bar .model {
-    max-width: 46%;
-    gap: 5px;
-  }
   .bar .effort {
+    flex: none;
     color: var(--subtle);
   }
   .usage {
@@ -1494,11 +1492,8 @@
     .bar button {
       padding: 0 4px;
     }
-    .bar .model {
-      max-width: 49%;
-    }
     .bar .mode {
-      max-width: 32%;
+      flex-shrink: 1;
     }
     .bar .send {
       margin-left: 1px;

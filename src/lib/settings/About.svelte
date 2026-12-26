@@ -10,6 +10,7 @@
   const github = `https://github.com/${repo}`
   const issue = `${github}/issues/new?body=${encodeURIComponent(`CCG v${version}\n\n`)}`
   let linkFailed = $state(false)
+  let showChanges = $state(false)
 
   async function open(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     linkFailed = false
@@ -36,6 +37,18 @@
     <span class="app-version">v{version}</span>
   </div>
   <SetupRow />
+  <details class="changelog" bind:open={showChanges}>
+    <summary><ChevronRight size={14} />{t('更新日志', 'Changelog')}</summary>
+    {#if showChanges}
+      {#await import('./Changelog.svelte')}
+        <RunIcon state="running" label={t('正在读取', 'Loading')} />
+      {:then entry}
+        <entry.default />
+      {:catch}
+        <p>{t('无法读取更新日志。', 'Unable to load the changelog.')}</p>
+      {/await}
+    {/if}
+  </details>
   <details
     class="notices"
     ontoggle={(e) => {
@@ -108,12 +121,12 @@
     font-variant-numeric: tabular-nums;
     user-select: text;
   }
-  .notices {
+  details {
     margin-inline: var(--inset);
     padding: 9px 0;
     border-top: 1px solid var(--line);
   }
-  .notices summary {
+  summary {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -122,13 +135,18 @@
     font-size: 13px;
     color: var(--muted);
   }
-  .notices summary:hover {
+  summary:is(:hover, :focus-visible) {
     color: var(--ink);
   }
-  .notices summary :global(svg) {
+  summary:focus-visible {
+    outline: 1px solid var(--muted);
+    outline-offset: 2px;
+    border-radius: 5px;
+  }
+  summary :global(svg) {
     transition: rotate 180ms var(--ease-out);
   }
-  .notices[open] summary :global(svg) {
+  details[open] summary :global(svg) {
     rotate: 90deg;
   }
   .notices pre {

@@ -11,13 +11,13 @@ import {
 } from './historyPreferences'
 import { promptLabel } from './mentions'
 import { forgetImageNames, imageNames, imagePaths, rememberImageNames } from './imageNames'
-import { documentAction, type Preview } from './documentTypes'
+import { documentAction, mediaKind, type Preview } from './documentTypes'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open, confirm } from '@tauri-apps/plugin-dialog'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { tick } from 'svelte'
-import { SvelteSet } from 'svelte/reactivity'
+import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { afterDisclosure } from './motion'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
@@ -31,6 +31,7 @@ import {
   type AgentFile,
 } from './agents'
 import { restoreTaskProgress } from './taskState'
+import { shellCommand } from './taskTime'
 import { sessionActivity } from './activity'
 import { activeJobSection, JobIndex } from './jobs'
 import { contextUsage } from './context'
@@ -90,6 +91,7 @@ export function documentError(reason: unknown) {
     case 'directory':
       return t('这是一个文件夹。', 'This is a folder.')
     case 'binary':
+    case 'invalid_media':
       return t('此文件格式暂不支持预览。', 'Preview is unavailable for this format.')
     default:
       return t('无法读取文件。', 'Unable to read this file.')
@@ -412,7 +414,11 @@ class Workspace {
   }
   private indexedSessions = $derived.by(() => {
     const local = [this, ...parked]
-      .filter((w) => w.cwd && (w.title || w.historyDraft || w.hasActivity() || w.sideHistory.length))
+      .filter(
+        (w) =>
+          w.cwd &&
+          (w.title || w.historyDraft || w.hasActivity() || w.sideHistory.length || w.sideFailed),
+      )
       .map((w) => ({
         id: w.rowId,
         cwd: w.cwd,
@@ -444,12 +450,18 @@ class Workspace {
   settingsPage: 'general' | 'prompts' = 'general'
   private sessionError = $state('')
   private fileHint = $state('')
+  private fileHintTimer?: number
+  private clearFileHint() {
+    clearTimeout(this.fileHintTimer)
+    this.fileHintTimer = undefined
+    this.fileHint = ''
+  }
   get error() {
     return this.sessionError || this.fileHint
   }
   set error(message: string) {
     this.sessionError = message
-    this.fileHint = ''
+    this.clearFileHint()
   }
   setupHint = $state(false)
   key = $state(0)
@@ -544,6 +556,7 @@ class Workspace {
   caps = $state.raw<any>({})
   draft = $state<Prompt>({ text: '', files: [] })
   editing = $state.raw<{ id: string; previous: Prompt; scrollTop: number } | null>(null)
+  private failedPrompt = $state.raw<{ id: string; prompt: Prompt; rewound?: boolean } | null>(null)
   queue = $state.raw<Prompt[]>([])
   usage = $state.raw<any>({})
   context = $state.raw<any>(null)
@@ -581,19 +594,39 @@ class Workspace {
     return preview
   }
   private documentFailure(reason: unknown, message = documentError(reason)) {
-    // A stale file link needs feedback, but doesn't require attention in history.
-    if (reason === 'not_found') this.fileHint = message
-    else this.fail(message)
+    if (reason !== 'not_found') return this.fail(message)
+    if (this.sessionError) return
+    // Restart even for identical messages. Only the transient hint may expire.
+    this.clearFileHint()
+    this.fileHint = message
+    this.fileHintTimer = window.setTimeout(() => this.clearFileHint(), 2000)
   }
-  async openDocument(path: string, line?: number) {
+  async openDocument(
+    path: string,
+    line?: number,
+    viewer?: {
+      image: (file: Preview, current: () => boolean) => Promise<void>
+      media: (cwd: string, path: string, current: () => boolean) => Promise<void>
+    },
+  ) {
     const initial = documentAction(path)
     if (initial === 'directory') return this.openDirectory(path)
-    if (initial === 'open') return this.openExternal(path)
+    const playable = viewer && mediaKind(path)
+    if (initial === 'open' && !playable) return this.openExternal(path)
     const seq = ++this.documentSeq
     const cwd = this.cwd
+    const current = () => seq === this.documentSeq && this === active && cwd === this.cwd
     try {
+      if (playable) {
+        await viewer.media(cwd, path, current)
+        return
+      }
       const preview = await invoke<Preview>('preview_document', { path, cwd })
-      if (seq !== this.documentSeq || this !== active || cwd !== this.cwd) return
+      if (!current()) return
+      if (viewer && preview.kind === 'image') {
+        await viewer.image(preview, current)
+        return
+      }
       const action = documentAction(path, preview.kind)
       if (action === 'directory') return this.openDirectory(path)
       if (action === 'reveal') return this.revealDocument(path)
@@ -601,7 +634,9 @@ class Workspace {
       this.selection = { path: preview.path, line, initial: preview }
       this.side = 'document'
     } catch (reason) {
-      if (seq !== this.documentSeq || this !== active) return
+      if (!current()) return
+      if (playable && reason === 'directory') return this.openDirectory(path)
+      if (playable) return this.documentFailure(reason)
       if (reason === 'read_failed' || reason === 'access_denied') return this.revealDocument(path)
       this.documentFailure(reason)
     }
@@ -685,6 +720,7 @@ class Workspace {
   sidePending = $state('')
   sideStarted = $state<number>()
   sideError = $state('')
+  sideFailed = $state('')
   private sideRetryEvent = $state.raw<any>(null)
   sideRetry = $derived(this.sideRetryEvent ? retryReason(this.sideRetryEvent, this.lang) : '')
   private sideId = ''
@@ -702,6 +738,13 @@ class Workspace {
   private forkSource = ''
   private resumeAt = ''
   private outgoing = new Map<string, Prompt>()
+  // Track placement from submission, even when the CLI's "queued" receipt
+  // arrives after the local send promise. Only that receipt drives the pulse.
+  private pendingSteers = new SvelteMap<string, ReturnType<typeof messageFor> | null>()
+  waitingSteers = $derived([...this.pendingSteers.values()].filter((event) => event !== null))
+  get inputEvents() {
+    return this.waitingSteers.length ? this.events.concat(this.waitingSteers) : this.events
+  }
   // Claude Code can accept an input long before it starts processing it.
   // Keep this distinct from the editable, unsent queue in the composer.
   readonly queuedInputs = new SvelteSet<string>()
@@ -1220,6 +1263,7 @@ class Workspace {
           if (seq !== this.launchSeq || active !== this) return
           next.events = restoreTaskProgress(events).concat(next.events)
           next.checkpoints = next.checkpointList(next.events)
+          next.restoreFailure()
         }
       }
       // Store the leaving workspace's own record. A pending choice can still
@@ -1237,6 +1281,7 @@ class Workspace {
           this.naming ||
           this.occupied() ||
           this.sideHistory.length ||
+          this.sideFailed ||
           this.fork)
       parked = parked.filter((w) => w !== next)
       if (keep) {
@@ -1246,6 +1291,7 @@ class Workspace {
       } else void this.disconnect()
       clearTimeout(next.idleTimer)
       ++this.documentSeq
+      this.clearFileHint()
       delete this.selection.initial
       if (this.panel === 'settings') this.panel = ''
       active = next
@@ -1370,16 +1416,30 @@ class Workspace {
     this.buf.push(msg)
     if (!this.scheduled) this.scheduled = window.setTimeout(() => this.flush(), 30)
   }
+  private startSteer(id: string) {
+    this.queuedInputs.delete(id)
+    const event = this.pendingSteers.get(id)
+    if (!this.pendingSteers.delete(id)) return false
+    // A preceding reply was provisional while this input was waiting.
+    // A merged result can take the input without a fresh message_start.
+    this.interimReply = false
+    if (event) this.append(event)
+    return !!event
+  }
+  private finishSteers() {
+    for (const id of this.pendingSteers.keys()) this.startSteer(id)
+  }
   note(text: string) {
     this.append({ type: 'ccg_notice', text })
   }
-  async disconnect() {
+  async disconnect(sideError = '') {
     this.titleSeed = ''
     this.naming = false
     const generation = this.generation
     connections.delete(generation)
     this.generation = ++sequence
     this.outgoing.clear()
+    this.finishSteers()
     this.queuedInputs.clear()
     this.pendingImageNames.clear()
     this.flush()
@@ -1403,10 +1463,12 @@ class Workspace {
     this.awaitingFollowUp = false
     this.interimReply = false
     if (this.sidePending) {
-      this.sideDraft ||= this.sidePending
-      this.publishDraft()
+      this.sideFailed = this.sidePending
+      this.sideError = sideError || t('侧聊连接已断开。', 'Side chat disconnected.')
+      this.sideRetryEvent = null
       this.sidePending = ''
       this.sideId = ''
+      this.notifyTab('question')
     }
     this.busy = false
     this.retryEvent = null
@@ -1757,6 +1819,7 @@ class Workspace {
     this.sideDraft = ''
     this.publishDraft()
     this.sideError = ''
+    this.sideFailed = ''
     this.sidePending = ''
     this.sideId = ''
     this.sideRetryEvent = null
@@ -1773,7 +1836,14 @@ class Workspace {
     if (this.canReloadPrompts) void this.reloadPrompts()
     void this.connect(() => void this.runSide(text))
   }
-  private async runSide(question: string) {
+  retrySide() {
+    const question = this.sideFailed
+    if (!question || this.sidePending || this.status === 'starting') return
+    void this.connect(() => {
+      if (this.sideFailed === question) void this.runSide(question, true)
+    })
+  }
+  private async runSide(question: string, retry = false) {
     if (this.sidePending) return
     this.sideError = ''
     if (!this.caps.capabilities?.includes('side_question_message_v1')) {
@@ -1784,11 +1854,12 @@ class Workspace {
       return
     }
     const id = newId()
+    this.sideFailed = ''
     this.sideId = id
     this.sideRetryEvent = null
     this.sideStarted = Date.now()
     this.sidePending = question
-    if (this.sideDraft.trim() === question) this.sideDraft = ''
+    if (!retry && this.sideDraft.trim() === question) this.sideDraft = ''
     this.publishDraft()
     try {
       const r = await this.control(
@@ -1797,16 +1868,18 @@ class Workspace {
         300000,
       )
       if (this.sideId !== id) return
-      if (typeof r?.response !== 'string' || !r.response.trim()) throw new Error()
+      if (typeof r?.response !== 'string' || !r.response.trim()) throw r?.error || new Error()
+      // The CLI can return a successful control receipt for a synthetic
+      // "(API error: ...)" reply. Only actual answers belong in side history.
+      if (r.synthetic) throw new Error(r.response.trim().replace(/^\(([\s\S]*)\)$/, '$1'))
       this.sideHistory = [...this.sideHistory, { question, response: r.response }]
-    } catch {
+    } catch (error) {
       if (this.sideId !== id) return
-      this.sideError = t(
-        'Claude Code 未能回答这个侧问，请稍后重试。',
-        'Claude Code could not answer this side question. Try again later.',
-      )
-      this.sideDraft ||= question
-      this.publishDraft()
+      this.sideFailed = question
+      this.sideError =
+        failureDetail({ error }) ||
+        (this.sideRetryEvent && retryCause(this.sideRetryEvent, this.lang)) ||
+        t('Claude Code 未能回答这个侧问。', 'Claude Code could not answer this side question.')
     } finally {
       if (this.sideId === id) {
         this.notifyTab('question')
@@ -1819,13 +1892,13 @@ class Workspace {
     }
   }
   async submit(queue = false) {
-    if (this.removing) return
+    if (this.removing || this.rewindPending) return
     const prompt = $state.snapshot(this.draft)
     if (!prompt.text.trim() && !prompt.files.length) return
     if (this.canReloadPrompts) void this.reloadPrompts()
     if (this.editing) {
       const edit = this.editing
-      if (this.connectingSend || this.configuring || this.rewindPending) return
+      if (this.connectingSend || this.configuring) return
       if (!this.canRewind()) return
       this.connectingSend = true
       await this.connect(() => {
@@ -1866,7 +1939,66 @@ class Workspace {
       void this.turn(prompt)
     })
   }
-  async turn(prompt: Prompt, steer = false) {
+  // A failed turn is already in the transcript. It must never be inserted
+  // into the user's next draft or the automatically drained send queue.
+  private restoreFailure() {
+    this.failedPrompt = null
+    const id = this.checkpoints.at(-1)?.id
+    if (!id) return
+    const last = this.events.findLast(
+      (m) => mainTurnEvent(m) && ['assistant', 'user', 'result'].includes(m.type),
+    )
+    if (!turnFailed(last)) return
+    const original = this.events.findLast((m) => m.type === 'user' && m.uuid === id)
+    if (original) this.failedPrompt = { id, prompt: editablePrompt(original, this.lang) }
+  }
+  get hasFailedPrompt() {
+    return !!this.failedPrompt && this.failedPrompt.id === this.checkpoints.at(-1)?.id
+  }
+  get canRetry() {
+    return (
+      this.hasFailedPrompt &&
+      !this.busy &&
+      !this.stopping &&
+      !this.connectingSend &&
+      !this.rewindPending &&
+      !this.configuring &&
+      !this.editing &&
+      !this.removing &&
+      !this.sidePending &&
+      !this.fork &&
+      !this.hasTasks() &&
+      this.view === 'chat'
+    )
+  }
+  async retryFailed() {
+    const failed = this.failedPrompt
+    if (!failed || !this.canRetry) return
+    if (this.status !== 'ready') {
+      this.connectingSend = true
+      await this.connect(() => {
+        this.connectingSend = false
+        if (failed === this.failedPrompt) void this.retryFailed()
+      })
+      return
+    }
+    const generation = this.generation
+    this.rewindPending = true
+    try {
+      // The CLI keeps the failed input in context. Rewind the conversation
+      // only, and leave the original bubble in place until delivery succeeds.
+      if (!failed.rewound) await this.rewindLatest(failed.id)
+      if (generation !== this.generation || this.failedPrompt !== failed) return
+      failed.rewound = true
+      await this.turn(failed.prompt, false, failed.id)
+    } catch (e) {
+      if (generation === this.generation)
+        this.fail(failureDetail({ error: e }) || failureLabel('', this.lang))
+    } finally {
+      this.rewindPending = false
+    }
+  }
+  async turn(prompt: Prompt, steer = false, replaceId?: string) {
     this.retriedIdleExit = false
     this.publishDraft()
     this.error = ''
@@ -1893,9 +2025,16 @@ class Workspace {
         this.titleSeed = promptLabel(prompt.text).trim().slice(0, 1000)
     }
     this.outgoing.set(uuid, prompt)
+    if (steer) this.pendingSteers.set(uuid, null)
     try {
       await this.send(message)
       if (generation !== this.generation) return
+      if (replaceId) {
+        const index = this.events.findLastIndex((m) => m.type === 'user' && m.uuid === replaceId)
+        if (index >= 0) this.events = this.events.slice(0, index)
+        this.checkpoints = this.checkpoints.slice(0, -1)
+      }
+      this.failedPrompt = null
       this.sentPrompt = true
       setArchived(this.id, false)
       const names = imageNames(prompt.files)
@@ -1909,7 +2048,10 @@ class Workspace {
         if (this.id && !this.fork) rememberImageNames(this.id, uuid, ccgImageNames)
         else this.pendingImageNames.set(uuid, ccgImageNames)
       }
-      this.append(event)
+      // Don't split an active tool group until the CLI consumes this prompt.
+      // A start frame can arrive before send() resolves.
+      if (this.pendingSteers.has(uuid)) this.pendingSteers.set(uuid, event)
+      else this.append(event)
       this.flush()
       this.checkpoints = [
         ...this.checkpoints,
@@ -1924,15 +2066,16 @@ class Workspace {
       this.fail(e)
       if (steer) {
         this.outgoing.delete(uuid)
+        this.pendingSteers.delete(uuid)
         this.queuedInputs.delete(uuid)
         this.recover([prompt])
         return
       }
-      this.recover()
+      if (!replaceId) this.recover([prompt])
       await this.disconnect()
     }
   }
-  private recover(prompts = [...this.outgoing.values()]) {
+  private recover(prompts: Prompt[]) {
     if (prompts.length && !this.draft.text && !this.draft.files.length) this.draft = prompts.shift()!
     if (prompts.length) this.queue = [...prompts, ...this.queue]
     this.publishDraft()
@@ -1980,6 +2123,12 @@ class Workspace {
   ) {
     try {
       await this.send(respond(req, allow, answers, reason, remember))
+      const { tool_name, tool_use_id } = req.request
+      if (tool_use_id && shellCommand(tool_name)) {
+        // Start after approval, before the live command title becomes visible again.
+        this.append({ type: 'ccg_command_decision', tool_use_id, allow, ccgReceivedAt: Date.now() })
+        this.flush()
+      }
       this.approvals = this.approvals.filter((q) => q.request_id !== req.request_id)
     } catch (e) {
       this.fail(e)
@@ -2015,7 +2164,7 @@ class Workspace {
       const id = m.command_uuid
       if (!main || !this.outgoing.has(id)) return
       if (m.state === 'queued') this.queuedInputs.add(id)
-      else this.queuedInputs.delete(id)
+      else if (this.startSteer(id)) this.flush()
       return
     }
     if (m.type === 'result' && !main) return
@@ -2134,17 +2283,27 @@ class Workspace {
         return
       }
       const interrupted = !this.stopping && (this.running || this.connectingSend)
+      const sideOnly = this.sidePending && !this.busy && !this.connectingSend && !this.hasTasks()
+      this.finishSteers()
       if (this.stopping) this.note(t('已中断', 'Interrupted'))
-      else {
+      else if (!sideOnly) {
         const last = this.buf.at(-1) ?? this.events.at(-1)
         const afterFailure = m.error && last?.type === 'result' && turnFailed(last)
         if ((interrupted || afterFailure) && this.view === 'chat')
           this.append({ ...m, ccgRetryCause: this.retryEvent && retryCause(this.retryEvent, this.lang) })
         else if (m.error || interrupted || this.status === 'starting')
           this.fail(failureDetail(m) || failureLabel(m.type, this.lang))
-        this.recover()
+        const id = this.checkpoints.at(-1)?.id
+        const prompt = id && this.outgoing.get(id)
+        if (id && prompt) this.failedPrompt = { id, prompt }
+        // Only undelivered input has no bubble from which it can be retried.
+        const unsent = [...this.outgoing].filter(
+          ([key, input]) =>
+            input !== this.failedPrompt?.prompt && !this.checkpoints.some((c) => c.id === key),
+        )
+        if (unsent.length) this.recover(unsent.map(([, input]) => input))
       }
-      void this.disconnect()
+      void this.disconnect(sideOnly ? failureDetail(m) : '')
       if (interrupted) this.report('action')
       return
     }
@@ -2205,14 +2364,17 @@ class Workspace {
       if (
         !turnFailed(m) &&
         last?.type === 'assistant' &&
-        !last.parent_tool_use_id &&
+        mainTurnEvent(last) &&
         turnFailed(last) &&
         (!m.result || failureDetail(m) === failureDetail(last))
       )
         m = { ...m, is_error: true }
       // A receipt closes the preceding output, even when it came from an
       // autonomous turn. Only its own prompts can become editable or retryable.
+      const id = this.checkpoints.at(-1)?.id
+      const prompt = id && this.outgoing.get(id)
       const answered = takeAnswered(this.outgoing, m)
+      for (const id of this.pendingSteers.keys()) if (!this.outgoing.has(id)) this.startSteer(id)
       for (const id of this.queuedInputs) if (!this.outgoing.has(id)) this.queuedInputs.delete(id)
       const wasBusy = this.busy
       const stopped = this.stopping
@@ -2247,7 +2409,9 @@ class Workspace {
       void this.refreshContext()
       this.activity = ''
       this.approvals = []
-      if (failed && !stopped) this.recover(answered)
+      if (failed && !stopped && id && prompt && answered.includes(prompt)) {
+        this.failedPrompt = { id, prompt }
+      } else if (wasBusy || !failed) this.failedPrompt = null
       if (stopped) this.acknowledge()
       else if (wasBusy) {
         if (failed) this.report('action')
@@ -2291,8 +2455,19 @@ class Workspace {
       ['user', 'assistant', 'stream_event', 'system', 'tool_progress', 'tool_use_summary'].includes(
         m.type,
       )
-    )
-      this.append(m.type === 'user' && !m.timestamp ? { ...m, ccgReceivedAt: Date.now() } : m)
+    ) {
+      // Stamp untimed calls on arrival, even in an inactive session. Reopening
+      // its timeline should never restart a command's clock.
+      const timed =
+        m.type === 'user' ||
+        m.type === 'assistant' ||
+        m.type === 'tool_progress' ||
+        m.event?.type === 'content_block_stop' ||
+        m.subtype === 'task_started'
+      this.append(
+        timed && !m.timestamp && m.ccgReceivedAt == null ? { ...m, ccgReceivedAt: Date.now() } : m,
+      )
+    }
   }
   private canRewind() {
     if (
@@ -2363,6 +2538,17 @@ class Workspace {
       })
     } else this.panel = 'rewind'
   }
+  private async rewindLatest(id: string) {
+    const response = await this.control({ subtype: 'rewind_conversation', target_message_uuid: id })
+    if (!response?.rewound)
+      throw new Error(
+        response?.reason === 'turn_running'
+          ? t('当前请求尚未结束，请稍后重试。', 'Wait for the current turn to finish.')
+          : response?.error ||
+              t('Claude Code 无法回退到此处。', 'Claude Code could not rewind to this point.'),
+      )
+    return response
+  }
   async rewindConversation(id: string, replacement?: Prompt) {
     this.flush()
     const index = this.events.findIndex((m) => m.type === 'user' && m.uuid === id)
@@ -2390,21 +2576,12 @@ class Workspace {
       this.title = first ? '' : this.title + t(' · 分支', ' · Branch')
       this.events = first ? [] : previous
     } else {
-      const response = await this.control({ subtype: 'rewind_conversation', target_message_uuid: id })
-      if (!response?.rewound)
-        throw new Error(
-          response?.reason === 'turn_running'
-            ? t(
-                '当前请求尚未结束，请稍后再编辑。',
-                'Wait for the current turn to finish before editing.',
-              )
-            : response?.error ||
-                t('Claude Code 无法回退到此处。', 'Claude Code could not rewind to this point.'),
-        )
+      const response = await this.rewindLatest(id)
       // CLI prefill is text-only. The original multimodal blocks keep their positions.
       if (!prefill.files.length) prefill.text = response.prefillText ?? prefill.text
       this.events = previous
     }
+    this.failedPrompt = null
     this.checkpoints = this.checkpointList(this.events)
     this.draft = replacement ?? prefill
     if (!replacement) this.publishDraft()
@@ -2473,6 +2650,7 @@ class Workspace {
         this.identifySession(this.nativeId)
         this.events = restoreTaskProgress(events)
         this.checkpoints = this.checkpointList(events)
+        this.restoreFailure()
         this.key = ++viewKey
       }
     } catch (e) {

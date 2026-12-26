@@ -163,9 +163,37 @@ try {
   const closed = () => settings.locator('dialog').waitFor({ state: 'detached' })
   const fixture = () => page.evaluate(() => window.fixture)
   const rules = (text) => {
+    assert.equal(text.split('<!-- CCG:START -->').length, 2)
+    assert.equal(text.split('<!-- CCG:END -->').length, 2)
     const block = text.match(/<!-- CCG:START -->([\s\S]+?)<!-- CCG:END -->/)
     assert.ok(block, 'Missing CCG rules block')
-    return block[1]
+    const rules = block[1].trim()
+    assert.ok(rules.includes('`CCG preview`') && rules.includes('`mermaid`'))
+    const chart = JSON.parse(rules.match(/`(\{"type":"bar".*?\})`/)?.[1])
+    assert.equal(chart.labels.length, chart.values.length)
+    return rules
+  }
+  // The examples in the prompt should remain usable in ordinary prose.
+  const checkCitation = async (rules, lang) => {
+    const sample = rules.match(/`(\[[^\]]+\]\(<[^>]+:23>\))`/)
+    assert.ok(sample, 'Missing source line example')
+    const ref = await page.evaluate(
+      async ([sample, lang]) => {
+        const { createParser } = await import('/src/lib/fold/markdown.ts')
+        const parser = createParser(lang === 'zh')
+        const prose = lang === 'zh' ? '改动集中在' + sample + '。' : 'See the ' + sample + '.'
+        const doc = new DOMParser().parseFromString(parser.parse(prose), 'text/html')
+        const link = doc.querySelector('p > button.file-link')
+        return link && [link.textContent, link.dataset.filePath, link.dataset.fileLine]
+      },
+      [sample[1], lang],
+    )
+    assert.deepEqual(
+      ref,
+      lang === 'zh'
+        ? ['重试逻辑', 'D:/项目/retry.ts', '23']
+        : ['Retry logic', 'D:/Project/retry.ts', '23'],
+    )
   }
   const screenshot = async (name, surface = dialog) => {
     if (!process.env.CCG_SCREENSHOTS) return
@@ -453,7 +481,20 @@ try {
   const [prompt] = copies
   assert.equal(prompt, preview)
   assert.ok(prompt.includes(config + '\\CLAUDE.md'))
-  assert.match(rules(prompt), /every user message.*before continuing.*lack context/)
+  assert.match(prompt, /replace only the old standard rules.*Keep custom additions/)
+  const enRules = rules(prompt)
+  assert.match(
+    enRules,
+    /each subagent, background task or workflow.*Before every update or final answer.*list.*latest status/,
+  )
+  assert.match(enRules, /unfinished or its result unread.*progress only.*keep working or wait/)
+  assert.match(enRules, /every user message.*before continuing.*lack context/)
+  assert.match(enRules, /a sentence or two.*what changed/)
+  assert.match(enRules, /Lead the final answer.*stand on its own.*observations from inferences/)
+  assert.match(enRules, /lists for parallel points.*tables for comparisons/)
+  assert.match(enRules, /in the sentence it supports.*material you checked.*attribute/)
+  assert.ok(enRules.includes('[Label](<absolute path>)'))
+  await checkCitation(enRules, 'en')
   assert.ok(!prompt.includes(project))
   assert.equal(await editor.inputValue(), draft)
 
@@ -516,7 +557,17 @@ try {
   await screenshot('instructions-zh-narrow')
   const zh = await dialog.locator('pre').textContent()
   assert.ok(zh.includes(config + '\\CLAUDE.md'))
-  assert.match(rules(zh), /每次收到用户消息.*再继续.*缺少背景/)
+  assert.match(zh, /只在块内.*替换旧版通用规则.*保留自定义内容/)
+  const zhRules = rules(zh)
+  assert.match(zhRules, /子代理、后台任务或工作流.*每次汇报前.*派出记录逐项核对/)
+  assert.match(zhRules, /有一项未完成或结果未读.*只报进度.*继续工作或等待/)
+  assert.match(zhRules, /每次收到用户消息.*再继续.*缺少背景/)
+  assert.match(zhRules, /一两句.*新进展/)
+  assert.match(zhRules, /最终答复先给结论.*单看这条.*实测和推断/)
+  assert.match(zhRules, /并列要点用列表.*横向对比用小表/)
+  assert.match(zhRules, /句中的链接.*只引核对过的材料.*注明出处/)
+  assert.ok(zhRules.includes('[名称](<绝对路径>)'))
+  await checkCitation(zhRules, 'zh')
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await action('帮我处理').click()
   await page.waitForFunction(() => window.fixture.turns.length === 2)

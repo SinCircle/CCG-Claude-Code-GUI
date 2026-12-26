@@ -57,13 +57,13 @@ export class StreamProgress {
   // The label and elapsed time share one clock, only while the turn is visible.
   // Wake at the exact phase boundary even when it falls between display ticks.
   private refresh?: () => void
-  readonly clock = readable(this.timing(0), (set) => {
+  readonly clock = readable({ ...this.timing(0), now: 0 }, (set) => {
     let timer: number
     const refresh = () => {
       clearTimeout(timer)
       const now = Date.now()
       const sample = this.timing(now)
-      set(sample)
+      set({ ...sample, now })
       if (document.hidden) return
       const next = Math.min(
         now + 500,

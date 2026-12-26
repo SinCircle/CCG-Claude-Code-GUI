@@ -62,30 +62,43 @@ try {
   const category = (id) => bar.locator('.categories button[data-category="' + id + '"]')
   // Include the per-task visibility delay, then inspect painted frames, not just final DOM.
   async function change(action, motion = 'animate') {
-    const heights = await page.evaluate(async (action) => {
-      const height = () => document.querySelector('.activity-bar')?.getBoundingClientRect().height ?? 0
-      const frames = [height()]
+    const sizes = await page.evaluate(async (action) => {
+      const size = () => {
+        const bar = document.querySelector('.activity-bar')
+        if (action.event)
+          return bar?.querySelector('[data-category="goal"]')?.getBoundingClientRect().width ?? 0
+        return bar?.getBoundingClientRect().height ?? 0
+      }
+      const frames = [size()]
       const start = performance.now()
       if (typeof action === 'string')
         document
           .querySelector('.activity-bar .categories button[data-category="' + action + '"]')
           .click()
-      else window.updateActivity(action)
+      else if (Array.isArray(action)) window.updateActivity(action)
+      else {
+        const { app } = (await import('/src/lib/session.svelte.ts')).ui
+        if (action.event) app.consume(action.event)
+        else app.events = action.events
+      }
       while (performance.now() - start < 560) {
         await new Promise(requestAnimationFrame)
-        frames.push(height())
+        frames.push(size())
       }
       return frames
     }, action)
     if (motion === 'steady') {
-      assert.ok(Math.max(...heights) - Math.min(...heights) < 1, 'Hidden activity moved the panel')
+      assert.ok(Math.max(...sizes) - Math.min(...sizes) < 1, 'Hidden activity moved the panel')
       return
     }
     if (motion === 'settle') return
-    const lo = Math.min(heights[0], heights.at(-1))
-    const hi = Math.max(heights[0], heights.at(-1))
-    const middle = heights.filter((h) => h > lo + 0.5 && h < hi - 0.5).map(Math.round)
-    assert.ok(new Set(middle).size >= 2, 'Missing motion for ' + action + ': ' + heights.map(Math.round))
+    const lo = Math.min(sizes[0], sizes.at(-1))
+    const hi = Math.max(sizes[0], sizes.at(-1))
+    const middle = sizes.filter((s) => s > lo + 0.5 && s < hi - 0.5).map(Math.round)
+    assert.ok(
+      new Set(middle).size >= 2,
+      'Missing motion for ' + JSON.stringify(action) + ': ' + sizes.map(Math.round),
+    )
   }
   async function check(id, count = 0) {
     const state = await bar.evaluate((root) => {
@@ -207,11 +220,38 @@ try {
   await change([0, 0])
   assert.equal(await bar.count(), 0)
 
-  // The local /goal receipt belongs in the same disclosure as the other
-  // activity. A long title must give the other categories room to fit.
+  // Entering a chat with a goal already set must animate the whole bar.
+  // A later goal alongside other categories animates only its own width.
   const goal = category('goal')
   const condition = '完善世界观，补充角色和场景。'.repeat(12)
+  const setGoal = { type: 'active_goal', value: { condition } }
+  const clearGoal = { type: 'active_goal', value: null }
+  async function goalHeader(name) {
+    assert.equal(await goal.innerText(), name)
+    assert.equal(await goal.getAttribute('aria-label'), name)
+    assert.equal(await goal.getAttribute('title'), name)
+    assert.equal(await goal.getAttribute('aria-expanded'), 'false')
+    assert.equal(await bar.locator('.goal-body').count(), 0)
+  }
   await page.setViewportSize({ width: 420, height: 650 })
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.setLang('zh')
+    // Drop the metrics fixtures so a transcript change cannot revive them as jobs.
+    app.tasks = {}
+    app.events = []
+  })
+  await page.locator('.thread').waitFor({ state: 'detached' })
+  await change({ events: [{ type: 'user', message: { content: '继续' } }, setGoal] })
+  await goalHeader('目标')
+  await change('goal')
+  assert.equal(await bar.locator('.goal-body').innerText(), condition)
+  await change('goal')
+  await goalHeader('目标')
+  await change({ events: [clearGoal] })
+  assert.equal(await bar.count(), 0)
+
+  // Synthetic /goal receipts must not repeat the prompt in the header.
   await page.evaluate(async (condition) => {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
     app.events = [{ type: 'user', message: { content: '/goal ' + condition } }]
@@ -224,7 +264,7 @@ try {
   assert.equal(await page.locator('.timeline .prompt').innerText(), '/goal ' + condition)
   assert.doesNotMatch(await page.locator('.timeline').innerText(), /Goal set:/)
   await change([2, 3, 'en', true], 'settle')
-  assert.equal(await goal.getAttribute('aria-label'), 'Goal ' + condition)
+  await goalHeader('Goal')
   assert.ok(
     await bar
       .locator('.category')
@@ -235,11 +275,11 @@ try {
   assert.equal(await bar.locator('.goal-body').innerText(), condition)
   await change('agents', 'settle')
   await check('agents', 2)
-  assert.equal(await bar.locator('.goal-body').count(), 0)
-  await page.evaluate(async () => {
+  await goalHeader('Goal')
+  await page.evaluate(async (clear) => {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
-    app.consume({ type: 'active_goal', value: null })
-  })
+    app.consume(clear)
+  }, clearGoal)
   await goal.waitFor({ state: 'detached' })
   await change([0, 0], 'settle')
 
@@ -275,6 +315,11 @@ try {
   }, title)
   await category('agents').click()
   await bar.locator('.entry .agent-name').waitFor()
+  await change({ event: setGoal })
+  await goalHeader('Goal')
+  await check('agents', 1)
+  await change({ event: clearGoal })
+  await check('agents', 1)
   assert.deepEqual(
     await bar
       .locator('.categories button')
@@ -820,18 +865,20 @@ try {
   const at = (seconds) => page.clock.setFixedTime(new Date(start + seconds * 1000))
   const command = { task_id: 'scan', tool_use_id: 'scan-call', task_type: 'local_bash' }
   await at(0)
+  await send({ type: 'user', message: { content: 'Inspect the project' } }, status('requesting'))
+  await at(4)
   await send(
-    { type: 'user', message: { content: 'Inspect the project' } },
-    status('requesting'),
     {
       type: 'assistant',
       message: {
+        id: 'command-timing',
+        usage: { output_tokens: 195200 },
         content: [
           {
             type: 'tool_use',
             id: command.tool_use_id,
             name: 'Bash',
-            input: { command: 'ls', description: 'Inspect directory' },
+            input: { command: 'ls', description: 'Inspect directory for translated files' },
           },
         ],
       },
@@ -840,6 +887,56 @@ try {
   )
   await tools.filter({ hasText: 'Inspect directory' }).waitFor()
   const progress = tools.locator('.progress')
+  const timer = tools.locator('.command-time')
+  await at(11.999)
+  await progress.filter({ hasText: '195.2k tokens · 11s' }).waitFor()
+  assert.equal(await timer.count(), 0)
+  await at(12)
+  await timer.filter({ hasText: /^8s$/ }).waitFor()
+  await at(13)
+  await timer.filter({ hasText: /^9s$/ }).waitFor()
+  assert.equal(await tools.locator('.roll-window + .command-time + .progress').count(), 1)
+  assert.match(await tools.textContent(), /translated files\s*9s\s*·\s*195\.2k tokens · 13s/)
+  const spacing = () =>
+    tools.evaluate(async (el) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const label = el.querySelector('.label')
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      const [line, prefix] = range.getClientRects()
+      const dots = document.createElement('span')
+      dots.style.cssText = 'position:absolute;visibility:hidden'
+      dots.textContent = '…'
+      el.append(dots)
+      const end = prefix ? prefix.right + dots.getBoundingClientRect().width : line.right
+      dots.remove()
+      return el.querySelector('.command-time').getBoundingClientRect().left - end
+    })
+  assert.equal(Math.round(await spacing()), 3)
+  await page.setViewportSize({ width: 420, height: 740 })
+  await at(64)
+  await timer.filter({ hasText: /^1m 0s$/ }).waitFor()
+  assert.ok(
+    await tools.evaluate((el) => {
+      const label = el.querySelector('.label')
+      return (
+        label.scrollWidth > label.clientWidth &&
+        getComputedStyle(label).textOverflow === 'ellipsis' &&
+        el.scrollWidth <= el.clientWidth + 1 &&
+        el.offsetHeight < 26 &&
+        ['.command-time', '.progress'].every((selector) => {
+          const node = el.querySelector(selector)
+          return node.clientWidth >= node.scrollWidth && node.offsetHeight <= 22
+        })
+      )
+    }),
+    'The command text must truncate before either timer',
+  )
+  for (const width of [420, 415, 320]) {
+    await page.setViewportSize({ width, height: 740 })
+    assert.equal(Math.round(await spacing()), 3, 'Loose timer after a truncated label at ' + width)
+  }
+  await page.setViewportSize({ width: 1050, height: 740 })
   async function checkProgress(seconds, waiting = false) {
     await at(seconds)
     const elapsed = Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
@@ -853,6 +950,7 @@ try {
     }
   }
   await checkProgress(65)
+  assert.equal(await timer.innerText(), '1m 1s')
   assert.doesNotMatch(await tools.innerText(), /Running/)
   await tools.click()
   const foreground = thread.getByRole('button', { name: 'View command output' })
@@ -870,6 +968,7 @@ try {
   )
   await send({ type: 'system', subtype: 'task_notification', ...command, status: 'completed' })
   await foreground.waitFor({ state: 'detached' })
+  assert.equal(await timer.count(), 0)
   assert.equal(await line.getAttribute('aria-busy'), null)
   await checkProgress(66)
   await send({

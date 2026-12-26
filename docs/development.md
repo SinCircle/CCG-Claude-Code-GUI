@@ -23,6 +23,8 @@ npm run desktop
 
 界面资源、资源管理器菜单脚本和第三方许可声明均嵌入 `ccg.exe`。下载后可直接运行。未检测到本机 Claude Code 时，可从设置中安装。
 
+「设置 → 关于 → 更新日志」从 [中文记录](CHANGELOG.md) 和 [英文摘要](CHANGELOG.en.md) 读取版本内容。发版时在两份文档开头按 `## 版本号 标题` 添加条目，构建后可用 `node scripts/explorer-switch-smoke.mjs` 检查中英文版本列表、切换和折叠。
+
 开发时可运行 `.\scripts\msvc.cmd npm.cmd run tauri dev`。测试实际会话前，需先在本机配置 Claude Code。
 
 ## 本地检查
@@ -36,10 +38,13 @@ npm run desktop
 - `node scripts/source-preview-smoke.mjs` 检查带行号的文件引用、文本高亮、自动换行和长文件预览。
 - `node scripts/project-removal-smoke.mjs` 用模拟会话检查单条和整组删除、草稿保护、回收失败、分页补位、项目换位及删除后快速切换，不会操作系统回收站。
 - `node scripts/copy-smoke.mjs` 在无头 Edge 中使用内存剪贴板检查图片、PDF 画布、选文、命令、长输出和报错信息的右键复制。
+- `node scripts/media-smoke.mjs` 使用本机 ffmpeg 生成无声测试片段，在无头 Edge 中验证媒体预览、全局播放切换、窄窗口、会话切换与释放。应用运行时不依赖 ffmpeg。
+- `node scripts/preview-smoke.mjs` 使用无头 Edge 检查图表、思维导图和关系图的布局、主题、键盘读数、源码切换、全屏预览、流式更新与异常回退。
 - `node scripts/pdf-scroll-smoke.mjs` 在无头 Edge 中检查 PDF 连续滚动、横竖页混排、缩放定位、页码同步和画布释放。
 - `node scripts/table-layout-smoke.mjs` 检查不同窗口宽度下的表格、消息与输入框对齐，以及输入框增高后的滚动位置。
 - `node scripts/segments-smoke.mjs` 逐帧检查分段控件的滑动、最终对齐与减少动画设置。
-- `node scripts/send-smoke.mjs` 在无头 Edge 中检查主聊和侧聊的消息气泡是否直接显示，覆盖编辑重发、带图发送、首次滚动、慢回执与失败恢复。
+- `node scripts/send-smoke.mjs` 在无头 Edge 中检查主聊和侧聊的消息气泡是否直接显示，覆盖编辑重发、带图发送、首次滚动、慢回执、失败恢复、补充指令分批生效和输入栏宽度适配。
+- `node scripts/failure-smoke.mjs` 在无头 Edge 中模拟 API 报错，检查主聊和侧聊的提示、详情复制、草稿保留与手动重试。
 - `node scripts/side-chat-motion-smoke.mjs` 验证侧聊新回答的分段呈现及历史回答的直接显示。
 - `node scripts/project-model-smoke.mjs` 验证模型与推理强度的独立选择、Max 回退处理，以及跨项目切换、历史会话和空闲重连时的生效值。
 - `node scripts/install-smoke.mjs` 通过模拟接口验证中英文安装入口、失败重试与安装后重连。

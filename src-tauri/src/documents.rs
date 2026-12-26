@@ -1,5 +1,7 @@
 //! Local file previews. Only an explicit open_document action invokes an association.
 
+pub mod media;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use std::{
@@ -223,6 +225,22 @@ fn format(head: &[u8]) -> &'static str {
     }
 }
 
+fn verified_file(path: &Path) -> Result<(fs::File, u64)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() {
+        return Err("invalid_path");
+    }
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        check_cloud_file(&file)?;
+    }
+    Ok((file, meta.len()))
+}
+
 fn preview(cwd: &str, value: &str) -> Result<Document> {
     let (path, meta) = local_file(cwd, value)?;
     let mut doc = Document {
@@ -237,23 +255,12 @@ fn preview(cwd: &str, value: &str) -> Result<Document> {
     if meta.len() > MAX_MEDIA {
         return Ok(doc);
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&doc.path)
-        .map_err(io_error)?;
-    let meta = file.metadata().map_err(io_error)?;
-    if !meta.is_file() {
-        return Err("invalid_path");
-    }
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        check_cloud_file(&file)?;
-    }
-    let mut bytes = vec![0; meta.len().min(16) as usize];
+    let (mut file, size) = verified_file(&doc.path)?;
+    let mut bytes = vec![0; size.min(16) as usize];
     file.read_exact(&mut bytes).map_err(io_error)?;
     let kind = format(&bytes);
     let limit = if kind == "text" { MAX_TEXT } else { MAX_MEDIA };
-    if meta.len() > limit {
+    if size > limit {
         return Ok(doc);
     }
     // A file may grow while a write is in progress. Bound the actual read too.
@@ -285,25 +292,31 @@ pub async fn preview_document(cwd: String, path: String) -> Result<Document> {
         .map_err(|_| "read_failed")?
 }
 
-// Inline previews are automatic. Only read raster images in this project,
-// with the same local-drive, reparse-point and size checks as manual previews.
-fn project_image(cwd: &str, value: &str) -> Result<String> {
+// Automatic previews must stay inside the conversation's project.
+fn project_target(cwd: &str, value: &str) -> Result<PathBuf> {
     let project = resolve(cwd, ".")?;
     let target = resolve(cwd, value)?;
     if !target
         .ancestors()
         .skip(1)
         .any(|p| p.as_os_str().eq_ignore_ascii_case(project.as_os_str()))
-        || !matches!(
-            target
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
-        )
     {
+        return Err("invalid_path");
+    }
+    Ok(target)
+}
+
+fn project_image(cwd: &str, value: &str) -> Result<String> {
+    let target = project_target(cwd, value)?;
+    if !matches!(
+        target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+    ) {
         return Err("invalid_path");
     }
     let doc = preview(cwd, value)?;

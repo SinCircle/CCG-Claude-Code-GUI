@@ -1,0 +1,175 @@
+# Release highlights
+
+[Full changelog in Chinese](CHANGELOG.md)
+
+## 0.4.68 Charts and media previews
+
+- View bar, line and doughnut charts in replies and switch to a table for exact values. Zoom in on mind maps, flowcharts and sequence diagrams. Flowcharts use wider decision diamonds and wrap long questions.
+- Open image and video links in full screen. Play audio or embed media in replies. The player in the title bar controls one file at a time across chats and subagents.
+- File links can jump to a line. Plain paths remain text. A missing file message disappears after two seconds.
+- Inspect request errors without losing a new draft or its attachments. Choose Retry to resend the original message and attachments in the main or side chat.
+- Pending instructions stay below the current progress in the order sent. Foreground commands show their own timer after eight seconds, even when the description is shortened.
+- Collapsed tasks hide goal details. Model names can use more of the available space below the message field.
+- The English and Chinese CLAUDE.md templates give shorter reporting and citation guidance and ask Claude to check subagents and background work before reporting completion.
+- Open Settings → About → Changelog to browse this release and earlier updates offline.
+
+## 0.4.67 Background tasks and final reports
+
+- Progress stays visible until background work finishes. Repeated updates then collapse into one timeline entry, leaving the final report and tables in the chat.
+- Inspect commands that are still running below the reply.
+
+## 0.4.66 First-run setup and home screen
+
+- Setup steps slide horizontally. The home screen has a new greeting and the About page has clearer project links.
+
+## 0.4.65 Chat preferences and usage
+
+- Explore usage over 7, 30 or 90 days, adjust chat preferences and customize notifications.
+
+## 0.4.64 Setup and update reminders
+
+- Check for updates, configure Claude Code and select models during setup. Choose a default workspace and get daily update reminders.
+
+## 0.4.63 Subagent hierarchy
+
+- Follow nested subagents in the activity bar and open each agent’s work separately. Find the project and send feedback from About.
+
+## 0.4.62 Progress and running tasks
+
+- Keep progress visible while work is in flight. Queued instructions pulse gently until Claude starts processing them.
+
+## 0.4.61 Continuous PDF scrolling
+
+- Read PDF pages in sequence, track the current page and keep your place when zooming.
+
+## 0.4.60 Queued instructions
+
+- Pending instructions use a lighter message bubble and a fine border.
+
+## 0.4.59 Project switching and progress
+
+- Switch to one of five recent projects. Intermediate reports stay visible while subagents and workflows run.
+
+## 0.4.58 Image previews and timing
+
+- Image previews wait for replacement images to load before resizing the chat.
+
+## 0.4.57 Background progress
+
+- Intermediate updates no longer collapse the conversation while background tasks are running.
+
+## 0.4.56 Custom file links
+
+- Markdown links to local files keep their custom labels.
+
+## 0.4.55 Tool titles while thinking
+
+- The last tool name remains visible when the thinking indicator appears.
+
+## 0.4.54 Thinking and tool history
+
+- Brief pauses after tool calls keep the tool name visible before showing the thinking indicator.
+
+## 0.4.53 Conversation titles
+
+- The sidebar gives conversation titles more room while keeping status icons and sort order.
+
+## 0.4.52 Missing files
+
+- Missing files show a notice at the top of the window without marking the conversation as failed.
+
+## 0.4.51 Removing conversations
+
+- Conversations show progress while moving to the Recycle Bin and stay in the list if removal fails.
+
+## 0.4.50 System prompts
+
+- Create and edit system prompts or import UTF-8 text and Markdown files in Settings.
+
+## 0.4.49 Update checks
+
+- CCG and Claude Code cache their update checks separately. Refresh the result manually at any time.
+
+## 0.4.48 Project management
+
+- Move a project’s local conversations to the Recycle Bin while keeping the project files.
+
+## 0.4.47 Tool lists and file references
+
+- Only newly added tools animate in expanded groups. Reduced motion settings are respected.
+
+## 0.4.46 Background tasks and chat
+
+- Fixed a drag-and-drop issue after restarting for an update.
+
+## 0.4.45 Copying images and PDF pages
+
+- Copy full-size images and entire PDF pages from the context menu.
+
+## 0.4.44 Reply preferences
+
+- Updated the English and Chinese CLAUDE.md guidance for acknowledging messages and follow-up instructions.
+
+## 0.4.43 Update progress
+
+- See download progress as a percentage and hover for the downloaded and total sizes.
+
+## 0.4.42 Taskbar titles
+
+- Keep the conversation or project name in the taskbar when switching windows or minimizing CCG.
+
+## 0.4.41 Updates and window restoration
+
+- CCG checks for updates every 12 hours and supports manual refresh.
+
+## 0.4.40 Application updates
+
+- Check for stable releases and install updates from General settings.
+
+## 0.4.39 Workflow status
+
+- Background activity and the workflow sidebar show the same task titles and identifiers.
+
+## 0.4.38 Quoting selections
+
+- See a short excerpt in the draft and expand the full selection and source after sending.
+
+## 0.4.37 Conversation preferences
+
+- The portable app includes the default notification sound for offline use.
+
+## 0.4.36 Background activity
+
+- Expand background activity by category and focus on one category at a time.
+
+## 0.4.35 Memory settings
+
+- Control automatic memory with one global switch while preserving existing project overrides.
+
+## 0.4.34 Searchable settings
+
+- Open Settings from the sidebar and search for an option by name.
+
+## 0.4.33 Conversation state
+
+- Fixed a case where finishing a background task made a newly sent message appear idle and editable.
+
+## 0.4.32 Model switching
+
+- Keep the preferred reasoning effort when switching models and check the effective setting on hover.
+
+## 0.4.31 Claude Code compatibility
+
+- Browse local history with older Claude Code versions that lack safe mode.
+
+## 0.4.30 Portable Windows build
+
+- Run CCG from one Windows x64 executable. Third-party notices are available in Settings.
+
+## 0.4.25 Sessions and permissions
+
+- Global history connects in an isolated directory. Trusted projects connect automatically when opened.
+
+## 0.4.12 Conversation titles
+
+- The title bar shows the current conversation name and uses the first message while a title is being generated.

@@ -73,8 +73,8 @@
       </div>
       <div class="settings-note">
         {t(
-          '让 Claude Code 及时回应、汇报进度、说明关键决策并附上文件链接。',
-          'Ask Claude Code to reply promptly, share progress, explain decisions and link to files.',
+          '让 Claude Code 在汇报前核对子代理和后台任务，先说结论，在相关语句中附上依据和成果链接。',
+          'Ask Claude Code to check subagents and background tasks before reporting, lead with the result and link to sources and deliverables in context.',
         )}
       </div>
     </div>
@@ -86,11 +86,11 @@
 </div>
 
 {#if opened}
-  <Modal title={t('为所有项目添加 CCG 指令？', 'Add CCG rules for all projects?')} {cancel}>
+  <Modal title={t('为所有项目配置 CCG 指令？', 'Set up CCG rules for all projects?')} {cancel}>
     <p class="settings-note">
       {t(
-        '选择“帮我处理”后，Claude Code 会在新会话中补充缺少的规则，保留原文。',
-        '“Handle it for me” starts a new chat to add missing rules and keep your existing instructions.',
+        '「帮我处理」会在新会话中请 Claude Code 添加或更新 CCG 规则，保留你的自定义指令。',
+        '“Handle it for me” opens a new chat asking Claude Code to add or update CCG rules and preserve your custom instructions.',
       )}
     </p>
     {#if error}<div class="settings-error" role="alert">{error}</div>{/if}

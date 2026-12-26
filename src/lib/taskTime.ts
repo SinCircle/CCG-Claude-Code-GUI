@@ -1,3 +1,11 @@
+export function shellCommand(name: string) {
+  return name === 'Bash' || name === 'PowerShell'
+}
+
+export function commandElapsed(started: number, now: number) {
+  return now - started >= 8000 ? elapsedLabel({ started }, now) : ''
+}
+
 // A CLI duration is a lower bound while running and final once stopped.
 export function elapsedLabel(
   task?: { started?: number; duration_ms?: number; usage?: { duration_ms?: number } },

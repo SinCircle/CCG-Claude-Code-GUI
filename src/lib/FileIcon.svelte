@@ -20,7 +20,7 @@
   import Notebook from 'lucide-svelte/icons/notebook'
   import Presentation from 'lucide-svelte/icons/presentation'
   import Workflow from 'lucide-svelte/icons/workflow'
-  import { extension, isDirectoryPath } from './documentTypes'
+  import { audioTypes, extension, isDirectoryPath, videoTypes } from './documentTypes'
 
   // Draw the marks as paths. Text nodes would leak into copied links and
   // change the length of the composer's mirrored text.
@@ -54,8 +54,8 @@
     Image,
     'png jpg jpeg gif bmp webp svg ico avif heic heif tif tiff psd raw dng cr2 cr3 nef arw',
   )
-  register(FileMusic, 'mp3 flac wav aac ogg m4a opus')
-  register(FileVideoCamera, 'mp4 mkv mov webm avi m4v wmv flv mpeg mpg')
+  register(FileMusic, audioTypes)
+  register(FileVideoCamera, videoTypes)
   register(FileArchive, '7z zip gz bz2 tar xz rar zst tgz')
   register(FileType, 'ttf otf woff woff2')
   register(FileAxis3d, 'obj fbx glb gltf stl blend')

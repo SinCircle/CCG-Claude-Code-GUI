@@ -159,6 +159,48 @@ async function check(page, zh) {
   assert.deepEqual(await page.evaluate(() => window.openedLinks), [repo, repo, draft.href])
   console.log(zh ? 'zh light' : 'en dark', 'About links passed')
 
+  const changes = settings.locator('details.changelog')
+  const heading = changes.locator('summary')
+  assert.equal((await heading.textContent()).trim(), zh ? '更新日志' : 'Changelog')
+  assert.equal(await changes.locator('.notes').count(), 0)
+  await heading.press('Enter')
+  const picker = changes.getByRole('combobox')
+  const versions = (lang) =>
+    [...readFileSync('docs/CHANGELOG' + lang + '.md', 'utf8').matchAll(/^## ([\d.]+) (.+)$/gm)].map(
+      ([, number, title]) => ({ number, title }),
+    )
+  const releases = versions(zh ? '' : '.en')
+  assert.deepEqual(
+    versions('').map((r) => r.number),
+    versions('.en').map((r) => r.number),
+  )
+  assert.equal(releases[0].number, version)
+  const checkRelease = async (index) => {
+    assert.equal(await picker.getAttribute('value'), releases[index].number)
+    assert.equal(await changes.locator('.heading strong').textContent(), releases[index].title)
+    assert.ok((await changes.locator('.notes li').count()) > 0)
+    assert.ok(await changes.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  }
+  await checkRelease(0)
+  await page.screenshot({
+    path: zh ? '.qa/changelog-zh.png' : '.qa/changelog-en.png',
+    animations: 'disabled',
+  })
+  await picker.click()
+  assert.equal(await changes.getByRole('option').count(), releases.length)
+  await picker.press('ArrowDown')
+  await picker.press('Enter')
+  await checkRelease(1)
+  await picker.press('End')
+  await picker.press('Enter')
+  await checkRelease(releases.length - 1)
+  await heading.click()
+  await changes.locator('.notes').waitFor({ state: 'detached' })
+  await heading.click()
+  await checkRelease(0)
+  await heading.click()
+  console.log(zh ? 'zh light' : 'en dark', releases.length, 'changelog versions passed')
+
   const licenses = settings.locator('details.notices')
   const summary = licenses.locator('summary')
   assert.equal((await summary.textContent()).trim(), zh ? '第三方许可' : 'Third-party licenses')

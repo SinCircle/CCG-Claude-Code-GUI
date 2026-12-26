@@ -1,10 +1,21 @@
 import type { Lang } from './claude'
+import { errorTitle } from './retry'
+
+// Live stream-json uses snake_case, saved conversations use camelCase.
+function apiStatus(event: any) {
+  const value =
+    event.api_error_status ?? event.apiErrorStatus ?? event.error_status ?? event.error?.status
+  return /^[45]\d{2}$/.test(String(value)) ? String(value) : ''
+}
 
 // The SDK can mark a result as an error even when its subtype is "success".
 // Tool failures belong to their own call, not the enclosing turn.
 export function turnFailed(event: any): boolean {
-  if (event.type === 'assistant') return !!(event.isApiErrorMessage || event.error)
-  return event.type === 'result' && (!!event.is_error || /^error_/.test(event.subtype))
+  if (event?.type === 'assistant')
+    return !!(event.isApiErrorMessage || event.is_api_error_message || event.error || apiStatus(event))
+  return (
+    event?.type === 'result' && (!!event.is_error || /^error_/.test(event.subtype) || !!apiStatus(event))
+  )
 }
 
 // Pick only user-facing fields. Provider error envelopes can also contain
@@ -17,35 +28,63 @@ function detail(value: any, depth = 0): string {
     return next(value.message) || next(value.text) || next(value.error) || next(value.detail)
   if (typeof value !== 'string') return ''
   const text = value.replace(/\x1b\[[0-9;]*m/g, '').trim()
-  if (/^(?:success|error|failed|unknown|error_during_execution)[.!]?$/i.test(text)) return ''
-  const envelope = text.match(/^(?:(?:API Error|HTTP):?\s*)?(\d{3})?\s*(\{[\s\S]*\})$/i)
-  if (!envelope)
-    return text
+  if (/^(?:success|error|failed|unknown|error_during_execution|\[object Object\])[.!]?$/i.test(text))
+    return ''
+  const prefix = text.match(/^(?:(?:API Error|HTTP):?\s*)?([45]\d{2})(?=\s|$|[{:·-])[\s:·-]*/i)
+  const body = text
+    .slice(prefix?.[0].length ?? 0)
+    .replace(/^API Error:\s*/i, '')
+    .trim()
+  let reason = ''
+  if (/^(?:\[\s*)?\{/.test(body)) {
+    try {
+      // Some gateways append a request id after the JSON response.
+      const end = body.lastIndexOf(body.startsWith('[') ? ']' : '}')
+      reason = next(JSON.parse(body.slice(0, end + 1)))
+    } catch {
+      // A truncated provider envelope can contain request headers or payloads.
+    }
+  } else if (!/^<(?:!doctype|html|head|body|title|h1)\b/i.test(body)) {
+    reason = body
       .replace(
-        /\b((?:authorization|x-api-key|api[_-]?key)["']?\s*[:=]\s*["']?(?:Bearer\s+)?|Bearer\s+)[^\s,;"']+/gi,
+        /\b((?:authorization|x-api-key|api[_-]?key|access[_-]?token)["']?\s*[:=]\s*["']?(?:Bearer\s+)?|Bearer\s+)[^\s,;"']+/gi,
         '$1•••',
       )
       .replace(/\bsk-(?:ant-)?[\w-]{12,}/g, '•••')
-  let reason = ''
-  try {
-    reason = next(JSON.parse(envelope[2]))
-  } catch {
-    // A truncated response can still have a useful HTTP status.
   }
-  return [envelope[1] && 'HTTP ' + envelope[1], reason].filter(Boolean).join(' · ')
+  return [prefix && 'HTTP ' + prefix[1], reason].filter(Boolean).join(' · ')
 }
 
 export function failureDetail(event: any): string {
   const blocks = event.message?.content
   const content = Array.isArray(blocks) ? blocks.filter((b) => b?.type === 'text') : blocks
-  return (
-    detail(content) ||
-    detail(event.errors) ||
-    detail(event.result) ||
-    detail(event.error) ||
-    event.ccgRetryCause ||
-    ''
-  )
+  const status = apiStatus(event)
+  const reason = detail(content) || detail(event.errors) || detail(event.result) || detail(event.error)
+  if (status && !/^HTTP \d{3}\b/.test(reason))
+    return ['HTTP ' + status, reason].filter(Boolean).join(' · ')
+  return reason || event.ccgRetryCause || ''
+}
+
+// The title stays short in narrow side panels. The original, sanitized
+// provider explanation remains selectable and available to Copy.
+export function failureSummary(text: string, kind: string, lang: Lang) {
+  const code = /^(?:HTTP )?([45]\d{2})\b[\s·:]*/.exec(text)
+  const status = code?.[1] ?? ''
+  const message = text.slice(code?.[0].length ?? 0).trim()
+  const title = errorTitle(status, message, lang) || (lang === 'zh' ? '请求失败' : 'Request failed')
+  const reason = message || (status ? '' : failureLabel(kind, lang))
+  // Keep the original in Copy, but don't repeat a stock status in two languages.
+  const label = reason
+    .toLowerCase()
+    .replace(/[.。]$/, '')
+    .replaceAll('_', ' ')
+  const redundant =
+    label === title.toLowerCase() || label === errorTitle(status, message, 'en')?.toLowerCase()
+  return {
+    status,
+    title,
+    detail: redundant ? '' : reason,
+  }
 }
 
 const fallback: Record<string, [string, string]> = {

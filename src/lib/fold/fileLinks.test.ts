@@ -1,45 +1,74 @@
 import { expect, it } from 'vitest'
 import { createParser } from './markdown'
-import { inlineImagePath, localFile, proseFiles } from './fileLinks'
+import { fileReference, inlineImagePath, inlineMediaPath } from './fileLinks'
+import { audioTypes, canOpenDocument, mediaKind, videoTypes } from '../documentTypes'
 
 const parser = createParser(true)
 const html = (raw: string) => parser.parse(raw, { async: false })
 const paths = (raw: string) => [...html(raw).matchAll(/data-file-path="([^"]+)"/g)].map((m) => m[1])
 
-it('abbreviates standalone inline paths and preserves the original path in the button', () => {
-  const path = String.raw`C:\Users\user\Desktop\tmp\example-project-helper.user.js`
-  const expected =
-    '<button type="button" class="file-link" data-file-path="' +
-    path +
-    '" title="' +
-    path +
-    '">example-project-helper.user.js</button>'
-  expect(html('文件是 `' + path + '`。')).toContain('文件是 ' + expected + '。')
-  expect(html('文件是 ' + path + '。')).toContain('文件是 ' + expected + '。')
-  expect(paths('`../docs/My File.md` 和 `.\\src\\index.ts`、`./README`')).toEqual([
-    '../docs/My File.md',
-    '.\\src\\index.ts',
-    './README',
+it('does not infer file links from prose, version numbers or inline code', () => {
+  const version = '还有 17/18（6.3 刚发布）'
+  expect(html(version)).toBe('<p>' + version + '</p>\n')
+  const path = 'C:\\Users\\user\\Desktop\\tmp\\example-project-helper.user.js'
+  expect(html('文件是 ' + path + '。')).toContain('文件是 ' + path + '。')
+  expect(html('文件是 `' + path + '`。')).toContain('<code>' + path + '</code>')
+  for (const sample of [
+    '项目报告.pdf、source.tex、材料—说明.md 和 “My File.md:5”',
+    'src/main.ts:42:3、../docs/My File.md、./README、C:\\输出\\报告（最终版）.pdf',
+    '`../docs/My File.md`、`.\\src\\index.ts`、`./README` 和 `讲义.tex:723`',
+    '输出到 sample-media/03_export/，另见 `D:\\work\\clips\\`。',
+    '**docs/中文.md** 和 (./docs/foo.js)',
+    'capture.bin、镜像.iso、演示.PPTX、数据.xlsb、目录.ods、设计.psd、附件.zip',
+    '`[文件](notes.md)` 和 \\[文件](notes.md)',
+    '[文件][ref]\n\n[ref]: notes.md',
+    '![图片][ref]\n\n[ref]: pic.png',
   ])
-  expect(paths('`src/lib/文件.test.ts` 与 `C:\\输出\\报告（最终版）.pdf`')).toEqual([
-    'src/lib/文件.test.ts',
-    'C:\\输出\\报告（最终版）.pdf',
+    expect(paths(sample), sample).toEqual([])
+})
+
+it('keeps Windows separators in plain text and in explicit link and image targets', () => {
+  const path = 'C:\\work\\.config\\_notes\\(2025) 项目.md'
+  expect(html('保存到 ' + path + '，另见 \\_说明\\_。')).toBe(
+    '<p>保存到 ' + path + '，另见 _说明_。</p>\n',
+  )
+  const table = '| 路径 | 操作 |\n| --- | --- |\n| ' + path + ' | [打开](<' + path + '>) |'
+  expect(html(table)).toContain('<span class="table-cell">' + path + '</span>')
+  expect(paths(table)).toEqual([path])
+  expect(paths('[笔记](<' + path + ':12>)')).toEqual([path])
+  expect(paths('[笔记](C:\\work\\.config\\_notes\\index.md)')).toEqual([
+    'C:\\work\\.config\\_notes\\index.md',
   ])
+  expect(paths('![图](<.\\_assets\\#1.png>)')).toEqual(['.\\_assets\\#1.png'])
+  expect(paths('[转义](./files/notes\\(1\\).md)')).toEqual(['./files/notes(1).md'])
+})
+
+it('keeps the destination of a non-interactive reference definition visible', () => {
+  const raw = '[讲义][ref]\n\n[ref]: ./docs/notes.pdf'
+  expect(html(raw)).toBe('<p>[讲义][ref]</p>\n<p>[ref]: ./docs/notes.pdf</p>\n')
+})
+
+it('waits for a complete inline link before making its destination interactive', () => {
+  for (const link of ['[源码](src/file.ts)', '![效果图](pic.png)', '[文件](<D:/资料/讲义.pdf>)']) {
+    for (let i = 1; i < link.length; i++) expect(paths(link.slice(0, i)), link.slice(0, i)).toEqual([])
+    expect(paths(link)).toHaveLength(1)
+  }
 })
 
 it('keeps line references out of the file path and respects explicit link labels', () => {
-  const name = '示范课程-课堂讲义与练习（五）.tex'
-  const path = 'C:\\Users\\example\\My Notes\\中文资料\\' + name
-  for (const sample of ['`' + path + ':723`', path + ':723']) {
-    const text = '见（' + sample + '）。'
-    expect(paths(text), text).toEqual([path])
-    expect(html(text)).toContain('data-file-line="723"')
-    expect(html(text)).toContain('title="' + path + ':723">' + name + ':723</button>）。')
-  }
-  const text = 'src/main.ts:42:3， “My File.md:5” 和 [源码](file:///C:/My%20Notes/foo.tex#L12-L18)。'
-  expect(paths(text)).toEqual(['src/main.ts', 'My File.md', 'C:/My Notes/foo.tex'])
-  expect([...html(text).matchAll(/data-file-line="(\d+)"/g)].map((m) => m[1])).toEqual(['42', '5', '12'])
-  expect(html(text)).toContain('>main.ts:42:3</button>，')
+  const path = 'C:\\Users\\example\\My Notes\\中文资料\\课堂讲义与练习（五）.tex'
+  const text =
+    '见（[讲义](<' +
+    path +
+    ':723>)）、[](src/main.ts:42:3) 和 [源码](file:///C:/My%20Notes/foo.tex#L12-L18)。'
+  expect(paths(text)).toEqual([path, 'src/main.ts', 'C:/My Notes/foo.tex'])
+  expect([...html(text).matchAll(/data-file-line="(\d+)"/g)].map((m) => m[1])).toEqual([
+    '723',
+    '42',
+    '12',
+  ])
+  expect(html(text)).toContain('title="' + path + ':723">讲义</button>）、')
+  expect(html(text)).toContain('>main.ts:42:3</button>')
   expect(html(text)).toContain('title="C:/My Notes/foo.tex#L12-L18">源码</button>。')
   expect(paths('[构建](./Dockerfile#L3)')).toEqual(['./Dockerfile'])
 })
@@ -64,17 +93,17 @@ it('keeps only the outer link interactive when a label itself contains links', (
   expect(html('[<https://example.org>](outer.pdf)')).not.toContain('<a ')
 })
 
-it('does not treat drive letters, commands, remote paths or arbitrary streams as line positions', () => {
-  expect(html('`C:\\notes\\file.tex`')).not.toContain('data-file-line')
-  for (const source of [
-    '`git add file.ts:12`',
-    '`C:\\notes\\file.tex:stream:2`',
-    '`C:\\notes\\file.tex:0`',
-    '`./notes/:12`',
-    '`\\\\host\\share\\file.tex:2`',
-    '[source](https://example.org/src/file.ts#L12)',
+it('rejects invalid line positions and remote shares in explicit destinations', () => {
+  expect(html('[文件](C:\\notes\\file.tex)')).not.toContain('data-file-line')
+  for (const path of [
+    'git add file.ts:12',
+    'C:\\notes\\file.tex:stream:2',
+    'C:\\notes\\file.tex:0',
+    './notes/:12',
+    '\\\\host\\share\\file.tex:2',
+    'https://example.org/src/file.ts#L12',
   ])
-    expect(paths(source), source).toEqual([])
+    expect(paths('[source](<' + path + '>)'), path).toEqual([])
 })
 
 it('keeps full directory targets while displaying only the last folder name', () => {
@@ -87,25 +116,15 @@ it('keeps full directory targets while displaying only the last folder name', ()
     'D:\\输出\\第一版（最终）\\',
   ]
   for (const path of folders) {
-    const code = '`' + path + '`'
+    const link = '[](<' + path.replaceAll('\\', '\\\\') + '>)'
     const label = path.split(/[\\/]/).at(-2)
-    expect(paths(code), code).toEqual([path])
-    expect(html(code)).toContain('title="' + path + '">' + label + '</button>')
+    expect(paths(link), link).toEqual([path])
+    expect(html(link)).toContain('>' + label + '</button>')
   }
   expect(paths('[素材](file:///C:/My%20Clips/) 和 [输出](./exports/)')).toEqual([
     'C:/My Clips/',
     './exports/',
   ])
-  expect(paths('输出到 sample-media/03_export/，另见 D:\\work\\clips\\。')).toEqual([
-    'sample-media/03_export/',
-    'D:\\work\\clips\\',
-  ])
-})
-
-it('keeps spaces and punctuation in bracketed inline media titles', () => {
-  const file = '[ABC] 示例片段：第一集 （高清版） [ID123] .mp4'
-  expect(paths('片段 `' + file + '`。')).toEqual([file])
-  expect(paths('`' + file + '.exe`')).toEqual([])
 })
 
 it('does not turn commands, shares, URLs or ordinary slash expressions into folders', () => {
@@ -124,62 +143,10 @@ it('does not turn commands, shares, URLs or ordinary slash expressions into fold
     'folder/CON/',
     'C:\\data:stream\\',
   ])
-    expect(paths('`' + path + '`'), path).toEqual([])
+    expect(fileReference(path), path).toBeUndefined()
   expect(paths('git status ./docs/')).toEqual([])
   expect(paths('mkdir docs/')).toEqual([])
   expect(paths('and/or 不会链接 https://example.org/dir/')).toEqual([])
-})
-
-it('links project filenames in code spans without including adjacent explanatory text', () => {
-  const pdf = '项目报告-示例数据-2025-01-01.pdf'
-  const note = '（1 页 A4，正文约占 70%）'
-  const text = '已生成 `' + pdf + '`' + note + '，源文件 `source.tex` 和 `材料-示例数据说明.md`。'
-  expect(paths(text)).toEqual([pdf, 'source.tex', '材料-示例数据说明.md'])
-  expect(html(text)).toContain('>' + pdf + '</button>' + note)
-  expect(paths('`Pre-lab Report.pdf`（A4）')).toEqual(['Pre-lab Report.pdf'])
-  expect(paths('`Optics — Report (v2).PDF`，`仪器 1（修订版）.docx`，`Résumé–2026.xlsx`。')).toEqual([
-    'Optics — Report (v2).PDF',
-    '仪器 1（修订版）.docx',
-    'Résumé–2026.xlsx',
-  ])
-  expect(paths('见 `report.pdf`、[源文件](source.tex) 和 [材料](材料-示例数据说明.md)。')).toEqual([
-    'report.pdf',
-    'source.tex',
-    '材料-示例数据说明.md',
-  ])
-})
-
-it('recognizes common binary file names for Explorer without enabling execution', () => {
-  expect(paths('输出 capture.bin、镜像.iso 和 core.dll。')).toEqual([
-    'capture.bin',
-    '镜像.iso',
-    'core.dll',
-  ])
-})
-
-it('recognizes documents handled by an external application even without a folder', () => {
-  expect(paths('演示.PPTX、汇报.ppsx、数据.xlsb、目录.ods、设计.psd、附件.zip。')).toEqual([
-    '演示.PPTX',
-    '汇报.ppsx',
-    '数据.xlsb',
-    '目录.ods',
-    '设计.psd',
-    '附件.zip',
-  ])
-})
-
-it('keeps Chinese and English punctuation outside bare names and paths in prose', () => {
-  const text = '输出：项目报告-示例数据-2025-01-01.pdf（1 页），source.tex；材料—示例数据说明.md。'
-  expect(paths(text)).toEqual(['项目报告-示例数据-2025-01-01.pdf', 'source.tex', '材料—示例数据说明.md'])
-  expect(paths('“My File.pdf” 和 《预习 报告.docx》、report.PDF (A4).')).toEqual([
-    'My File.pdf',
-    '预习 报告.docx',
-    'report.PDF',
-  ])
-  expect(paths('C:\\work\\report.pdf（1 页），docs/source.tex【源码】。')).toEqual([
-    'C:\\work\\report.pdf',
-    'docs/source.tex',
-  ])
 })
 
 it('does not reinterpret expressions, commands, web links or identifiers as project files', () => {
@@ -195,24 +162,6 @@ it('does not reinterpret expressions, commands, web links or identifiers as proj
     '`file.pdf.exe`、report.pdf.exe',
   ])
     expect(paths(example), example).toEqual([])
-})
-
-it('preserves punctuation and prose between multiple paths including Chinese and spaces', () => {
-  const pathsInText = [
-    String.raw`D:\我的 文档\2025 报告 (v2).pdf`,
-    'src/lib/workflows.test.ts',
-    '../src/文件.md',
-  ]
-  const text = '已写入' + pathsInText[0] + '，请查阅 ' + pathsInText[1] + ' 和 ' + pathsInText[2] + '。'
-  expect(proseFiles(text).map((m) => m.path)).toEqual(pathsInText)
-  expect(paths(text)).toEqual(pathsInText)
-  expect(html(text)).toContain('</button>，请查阅 <button')
-  expect(paths('Read **docs/中文.md**. See (./docs/foo.js).')).toEqual(['docs/中文.md', './docs/foo.js'])
-  const hidden = 'C:\\work\\.config\\_notes\\(2025) 项目.md'
-  expect(paths('保存到 ' + hidden + '。')).toEqual([hidden])
-  expect(paths('C:\\work\\report.pdf.')).toEqual(['C:\\work\\report.pdf'])
-  expect(paths('./README')).toEqual(['./README'])
-  expect(paths('and/or click src/foo.ts')).toEqual(['src/foo.ts'])
 })
 
 it('resolves local Markdown links and keeps web links and email labels intact', () => {
@@ -234,7 +183,7 @@ it('resolves local Markdown links and keeps web links and email labels intact', 
     'javascript:alert(1)',
     'javascript%3Aalert.html',
   ])
-    expect(localFile(path, true)).toBeUndefined()
+    expect(fileReference(path)).toBeUndefined()
 })
 
 it('leaves shell, ordinary code, math, snippets and their copy button untouched', () => {
@@ -258,9 +207,9 @@ it('leaves shell, ordinary code, math, snippets and their copy button untouched'
 it('keeps local image references as file buttons, never parser-created img elements', () => {
   const text =
     '![预览](docs/My%20Image.png) 和 ![对比](<C:\\图 片\\结果.JPG>)、`output.webp`、./图.png。'
-  expect(paths(text)).toEqual(['docs/My Image.png', 'C:\\图 片\\结果.JPG', 'output.webp', './图.png'])
-  expect(paths('已打码：1_masked.png。')).toEqual(['1_masked.png'])
-  expect(paths('结果为 图片.jpeg 和 2_masked.webp')).toEqual(['图片.jpeg', '2_masked.webp'])
+  expect(paths(text)).toEqual(['docs/My Image.png', 'C:\\图 片\\结果.JPG'])
+  expect(paths('已打码：1_masked.png。')).toEqual([])
+  expect(paths('结果为 图片.jpeg 和 2_masked.webp')).toEqual([])
   expect(paths('https://example.org/image.png?name=local.jpg')).toEqual([])
   expect(paths('git add image.png')).toEqual([])
   expect(paths(text).every(inlineImagePath)).toBe(true)
@@ -270,7 +219,7 @@ it('keeps local image references as file buttons, never parser-created img eleme
 
 it('requests a preview only for a Markdown image, even when references share a path', () => {
   const raw = 'pic.png、`pic.png`、[打开](pic.png)、![](pic.png)、![效果图](<D:/图 片/1.png>)'
-  expect(paths(raw)).toEqual(['pic.png', 'pic.png', 'pic.png', 'pic.png', 'D:/图 片/1.png'])
+  expect(paths(raw)).toEqual(['pic.png', 'pic.png', 'D:/图 片/1.png'])
   expect([...html(raw).matchAll(/data-image-alt="([^"]*)"/g)].map((m) => m[1])).toEqual(['', '效果图'])
   for (const literal of ['\\![说明](pic.png)', '![]\\(pic.png)', '`![](pic.png)`', '![说明](pic.png'])
     expect(html(literal), literal).not.toContain('data-image-alt')
@@ -297,7 +246,47 @@ it('never auto-loads remote, parent, device or active-content image references',
 })
 
 it('escapes names, rejects injected attributes and does not interpret user HTML', () => {
-  expect(html('`C:\\A&B\\x&y.js`')).toContain('title="C:\\A&amp;B\\x&amp;y.js">x&amp;y.js</button>')
-  expect(paths('`C:\\path\\" onclick="bad.js`')).toEqual([])
+  expect(html('[](<C:\\A&B\\x&y.js>)')).toContain('title="C:\\A&amp;B\\x&amp;y.js">x&amp;y.js</button>')
+  expect(paths('[](<C:\\path\\" onclick="bad.js>)')).toEqual([])
   expect(html('<button data-file-path="bad.md">x</button>')).not.toContain('<button')
+})
+
+it('reserves players only for explicit local media embeds, including empty labels', () => {
+  for (const [kind, extensions] of [
+    ['video', videoTypes],
+    ['audio', audioTypes],
+  ]) {
+    for (const ext of extensions.split(' ')) {
+      const path = 'D:/资料/试播 1.' + ext.toUpperCase()
+      expect(mediaKind(path)).toBe(kind)
+      expect(canOpenDocument(path)).toBe(true)
+      const link = '[](<' + path + '>)'
+      expect(html(link)).not.toContain('data-media-alt')
+      expect(html('!' + link)).toContain('data-media-alt=""')
+      expect(paths('!' + link)).toEqual([path])
+    }
+  }
+  expect(html('![试听 "A"](sample%20A.mp3)')).toContain('data-media-alt="试听 &quot;A&quot;"')
+  expect(html('![sample](sound.wav)')).not.toMatch(/<(audio|video|source)\b/)
+  for (const path of [
+    'https://host/a.mp4',
+    '//host/a.mp4',
+    'data:audio/wav;base64,AA',
+    '../a.wav',
+    'x/../b.mp4',
+    '%2e%2e/private.mp3',
+    'clip.mp4.exe',
+    'clip.m3u8',
+    'movie.mp4/',
+  ]) {
+    expect(inlineMediaPath(path), path).toBe(false)
+    expect(html('![](' + path + ')'), path).not.toContain('data-media-alt')
+  }
+  for (const text of [
+    '[![](clip.mp4)](https://example.org)',
+    '`![](sound.wav)`',
+    '![](clip.mp4',
+    '\\![](clip.mp4)',
+  ])
+    expect(html(text)).not.toContain('data-media-alt')
 })

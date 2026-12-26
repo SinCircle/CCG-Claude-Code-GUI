@@ -35,7 +35,7 @@
   }
   const barId = $props.id()
   const list = new ActivityList()
-  let rows = $state.raw<readonly Activity[]>([])
+  let rows = $state.raw<readonly Activity[]>()
   type Section = Category | 'goal'
   let expanded = $state<Section>()
   let details = $state<HTMLDivElement>()
@@ -50,8 +50,12 @@
     }
   })
   const groups = $derived.by(() => {
+    // Mount the bar after the first activity snapshot. A restored goal then
+    // gets the same local intro as a new one, without holding an old chat open.
+    const snapshot = rows
+    if (!snapshot) return []
     const groups = categories
-      .map((id) => ({ id, items: rows.filter((item) => item.category === id) }))
+      .map((id) => ({ id, items: snapshot.filter((item) => item.category === id) }))
       .filter((group) => group.items.length)
     return goal ? [{ id: 'goal' as const, items: [] }, ...groups] : groups
   })
@@ -112,7 +116,7 @@
     <div class="activity-content">
       <div class="categories" class:compact={lang === 'en'}>
         {#each groups as { id, items } (id)}
-          {@const label = names[id] + ' ' + (id === 'goal' ? goal : items.length)}
+          {@const label = id === 'goal' ? names.goal : names[id] + ' ' + items.length}
           <button
             class="fold-toggle"
             type="button"
@@ -128,9 +132,7 @@
               <span>{names[id]}</span>
               {#if lang === 'en'}<span class="short">{compactNames[id]}</span>{/if}
             </span>
-            {#if id === 'goal'}
-              <span class="goal-title ellipsis">{goal}</span>
-            {:else}
+            {#if id !== 'goal'}
               <span class="count">
                 <RollingText {lang} label={String(items.length)} id={items.length} />
               </span>
@@ -297,18 +299,6 @@
     /* Match the gap before the separator to the next label's inset. */
     gap: 4px;
     padding-inline: 4px 0;
-  }
-  .categories button[data-category='goal'] {
-    /* Give the other controls their natural widths before fitting the title. */
-    flex: 1 1 0;
-    min-width: 54px;
-    max-width: max-content;
-  }
-  .goal-title {
-    min-width: 0;
-  }
-  [data-category='goal'] .category {
-    flex: none;
   }
   .category {
     overflow: hidden;

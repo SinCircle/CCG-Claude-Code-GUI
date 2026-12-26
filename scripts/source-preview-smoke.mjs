@@ -64,11 +64,8 @@ try {
         },
       }
       const text =
-        '定义见 `' +
-        path +
-        ':723`。另见 [例子](<' +
-        path +
-        '#L34-L40>)。\n\n`./notes.md:3` 和 `./output.txt:12035`。'
+        `定义见 [${path.split('\\').at(-1)}:723](<${path}:723>)。另见 [例子](<${path}#L34-L40>)。\n\n` +
+        '[notes.md:3](./notes.md:3) 和 [output.txt:12035](./output.txt:12035)。'
       app.events = [
         { type: 'user', message: { role: 'user', content: '中间域的定义在哪里？' } },
         { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } },

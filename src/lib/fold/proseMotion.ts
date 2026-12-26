@@ -52,7 +52,8 @@ export function proseMotion(root: HTMLElement) {
     while (leaf && length > 0 && active.length < 40) {
       const start = Math.max(0, leaf.length - length)
       const added = leaf.data.slice(start)
-      if (leaf.parentElement?.closest('.snippet, .tex-block, .tex-inline, pre, button')) break
+      if (leaf.parentElement?.closest('.snippet, .preview-host, .tex-block, .tex-inline, pre, button'))
+        break
       if (added.trim()) {
         graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
         const parts = Array.from(graphemes.segment(added))

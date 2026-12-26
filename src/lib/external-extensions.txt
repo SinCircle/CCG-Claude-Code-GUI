@@ -1,5 +1,5 @@
 doc docx docm dot dotx dotm xls xlsx xlsm xlsb xlt xltx xltm ppt pptx pptm pps ppsx ppsm pot potx potm
 odt ods odp odg rtf wps et dps vsd vsdx pub epub xps csv tsv html htm svg ipynb mdx rst
 heic heif ico tif tiff psd dng cr2 cr3 nef arw
-mp3 wav flac aac m4a ogg opus mp4 mov webm mkv avi wmv m4v flv mpeg mpg
+mp3 wav flac aac m4a ogg oga opus weba mp4 mov webm mkv avi wmv m4v flv mpeg mpg ogv
 zip 7z rar tar gz bz2 xz

@@ -1,6 +1,40 @@
 type Caption = { id: string | number; label: string; lang: string }
 const timing = { duration: 260, easing: 'cubic-bezier(.31,.04,.18,1)' }
 
+// WebView2 can leave almost a whole character after a native ellipsis.
+// Its range exposes the full line and the visible prefix, without the dots.
+// Shift the suffix visually so measuring it never changes the flex layout.
+export function alignCommandTime(timer: HTMLElement, _label: string) {
+  const row = timer.parentElement!
+  const slot = timer.previousElementSibling!
+  const range = document.createRange()
+  const context = document.createElement('canvas').getContext('2d')
+  function align() {
+    const label = slot.querySelector('.label')
+    let offset = 0
+    if (context && label && label.scrollWidth > label.clientWidth) {
+      range.selectNodeContents(label)
+      const [full, visible, extra] = range.getClientRects()
+      if (visible && !extra && visible.left === full.left && visible.width < full.width) {
+        const style = getComputedStyle(label)
+        context.font = style.font
+        const gap = label.getBoundingClientRect().right - visible.right - context.measureText('…').width
+        if (gap > 0 && gap < parseFloat(style.fontSize) * 2) offset = -gap
+      }
+    }
+    row.style.setProperty('--command-offset', offset + 'px')
+  }
+  const observer = new ResizeObserver(align)
+  observer.observe(slot)
+  return {
+    update: align,
+    destroy() {
+      observer.disconnect()
+      row.style.removeProperty('--command-offset')
+    },
+  }
+}
+
 // Keep the counters and chevron in normal flex flow. Only the live caption
 // observes its last painted width, including any interrupted transition.
 export function toolMotion(slot: HTMLElement, read: () => Caption | undefined) {

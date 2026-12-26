@@ -1,10 +1,20 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { ChevronDown, Ellipsis } from 'lucide-svelte'
-  import { liveAction, liveCaption, summarize, toolGlyph, toolName, writeTool } from './detail'
+  import {
+    liveAction,
+    liveCaption,
+    summarize,
+    toolGlyph,
+    toolInput,
+    toolName,
+    writeTool,
+  } from './detail'
   import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
   import RollingText from './RollingText.svelte'
+  import { alignCommandTime } from './toolMotion.svelte'
   import { ui } from '../session.svelte'
+  import { commandElapsed } from '../taskTime'
   import type { StreamProgress } from '../streamProgress'
   import Progress from '../Progress.svelte'
   import Mark from '../Mark.svelte'
@@ -124,6 +134,22 @@
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
     return liveCaption(group, previewItem, lang, cwd)
   })
+  // Follow the visible call, including when a parallel command takes back
+  // the caption. Detached jobs have their own timer in the activity bar.
+  const commandStarted = $derived.by(() => {
+    const item = caption?.item
+    if (!item || item.done || item.error || item.commandStarted == null || !caption?.label) return
+    const command = commandTargets?.get(item)
+    if (command?.background ?? toolInput(item).run_in_background) return
+    const task = command && ui.app.tasks[command.id]
+    return Math.min(item.commandStarted, task?.started ?? Infinity)
+  })
+  const commandClock = $derived(
+    commandStarted != null ? (embedded ? agentProgress : ui.app.progress)?.clock : undefined,
+  )
+  const commandTime = $derived(
+    commandStarted != null && $commandClock ? commandElapsed(commandStarted, $commandClock.now) : '',
+  )
   // Feed patches actions in their original slots. Keep the transition on the
   // each block so only newly appended rows animate in an already open list.
   const toolSlots = $derived(
@@ -205,6 +231,16 @@
         {/if}
       {/snippet}
       <RollingText {label} {lang} id={callId} children={file && !status ? named : undefined} />
+      {#if commandTime}
+        <span
+          class="command-time"
+          use:alignCommandTime={label}
+          aria-live="off"
+          title={lang === 'zh' ? '当前命令已运行 ' + commandTime : 'Command running for ' + commandTime}
+        >
+          {commandTime}
+        </span>
+      {/if}
       {@render progress()}
       <span class="arrow"><ChevronDown size={13} /></span>
       {#if !open && changes?.hidden}
@@ -260,6 +296,44 @@
   }
   button.withCount {
     width: calc(100% + 5px);
+  }
+  .command-time,
+  .command-time ~ :global(.progress),
+  .command-time ~ .arrow {
+    translate: var(--command-offset, 0px);
+  }
+  .command-time {
+    flex: none;
+    /* A duration reads as a suffix of the command, not a separate metric. */
+    margin-inline-start: -4px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  /* Once the caption would shrink to just an ellipsis, keep both clocks
+     readable. The full token count and unit stay in the progress tooltip. */
+  @container (width < 370px) {
+    button.summary:has(.command-time) {
+      gap: 4px;
+    }
+    .command-time {
+      margin-inline-start: -1px;
+    }
+    .command-time + :global(.progress .token-unit) {
+      display: none;
+    }
+  }
+  @container (width < 300px) {
+    .command-time + :global(.progress .token-count) {
+      display: none;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .command-time {
+      transition: opacity 140ms var(--ease-out);
+      @starting-style {
+        opacity: 0;
+      }
+    }
   }
   .line-count {
     flex: none;

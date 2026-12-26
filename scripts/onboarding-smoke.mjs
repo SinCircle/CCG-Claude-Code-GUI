@@ -375,6 +375,8 @@ async function run(browser, base, scenario) {
       await page.getByRole('button', { name: 'CCG instructions' }).click()
       await page.getByRole('button', { name: 'Dismiss reminder' }).click()
       assert.equal(await stage(), 'done')
+      // The reminder is acknowledged before the modal releases Escape to settings.
+      await page.locator('.settings dialog').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
       await page.locator('.settings').waitFor({ state: 'hidden' })
       assert.equal(await dot.count(), 0)
@@ -394,7 +396,8 @@ async function run(browser, base, scenario) {
         [home],
       )
       assert.equal(chat.sent.length, 1)
-      assert.ok(chat.sent[0][0].text.includes(home + '\\CLAUDE.md'))
+      const template = readFileSync('src/lib/settings/instructions.en.md', 'utf8').trim()
+      assert.equal(chat.sent[0][0].text, template.replace('{{file}}', home + '\\CLAUDE.md'))
       assert.equal(await stage(), 'done')
     }
   }

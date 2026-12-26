@@ -157,6 +157,8 @@ fn main() {
         std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").as_deref(),
     );
     tauri::Builder::default()
+        .manage(documents::media::Streams::default())
+        .register_asynchronous_uri_scheme_protocol("ccgmedia", documents::media::serve)
         .manage(launch::Launches::default())
         .plugin(tauri_plugin_single_instance::init(launch::second_instance))
         .plugin(tauri_plugin_dialog::init())
@@ -238,6 +240,8 @@ fn main() {
             documents::preview_document,
             documents::document_directories,
             documents::inline_image,
+            documents::media::prepare_media,
+            documents::media::release_media,
             documents::open_document,
             documents::open_directory,
             documents::reveal_document,

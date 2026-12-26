@@ -7,14 +7,15 @@
   const app = $derived(ui.app)
   import Markdown from './fold/Markdown.svelte'
   import Copy from './fold/Copy.svelte'
+  import FailureNotice from './fold/FailureNotice.svelte'
   import ReplyStatus from './ReplyStatus.svelte'
   let input: HTMLTextAreaElement, log: HTMLElement
   const initialTail = untrack(() => app.sideHistory.at(-1))
   // A pending exchange becomes the last history entry in place. Reuse its
   // question even if the same text is submitted twice.
   const exchanges = $derived(
-    app.sidePending
-      ? [...app.sideHistory, { question: app.sidePending, response: '' }]
+    app.sidePending || app.sideFailed
+      ? [...app.sideHistory, { question: app.sidePending || app.sideFailed, response: '' }]
       : app.sideHistory,
   )
   function arrive(_node: HTMLElement, incoming: boolean) {
@@ -125,7 +126,14 @@
             <span class="copy"><Copy text={item.response} lang={app.lang} /></span>
           </div>
         {/if}
-        {#if !item.response || reporting}
+        {#if !item.response && app.sideFailed}
+          <FailureNotice
+            text={app.sideError}
+            lang={app.lang}
+            onretry={() => app.retrySide()}
+            disabled={app.status === 'starting'}
+          />
+        {:else if !item.response || reporting}
           <div class="running" class:reporting role="status" transition:surface|global={'hint'}>
             <ReplyStatus
               stage={reporting ? 'reporting' : 'requesting'}
@@ -137,7 +145,7 @@
       </div>
     {/each}
   </div>
-  {#if app.sideError}<p class="error">{app.sideError}</p>{/if}
+  {#if app.sideError && !app.sideFailed}<p class="error">{app.sideError}</p>{/if}
   <div class="entry">
     <textarea
       rows="1"
@@ -154,7 +162,7 @@
     <div class="row">
       <span>/btw</span>
       <div class="spacer"></div>
-      {#if app.sideHistory.length}<button
+      {#if app.sideHistory.length || app.sideFailed}<button
           class="icon"
           disabled={!!app.sidePending}
           title={t('清空侧聊', 'Clear side chat')}
@@ -240,7 +248,8 @@
     left: -29px;
     top: -2px;
   }
-  .answer {
+  .answer,
+  .reply > :global(.notice.error) {
     position: relative;
     margin-left: 12px;
     margin-bottom: 18px;

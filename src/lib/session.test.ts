@@ -22,6 +22,7 @@ async function chat() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.resetAllMocks()
   vi.unstubAllGlobals()
@@ -147,6 +148,42 @@ it('shows missing file feedback without replacing the chat status', async () => 
   expect(app.sessionState(app.id)).toBe('check')
   app.notice = ''
   expect(app.sessionState(app.id)).toBe('')
+})
+
+it('gives each missing link two seconds, including repeated clicks on the same link', async () => {
+  vi.useFakeTimers()
+  const app = await chat()
+  vi.mocked(invoke).mockRejectedValue('not_found')
+  await app.openDocument('missing.md')
+  vi.advanceTimersByTime(1500)
+  await app.openDocument('missing.md')
+  vi.advanceTimersByTime(1999)
+  expect(app.error).toContain('File not found')
+  vi.advanceTimersByTime(1)
+  expect(app.error).toBe('')
+
+  await app.openDocument('removed/')
+  vi.advanceTimersByTime(1999)
+  expect(app.error).toContain('Folder not found')
+  vi.advanceTimersByTime(1)
+  expect(app.error).toBe('')
+})
+
+it('cancels the missing-link timer on dismissal or replacement by a lasting error', async () => {
+  vi.useFakeTimers()
+  const app = await chat()
+  vi.mocked(invoke).mockRejectedValue('not_found')
+  await app.revealDocument('missing.md')
+  vi.advanceTimersByTime(1000)
+  app.error = ''
+  expect(vi.getTimerCount()).toBe(0)
+  await app.openExternal('missing.docx')
+  vi.advanceTimersByTime(1000)
+  expect(app.error).toContain('File not found')
+  app.fail('Connection lost')
+  vi.advanceTimersByTime(3000)
+  expect(app.error).toBe('Connection lost')
+  expect(app.sessionState(app.id)).toBe('check')
 })
 
 it('keeps other document failures and unrelated errors visible in history', async () => {
@@ -492,16 +529,37 @@ it('tracks each queued steer until Claude starts it, even across an earlier resu
   app.consume(lifecycle('unrelated', 'queued'))
   app.consume({ ...lifecycle(first, 'started'), agent_id: 'child' })
   app.consume({ ...lifecycle(first, 'started'), isReplay: true })
+  expect(app.waitingSteers.map((e) => e.uuid)).toEqual([first, second])
+  expect(app.inputEvents.slice(-2).map((e) => e.uuid)).toEqual([first, second])
+  expect(app.events.some((e) => e.priority === 'next')).toBe(false)
+  app.consume({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'run', name: 'Bash' }] },
+  })
   app.consume({ type: 'assistant', message: { content: 'previous response' } })
-  await vi.waitFor(() => expect(app.events.at(-1)?.type).toBe('assistant'))
-  expect(feed.display(app.events, app.busy).some((r) => r.kind === 'process')).toBe(false)
+  await vi.waitFor(() => expect(app.events.at(-1)?.message?.content).toBe('previous response'))
+  expect(feed.display(app.events, app.busy)).toMatchObject([
+    { kind: 'user' },
+    { kind: 'group', actions: [{ name: 'Read' }, { name: 'Bash' }] },
+    { kind: 'assistant', text: 'previous response' },
+  ])
   const result = { type: 'result', subtype: 'success', queued_turn_count: 0, duration_ms: 1000 }
   app.consume({ ...result, user_message_uuids: [initial], result: 'previous response' })
   expect([...app.queuedInputs]).toEqual([first, second])
+  expect(app.waitingSteers).toHaveLength(2)
   app.consume(lifecycle(first, 'started'))
   expect([...app.queuedInputs]).toEqual([second])
+  expect(app.waitingSteers.map((e) => e.uuid)).toEqual([second])
+  expect(app.events.at(-1)?.uuid).toBe(first)
+  app.consume({ type: 'assistant', message: { content: 'first adjustment' } })
   app.consume({ ...result, user_message_uuids: [first, second], result: 'both handled' })
   expect(app.queuedInputs.size).toBe(0)
+  expect(app.waitingSteers).toHaveLength(0)
+  expect(app.events.slice(-3)).toMatchObject([
+    { type: 'assistant' },
+    { type: 'user', uuid: second },
+    { type: 'result' },
+  ])
   expect(app.busy).toBe(false)
   expect(feed.display(app.events, false).map((r) => r.kind)).toEqual([
     'user',
@@ -511,6 +569,27 @@ it('tracks each queued steer until Claude starts it, even across an earlier resu
     'assistant',
   ])
   expect(invoke).toHaveBeenCalledTimes(3)
+})
+
+it('places a steer only once if it starts before send resolves and releases pending input on disconnect', async () => {
+  const app = await chat()
+  await app.turn({ text: 'question', files: [] })
+  const sending = app.turn({ text: 'first', files: [] }, true)
+  const { message } = vi.mocked(invoke).mock.calls.at(-1)![1] as { message: { uuid: string } }
+  for (const state of ['queued', 'started'])
+    app.consume({ type: 'command_lifecycle', command_uuid: message.uuid, state })
+  await sending
+  expect(app.waitingSteers).toHaveLength(0)
+  expect(app.events.filter((e) => e.uuid === message.uuid)).toHaveLength(1)
+  await app.turn({ text: 'second', files: [] }, true)
+  const id = app.checkpoints.at(-1)!.id
+  app.consume({ type: 'command_lifecycle', command_uuid: id, state: 'queued' })
+  app.consume({ type: 'ccg_exit', error: 'Offline' })
+  expect(app.waitingSteers).toHaveLength(0)
+  expect(app.queuedInputs.size).toBe(0)
+  expect(app.events.slice(-2)).toMatchObject([{ type: 'user', uuid: id }, { type: 'ccg_exit' }])
+  expect(app.canRetry).toBe(true)
+  expect(app.draft.text).toBe('')
 })
 
 it('recognizes autonomous work before the first stream frame and keeps a queued steer on interrupt', async () => {
@@ -523,12 +602,12 @@ it('recognizes autonomous work before the first stream frame and keeps a queued 
   app.draft = { text: 'continue', files: [] }
   await app.submit()
   const id = app.checkpoints[0].id
-  expect(app.events.at(-1)).toMatchObject({ uuid: id, priority: 'next' })
+  expect(app.inputEvents.at(-1)).toMatchObject({ uuid: id, priority: 'next' })
   await app.interrupt()
   app.consume({ type: 'result', subtype: 'error_during_execution', queued_turn_count: 0 })
   expect([app.busy, app.stopping, app.draft.text]).toEqual([true, false, ''])
   app.consume({ type: 'result', is_error: true, user_message_uuid: id })
-  expect([app.busy, app.draft.text]).toEqual([false, 'continue'])
+  expect([app.busy, app.draft.text, app.canRetry]).toEqual([false, '', true])
 })
 
 it.each(['task_updated', 'task_notification', 'background_tasks_changed'])(
@@ -602,6 +681,58 @@ it('leaves approvals and the local queue alone when a receipt belongs to a diffe
 })
 
 const session = { id: 'chat', cwd: 'D:/project', title: 'Example', updated: 12 }
+
+it('retries the last saved API failure without inserting it into the reopened draft', async () => {
+  const app = await chat()
+  const { ui } = await import('./session.svelte')
+  const saved = { ...session, id: 'failed-chat' }
+  const message = { role: 'user', content: 'Check my report' }
+  vi.mocked(invoke).mockResolvedValueOnce([
+    { type: 'user', uuid: 'previous', message },
+    {
+      type: 'assistant',
+      isApiErrorMessage: true,
+      apiErrorStatus: 502,
+      message: { content: 'Bad Gateway' },
+    },
+  ])
+  await app.enter(saved.cwd, saved)
+  const reopened = ui.app
+  expect(reopened.canRetry).toBe(true)
+  expect(reopened.draft.text).toBe('')
+  reopened.status = 'ready'
+  reopened.draft.text = 'Another message'
+  const control = vi.spyOn(reopened, 'control').mockResolvedValue({ rewound: true })
+  await reopened.retryFailed()
+  expect(control).toHaveBeenCalledWith({
+    subtype: 'rewind_conversation',
+    target_message_uuid: 'previous',
+  })
+  expect(reopened.events).toMatchObject([
+    { type: 'user', message: { content: [{ type: 'text', text: message.content }] } },
+  ])
+  expect(reopened.draft.text).toBe('Another message')
+})
+
+it('keeps the failure and new draft if sending the retry fails after a successful rewind', async () => {
+  const app = await chat()
+  await app.turn({ text: 'Original', files: [] })
+  app.consume({ type: 'result', is_error: true, result: 'API Error: 429' })
+  app.draft.text = 'Unrelated draft'
+  const original = app.events
+  const rewind = vi.mocked(app.control).mockClear().mockResolvedValue({ rewound: true })
+  vi.mocked(invoke).mockRejectedValueOnce('Pipe closed')
+  await app.retryFailed()
+  expect(app.events).toBe(original)
+  expect(app.canRetry).toBe(true)
+  expect(app.queue).toHaveLength(0)
+  expect(app.draft.text).toBe('Unrelated draft')
+  app.status = 'ready'
+  await app.retryFailed()
+  expect(rewind).toHaveBeenCalledTimes(1)
+  expect(app.events).toMatchObject([{ type: 'user', message: original[0].message }])
+  expect(app.draft.text).toBe('Unrelated draft')
+})
 
 it('keeps the first message title and skips the extra title request when disabled', async () => {
   const app = await chat()

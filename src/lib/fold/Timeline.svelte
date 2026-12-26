@@ -6,8 +6,8 @@
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
   import { untrack, type Snippet } from 'svelte'
-  import { ChevronDown, CircleAlert, Pencil } from 'lucide-svelte'
-  import { failureLabel } from '../turnFailure'
+  import { ChevronDown, Pencil } from 'lucide-svelte'
+  import FailureNotice from './FailureNotice.svelte'
   import type { Job } from '../jobs'
   import Activity from './Activity.svelte'
   import Tool from './Tool.svelte'
@@ -21,6 +21,7 @@
 
   let {
     events,
+    waitingSteers = [],
     queuedInputs,
     runningCommands = [],
     lang,
@@ -34,11 +35,14 @@
     oninspect,
     onsession,
     onedit,
+    onretry,
+    retryDisabled = false,
     editing,
     footer,
     children,
   }: {
     events: any[]
+    waitingSteers?: readonly any[]
     queuedInputs?: ReadonlySet<string>
     runningCommands?: readonly Job[]
     lang: Lang
@@ -52,6 +56,8 @@
     oninspect?: () => void
     onsession?: (id: string) => void
     onedit?: (uuid: string) => void
+    onretry?: () => void
+    retryDisabled?: boolean
     editing?: string
     footer?: Snippet<[goal: string]>
     children?: Snippet<[inGroup: boolean, reporting: boolean, Status: typeof ReplyStatus]>
@@ -89,6 +95,10 @@
     editing ? rows.findIndex((row) => row.kind === 'user' && row.uuid === editing) : -1,
   )
   const displayed = $derived(cut < 0 ? rows.slice(start) : rows.slice(start, cut))
+  // One keyed list keeps the same bubble, selection and attachment nodes
+  // when the CLI starts a steer and the status moves to the other side.
+  const waiting = $derived(waitingSteers.length ? new Feed().update(waitingSteers) : [])
+  const entries = $derived([...displayed, null, ...waiting])
   // Only animate rows that actually disappear into a closed disclosure.
   const folded = $derived.by(() => {
     const keys = new Set<number>()
@@ -183,12 +193,17 @@
     />
   {:else if row.kind === 'notice'}
     {#if row.error}
-      {@const text = row.text || failureLabel(row.failure || '', lang)}
-      <div class="notice error">
-        <CircleAlert size={15} aria-hidden="true" />
-        <span>{text}</span>
-        <div class="actions"><Copy {lang} {text} /></div>
-      </div>
+      {@const retry = row === rows.at(-1) && !editing && !busy ? onretry : undefined}
+      <FailureNotice
+        {lang}
+        text={row.text}
+        kind={row.failure}
+        onretry={retry}
+        disabled={retryDisabled}
+        worked={!!retry &&
+          rows.findLastIndex((r) => r.kind === 'group' || r.kind === 'process') >
+            rows.findLastIndex((r) => r.kind === 'user')}
+      />
     {:else}
       <div class="notice" out:foldTurn|global={row.key}>
         {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
@@ -242,13 +257,15 @@
       {zh ? '加载更早的消息' : 'Show earlier messages'}
     </button>
   {/if}
-  {#each displayed as row (row.key)}
-    {@const stamp = dividers?.get(row.key)}
+  {#each entries as row (row?.kind === 'user' && row.uuid ? row.uuid : (row?.key ?? 'status'))}
+    {@const stamp = row?.kind === 'user' && !row.steer ? dividers?.get(row.key) : undefined}
     {#if stamp != null}
       {@const when = timeLabel(stamp, lang, today)}
       <time class="time-divider" datetime={when.iso}><span>{when.day}</span> {when.clock}</time>
     {/if}
-    {#if row.kind === 'process'}
+    {#if !row}
+      {@render children?.(!!liveGroup, !!liveReply, ReplyStatus)}
+    {:else if row.kind === 'process'}
       {@const open = opened.has(row.key)}
       {@const label = processLabel(row.duration, lang)}
       <section class="process" in:foldTurn|global={row.rows}>
@@ -284,7 +301,6 @@
       {@render entry(row)}
     {/if}
   {/each}
-  {@render children?.(!!liveGroup, !!liveReply, ReplyStatus)}
 </div>
 {@render footer?.(goal)}
 
@@ -466,7 +482,7 @@
     color: var(--muted);
     border-radius: 6px;
   }
-  :is(article, .notice):hover .actions,
+  article:hover .actions,
   .actions:has(:global(:focus-visible)) {
     pointer-events: auto;
     opacity: 1;
@@ -479,17 +495,6 @@
     user-select: text;
   }
   .error {
-    color: var(--red);
-  }
-  .notice.error {
-    position: relative;
-    display: grid;
-    grid-template-columns: 15px minmax(0, 1fr);
-    column-gap: 8px;
-    color: var(--ink);
-  }
-  .notice.error > :global(svg) {
-    margin-top: calc((1lh - 15px) / 2);
     color: var(--red);
   }
   .earlier {

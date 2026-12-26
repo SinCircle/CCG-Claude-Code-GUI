@@ -42,13 +42,13 @@
     return source.snapshot()
   })
   const duration = $derived($clock.elapsed)
-  const total = $derived(tokens ? count(tokens) + ' tokens' : '')
+  const total = $derived(tokens ? count(tokens) : '')
   const elapsed = $derived(
     duration >= 1
       ? (duration >= 60 ? Math.floor(duration / 60) + 'm ' : '') + (duration % 60) + 's'
       : '',
   )
-  const label = $derived([total, elapsed].filter(Boolean).join(' · '))
+  const label = $derived([total && total + ' tokens', elapsed].filter(Boolean).join(' · '))
   const hint = $derived(
     [
       label,
@@ -64,7 +64,11 @@
   <span class="progress" class:waiting title={hint} aria-live="off">
     {#if !standalone}·{/if}
     {#if !agentProgress && !(standalone && waiting)}
-      <span class="metrics">{label}{waiting ? ' ·' : ''}</span>
+      <span class="metrics">
+        {#if total}<span class="token-count">
+            {total}<span class="token-unit">{' tokens'}</span>{elapsed ? ' · ' : ''}
+          </span>{/if}{elapsed}{waiting ? ' ·' : ''}
+      </span>
     {/if}
     {#if waiting}
       <span class="response-wait">{t('等待回复', 'Waiting for a response')} · {$clock.quiet}s</span>

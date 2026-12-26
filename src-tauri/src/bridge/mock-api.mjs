@@ -61,17 +61,17 @@ async function nextBlock(messages) {
   const last = dialog.at(-1)
   const prompt = last?.role === 'user' ? messageText(last) : ''
   if (gui && prompt.includes('CCG_DOCUMENT_TEST')) {
-    // Only the document suite creates docs/. Return actual Windows paths in
-    // prose, code spans and explicit Markdown images.
+    // Only the document suite creates docs/. Exercise explicit file links and inline images.
     const docs = join(cwd, 'docs')
-    const paths = readdirSync(docs).map((name) => join(docs, name))
-    const lines = paths.map((path) => {
-      if (path.endsWith('.js')) return '- 源码：' + path
+    const lines = readdirSync(docs).map((name) => {
+      const path = join(docs, name)
       if (path.endsWith('.png')) return '- ![](<' + path + '>)'
-      if (path.endsWith('.ps1')) return '- PowerShell：`' + path + '`'
-      return '- `' + path + '`'
+      return '- [' + name + '](<' + path + '>)'
     })
-    return { type: 'text', text: '这些文件可以直接查看。\n\n' + lines.join('\n') }
+    return {
+      type: 'text',
+      text: '17/18（6.3 刚发布）、capture.bin、`review notes.md`。\n\n' + lines.join('\n'),
+    }
   }
   if (gui && prompt.includes('CCG_LATE_DESTINATION_TEST')) {
     return {
