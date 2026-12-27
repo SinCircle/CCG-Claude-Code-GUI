@@ -1,8 +1,22 @@
-export function shellCommand(name: string) {
-  return name === 'Bash' || name === 'PowerShell'
+import { writeTool } from './fold/streamPath'
+
+// New tools (including MCP calls) execute by default. Native edits, generated
+// checklists and prompts for the user have no separate execution to time.
+const untimed = new Set([
+  'TodoWrite',
+  'TaskCreate',
+  'TaskUpdate',
+  'AskUserQuestion',
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'StructuredOutput',
+])
+
+export function timedTool(name: string) {
+  return !writeTool(name) && !untimed.has(name)
 }
 
-export function commandElapsed(started: number, now: number) {
+export function toolElapsed(started: number, now: number) {
   return now - started >= 8000 ? elapsedLabel({ started }, now) : ''
 }
 

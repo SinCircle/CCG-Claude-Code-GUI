@@ -12,12 +12,14 @@
     task,
     detail,
     glyph,
+    toolActive = false,
     statusLabel,
   }: {
     label: string
     task: Sample & { status: RunState }
     detail?: string
     glyph?: string
+    toolActive?: boolean
     statusLabel?: string
   } = $props()
 </script>
@@ -32,7 +34,7 @@
   </span>
   {#if detail}
     <span class="sub">
-      {#if glyph}<ToolIcon name={glyph} active />{/if}
+      {#if glyph}<ToolIcon name={glyph} active={toolActive} />{/if}
       <RollingText lang={ui.app.lang} id={detail} label={detail} />
     </span>
   {/if}

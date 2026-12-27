@@ -7,7 +7,7 @@ import {
   runningAgents,
   updateTasks,
 } from './agents'
-import { Feed } from './fold/feed'
+import { Feed, toolRunning } from './fold/feed'
 
 const agent = (id: string) => ({
   type: 'assistant',
@@ -416,10 +416,122 @@ it('retains the parent of a streamed call when the final envelope omits it', () 
   ])
 })
 
+it('routes an approval without a parent ID only to the agent that owns the tool', () => {
+  const events = [
+    agent('call'),
+    agent('other'),
+    {
+      type: 'assistant',
+      parent_tool_use_id: 'call',
+      ccgReceivedAt: 1000,
+      message: { content: [{ type: 'tool_use', id: 'read', name: 'Read' }] },
+    },
+    { type: 'ccg_tool_decision', tool_use_id: 'read', allow: true, ccgReceivedAt: 32000 },
+  ]
+  const rows = agentRows(events, { task: started }, [], true)
+  expect(rows.find((r) => r.key === 'other')?.events).toHaveLength(0)
+  expect(new Feed(true).update(rows.find((r) => r.key === 'call')!.events)).toMatchObject([
+    { actions: [{ name: 'Read', toolStarted: 32000 }] },
+  ])
+  expect(new Feed().update(events)).toMatchObject([{ actions: [{ name: 'Agent' }, { name: 'Agent' }] }])
+})
+
+it('routes a batch without a parent ID to each child timeline by tool ID', () => {
+  const read = (parent: string, ...ids: string[]) => ({
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    message: { content: ids.map((id) => ({ type: 'tool_use', name: 'Read', id })) },
+  })
+  const result = (id: string) => ({ type: 'tool_result', tool_use_id: id, content: id })
+  const events = [
+    agent('call'),
+    agent('other'),
+    read('call', 'a', 'b'),
+    read('other', 'c'),
+    {
+      type: 'user',
+      uuid: 'batch',
+      message: { content: [result('a'), result('c'), result('b'), { type: 'text', text: 'Main' }] },
+    },
+  ]
+  const rows = agentRows(events, { task: started }, [], true)
+  for (const row of rows) {
+    const ids = row.key === 'call' ? ['a', 'b'] : ['c']
+    expect(toolRunning(row.action)).toBe(false)
+    expect(new Feed(true).update(row.events)).toMatchObject([
+      { actions: ids.map((id) => ({ toolUseId: id, done: true, output: id })) },
+    ])
+  }
+  expect(new Feed().update(events)).toMatchObject([
+    { actions: [{ name: 'Agent' }, { name: 'Agent' }] },
+    { kind: 'user', text: 'Main' },
+  ])
+})
+
 it('does not let an orphan tool heartbeat mask the saved transcript', () => {
   const events = [
     agent('call'),
     { type: 'tool_progress', parent_tool_use_id: 'call', tool_use_id: 'read' },
   ]
   expect(agentRows(events, { task: started }, [], false)[0].events).toHaveLength(0)
+})
+
+it('stops an embedded tool on a task-only receipt without waking the main conversation', () => {
+  const events = [
+    agent('call'),
+    {
+      type: 'assistant',
+      parent_tool_use_id: 'call',
+      ccgReceivedAt: 1000,
+      message: { content: [{ type: 'tool_use', id: 'shell', name: 'Bash' }] },
+    },
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      tool_use_id: 'shell',
+      task_id: 'build',
+      ccgReceivedAt: 17000,
+    },
+  ]
+  const [child] = agentRows(events, { task: started }, [], true)
+  expect(toolRunning(child.action)).toBe(false)
+  const feed = new Feed(true)
+  expect(feed.display(child.events, true)).toMatchObject([{ actions: [{ name: 'Bash', done: true }] }])
+  expect(feed.agentProgress?.timing(26999).phase).toBe('')
+  expect(feed.agentProgress?.timing(27000).phase).toBe('waiting')
+  expect(new Feed().update(events)).toMatchObject([{ actions: [{ name: 'Agent' }] }])
+})
+
+it('animates only the pending child call as parallel tools return and late events arrive', () => {
+  const child = (type: string, ...content: object[]) => ({
+    type,
+    parent_tool_use_id: 'call',
+    message: { content },
+  })
+  const read = { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'notes.md' } }
+  const lookup = { type: 'mcp_tool_use', id: 'lookup', name: 'mcp__docs__search', input: {} }
+  const events: object[] = [agent('call'), child('assistant', read, lookup)]
+  const active = () => agentRows(events, { task: started }, [], true)[0]
+  expect(active().action?.toolUseId).toBe('lookup')
+  expect(toolRunning(active().action)).toBe(true)
+  events.push(child('assistant', { type: 'mcp_tool_result', tool_use_id: 'lookup' }))
+  expect(active().action?.toolUseId).toBe('read')
+  expect(toolRunning(active().action)).toBe(true)
+  events.push(child('user', { type: 'tool_result', tool_use_id: 'read', is_error: true }))
+  events.push(child('assistant', lookup), {
+    type: 'tool_progress',
+    parent_tool_use_id: 'call',
+    tool_use_id: 'read',
+    description: 'Late progress',
+  })
+  expect(active()).toMatchObject({
+    status: 'running',
+    toolCount: 2,
+    action: { toolUseId: 'read', done: true, error: true },
+  })
+  expect(toolRunning(active().action)).toBe(false)
+  events.push(child('assistant', { ...read, id: 'retry' }))
+  expect(toolRunning(active().action)).toBe(true)
+  events.push({ type: 'ccg_tool_decision', tool_use_id: 'retry', allow: false })
+  expect(toolRunning(active().action)).toBe(false)
 })

@@ -1065,7 +1065,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
       .filter({ hasText: new RegExp('^' + result + '$') })
       .waitFor()
     await heading.locator('.label').filter({ hasText: description }).waitFor({ timeout: 1500 })
-    await heading.locator('.tool-icon.active[data-tool="Bash"]').waitFor()
+    await heading.locator('.tool-icon[data-tool="Bash"]:not(.active)').waitFor()
     assert.equal(await tool.locator('.tool-icon.active').count(), 0)
     await checkPending()
     if (index === 0) await heading.click()

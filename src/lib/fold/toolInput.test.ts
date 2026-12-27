@@ -111,12 +111,12 @@ describe('tool visibility', () => {
     expect(live).toContain('Editing')
     expect(live).toContain('next')
   })
-  it('keeps a live, animated receipt until the group closes and gives priority to required actions', () => {
+  it('stops the tool animation on receipt and gives priority to required actions', () => {
     const item: Action = {
       role: 'tool',
       name: 'Read',
       depth: 0,
-      done: true,
+      done: false,
       input: { file_path: 'D:/private/a.ts' },
     }
     const activity = (
@@ -141,9 +141,12 @@ describe('tool visibility', () => {
           toggle: () => {},
         },
       }).body
+    expect(activity()).toMatch(/class="[^"]*tool-icon[^"]*active/)
+    item.done = true
     const body = activity()
     expect(body).toContain('Read a.ts')
-    expect(body).toMatch(/class="[^"]*tool-icon[^"]*active/)
+    expect(body).toContain('data-tool="Read"')
+    expect(body).not.toMatch(/class="[^"]*tool-icon[^"]*active/)
     expect(body).not.toMatch(/Working|Thinking|private|Reading/)
     for (const status of ['Waiting for you', 'Retrying · Rate limit']) {
       expect(activity(status)).toContain(status)

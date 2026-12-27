@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { commandElapsed } from '../taskTime'
+import { toolElapsed } from '../taskTime'
 import { Feed, formatValue, liveGroupFor, outputImages, outputText, type Group } from './feed'
 import {
   changeLines,
@@ -563,53 +563,150 @@ it('does not let background task events steal the live caption after their launc
   expect(liveAction(group())?.toolUseId).toBe('b')
 })
 
-it('starts the shell clock after argument streaming and keeps it through the canonical echo', () => {
-  const feed = new Feed()
-  const events: any[] = [
-    { ...start(use('a', 'Bash')), ccgReceivedAt: 1000 },
-    partial('{"description":"Check results","command":"test"}'),
+it.each(['Bash', 'WebFetch', 'mcp__docs__lookup'])(
+  'starts the %s clock after argument streaming and keeps it through the canonical echo',
+  (name) => {
+    const feed = new Feed()
+    const events: any[] = [
+      { ...start(use('a', name)), ccgReceivedAt: 1000 },
+      partial('{"description":"Check results"}'),
+    ]
+    const active = () => liveAction(feed.update(events)[0] as Group)!
+    expect(active().toolStarted).toBeUndefined()
+    events.push({ ...stream('content_block_stop'), ccgReceivedAt: 21000 })
+    expect(active().toolStarted).toBe(21000)
+    events.push({ ...assistant(use('a', name)), ccgReceivedAt: 23000 })
+    const origin = active().toolStarted!
+    expect(origin).toBe(21000)
+    expect(toolElapsed(origin, 28999)).toBe('')
+    expect(toolElapsed(origin, 29000)).toBe('8s')
+    expect(toolElapsed(origin, 29999)).toBe('8s')
+    expect(toolElapsed(origin, 30000)).toBe('9s')
+    expect(toolElapsed(origin, 81000)).toBe('1m 0s')
+  },
+)
+
+it('times executable tools by default, never generated changes, requests for input or task notices', () => {
+  const timed = [
+    'Bash',
+    'PowerShell',
+    'Read',
+    'Glob',
+    'Grep',
+    'WebSearch',
+    'WebFetch',
+    'ToolSearch',
+    'TaskOutput',
+    'Agent',
+    'Task',
+    'Workflow',
+    'Skill',
+    'mcp__remote__edit',
+    'NewTool',
   ]
-  const active = () => liveAction(feed.update(events)[0] as Group)!
-  expect(active().commandStarted).toBeUndefined()
-  events.push({ ...stream('content_block_stop'), ccgReceivedAt: 21000 })
-  expect(active().commandStarted).toBe(21000)
-  events.push({ ...assistant(use('a', 'Bash')), ccgReceivedAt: 23000 })
-  const origin = active().commandStarted!
-  expect(origin).toBe(21000)
-  expect(commandElapsed(origin, 28999)).toBe('')
-  expect(commandElapsed(origin, 29000)).toBe('8s')
-  expect(commandElapsed(origin, 29999)).toBe('8s')
-  expect(commandElapsed(origin, 30000)).toBe('9s')
-  expect(commandElapsed(origin, 81000)).toBe('1m 0s')
+  const untimed = [
+    'Write',
+    'Edit',
+    'NotebookEdit',
+    'MultiEdit',
+    'TodoWrite',
+    'TaskCreate',
+    'TaskUpdate',
+    'AskUserQuestion',
+    'EnterPlanMode',
+    'ExitPlanMode',
+    'StructuredOutput',
+  ]
+  const group = new Feed().update([
+    { ...assistant(...[...timed, ...untimed].map((name) => use(name, name))), ccgReceivedAt: 1000 },
+    ...untimed.flatMap((tool_use_id) => [
+      { type: 'ccg_tool_decision', tool_use_id, allow: true, ccgReceivedAt: 2000 },
+      { type: 'tool_progress', tool_use_id, elapsed_time_seconds: 20, ccgReceivedAt: 23000 },
+    ]),
+    { type: 'system', subtype: 'task_started', task_id: 'orphan', ccgReceivedAt: 24000 },
+  ])[0] as Group
+  expect(group.actions.filter((a) => a.toolStarted != null).map((a) => a.name)).toEqual(timed)
 })
 
-it('keeps separate origins for parallel commands, late progress and a remounted feed', () => {
+it('times a server tool between streamed blocks without waiting for the final message', () => {
+  const call = { ...use('web', 'web_search'), type: 'server_tool_use' }
+  const receipt = { type: 'web_search_tool_result', tool_use_id: 'web', content: [] }
+  const events: any[] = [start(call), { ...stream('content_block_stop'), ccgReceivedAt: 1200 }]
+  const feed = new Feed()
+  const active = () => liveAction(feed.update(events)[0] as Group)!
+  expect(active().toolStarted).toBe(1200)
+  events.push(start(receipt, 1))
+  expect(active().done).toBe(true)
+  events.push({ ...assistant(call, receipt), ccgReceivedAt: 11000 })
+  expect(active()).toMatchObject({ toolStarted: 1200, done: true })
+  expect((feed.update(events)[0] as Group).actions).toHaveLength(1)
+})
+
+it('uses the current call for a missing subject and closes a typed MCP result', () => {
+  const events: any[] = [
+    { ...assistant(use('a', 'Read', { file_path: 'notes.md' })), ccgReceivedAt: 1000 },
+    { ...assistant(use('b', 'Agent')), ccgReceivedAt: 9000 },
+  ]
+  const feed = new Feed()
+  const group = () => feed.update(events)[0] as Group
+  const caption = liveCaption(group(), liveAction(group())!, 'en', '')
+  expect(caption.item.toolUseId).toBe('b')
+  expect(caption.label).not.toContain('notes.md')
+  events.push(
+    { ...assistant({ ...use('m', 'lookup'), type: 'mcp_tool_use' }), ccgReceivedAt: 18000 },
+    {
+      type: 'user',
+      message: { content: [{ type: 'mcp_tool_result', tool_use_id: 'm', content: 'Done' }] },
+    },
+  )
+  expect(group().actions.at(-1)).toMatchObject({ toolStarted: 18000, done: true })
+})
+
+it('keeps separate origins for parallel tools, late progress and a remounted feed', () => {
   const feed = new Feed()
   const events: any[] = [
-    { ...assistant(use('a', 'PowerShell')), timestamp: new Date(40000).toISOString() },
+    { ...assistant(use('a', 'mcp__source__query')), timestamp: new Date(40000).toISOString() },
     { ...assistant(use('b', 'Bash')), ccgReceivedAt: 55000 },
   ]
   const active = (source = feed) => liveAction(source.update(events)[0] as Group)!
   const progress = { type: 'tool_progress', tool_use_id: 'a', ccgReceivedAt: 60000 }
   events.push({ ...progress, elapsed_time_seconds: 25 })
-  expect(active().commandStarted).toBe(55000)
+  expect(active().toolStarted).toBe(55000)
   events.push(result('b'), { ...progress, elapsed_time_seconds: 8 })
-  expect(active()).toMatchObject({ toolUseId: 'a', commandStarted: 35000 })
-  expect(active(new Feed()).commandStarted).toBe(35000)
+  expect(active()).toMatchObject({ toolUseId: 'a', toolStarted: 35000 })
+  expect(active(new Feed()).toolStarted).toBe(35000)
   events.push(result('a'), { ...assistant(use('c', 'Read')), ccgReceivedAt: 65000 })
-  expect(active().commandStarted).toBeUndefined()
+  expect(active().toolStarted).toBe(65000)
 })
 
-it('does not count the wait for permission or time a denied command', () => {
+it('never includes the approval wait or restarts a denied call after late progress', () => {
   const feed = new Feed()
-  const events: any[] = [{ ...assistant(use('a', 'Bash')), ccgReceivedAt: 2000 }]
-  const decision = { type: 'ccg_command_decision', tool_use_id: 'a', ccgReceivedAt: 32000 }
+  const events: any[] = [{ ...assistant(use('a', 'WebFetch')), ccgReceivedAt: 2000 }]
+  const decision = { type: 'ccg_tool_decision', tool_use_id: 'a', ccgReceivedAt: 32000 }
+  const progress = { type: 'tool_progress', elapsed_time_seconds: 35, ccgReceivedAt: 37000 }
   const active = () => liveAction(feed.update(events)[0] as Group)!
-  events.push({ ...decision, allow: true })
-  expect(active().commandStarted).toBe(32000)
+  events.push({ ...decision, allow: true }, { ...progress, tool_use_id: 'a' })
+  expect(active()).toMatchObject({ toolStarted: 32000, progress: '5s' })
   events.push({ ...assistant(use('b', 'PowerShell')), ccgReceivedAt: 40000 })
-  events.push({ ...decision, tool_use_id: 'b', allow: false })
-  expect(active().commandStarted).toBeUndefined()
+  events.push({ ...decision, tool_use_id: 'b', allow: false, ccgReceivedAt: 42000 })
+  events.push(
+    { ...progress, tool_use_id: 'b', ccgReceivedAt: 50000 },
+    { ...assistant(use('b', 'PowerShell')), ccgReceivedAt: 51000 },
+  )
+  const group = feed.update(events)[0] as Group
+  const denied = group.actions.find((item) => item.toolUseId === 'b')!
+  expect(denied).toMatchObject({ toolApproved: false, done: true, error: true })
+  expect(denied.toolStarted).toBeUndefined()
+  expect(liveAction(group)).toMatchObject({ toolUseId: 'a', toolStarted: 32000 })
+})
+
+it('stops an untimed edit immediately when declined, before any tool result', () => {
+  const group = new Feed().update([
+    assistant(use('edit', 'Edit')),
+    { type: 'ccg_tool_decision', tool_use_id: 'edit', allow: false, ccgReceivedAt: 42000 },
+  ])[0] as Group
+  expect(pendingAction(group.actions)).toBeUndefined()
+  expect(liveAction(group)).toMatchObject({ name: 'Edit', done: true, error: true })
 })
 
 it('uses actual progress and batch captions without retaining or overwriting unrelated titles', () => {

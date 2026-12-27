@@ -422,7 +422,7 @@ it('keeps a slash in the launch title across child tools without repeating it as
   expect(
     sessionActivity(tasks, index.update(events, tasks), [], '', index.agents.rows(tasks)),
   ).toMatchObject([{ name: title, detail: '' }])
-  const action = 'Check the report schema and validate the latest data export'
+  const action = 'Compare CSV/JSON/XML exports and validate the latest data'
   const child = { ...tool('c', 'Bash', action, 'node test.js'), parent_tool_use_id: 'a' }
   const live = [...events, child]
   expect(
@@ -430,6 +430,45 @@ it('keeps a slash in the launch title across child tools without repeating it as
   ).toMatchObject([{ name: title, detail: action }])
   const row = agentRows(live, tasks, [], true)[0]
   expect(agentActivity(row, 'en')).toEqual({ name: title, detail: action, glyph: 'Bash' })
+})
+
+it('keeps slash-separated terms in agent progress but excludes paths, URLs and commands', () => {
+  const agent = { title: 'Review reports', lastTool: 'Bash' }
+  const detail = (progress: string) => agentActivity({ ...agent, progress }, 'zh').detail
+  expect(detail('核对视频/音频时间轴')).toBe('核对视频/音频时间轴')
+  for (const progress of ['Open /tmp/log', 'src/main.ts', 'Visit https://example.org', 'git status'])
+    expect(detail(progress)).toBe('Bash')
+})
+
+it('uses a delayed tool description only for its own agent call', () => {
+  const tasks = updateTasks({}, { ...start('a', 'local_agent'), description: 'Review reports' })
+  const call = (id: string) => ({ ...tool(id, 'Bash', '', 'sleep 30'), parent_tool_use_id: 'a' })
+  const progress = (id: string, description: string) => ({
+    type: 'tool_progress',
+    parent_tool_use_id: 'a',
+    tool_use_id: id,
+    description,
+  })
+  const caption = 'Compare CSV/JSON exports'
+  const events = [
+    call('old'),
+    {
+      type: 'stream_event',
+      parent_tool_use_id: 'a',
+      event: {
+        type: 'content_block_start',
+        content_block: { type: 'tool_use', id: 'new', name: 'Bash', input: {} },
+      },
+    },
+    progress('new', caption),
+    call('new'),
+    progress('new', ''),
+    progress('old', 'Stale description'),
+  ]
+  const row = agentRows(events, tasks, [], true)[0]
+  expect(agentActivity(row, 'en')).toMatchObject({ detail: caption, glyph: 'Bash' })
+  const bare = agentRows([call('new')], tasks, [], true)[0]
+  expect(agentActivity({ ...bare, progress: 'sleep 30' }, 'en').detail).toBe('Bash')
 })
 
 it('uses the tool icon and caption together and discards a stale action on new progress', () => {

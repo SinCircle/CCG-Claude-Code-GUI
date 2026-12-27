@@ -287,6 +287,10 @@
     position: relative;
     isolation: isolate;
     --numbers: calc(var(--digits, 2) * 1ch + 30px);
+    /* Keep the destination distinct from links, hover and syntax colors. */
+    --target-fill: color-mix(in srgb, light-dark(#ffc20a, #a57b09) 22%, var(--bg));
+    --target-ink: light-dark(#775300, #f7d46c);
+    --target-rail: light-dark(#b27b00, #efbd42);
     line-height: 21px;
     width: max-content;
     min-width: 100%;
@@ -302,7 +306,7 @@
     inset-inline: 0;
     top: var(--line-y);
     height: var(--line-height);
-    background: color-mix(in srgb, var(--accent) 11%, transparent);
+    background: var(--target-fill);
     pointer-events: none;
   }
   .syntax.wrap {
@@ -328,7 +332,8 @@
     cursor: pointer;
     user-select: none;
   }
-  .syntax :global(.line-number)::before {
+  .syntax :global(.line-number)::before,
+  .syntax :global(.line-number[data-located])::after {
     content: attr(data-line);
     display: block;
     padding-right: 14px;
@@ -336,13 +341,22 @@
     font-size: 11.5px;
     line-height: inherit;
   }
-  .syntax :global(.line-number:hover)::before,
-  .syntax :global(.line-number.current)::before {
+  .syntax :global(.line-number:hover)::before {
     color: var(--accent-text);
   }
-  .syntax :global(.line-number.current)::before {
-    background: color-mix(in srgb, var(--accent) 11%, var(--bg));
-    box-shadow: inset 2px 0 var(--accent);
+  .syntax :global(.line-number[data-located])::after {
+    content: attr(data-located);
+    position: absolute;
+    inset-inline: 0;
+    top: var(--line-offset);
+  }
+  .syntax :global(.line-number.current)::before,
+  .syntax :global(.line-number[data-located])::after {
+    height: var(--line-height);
+    color: var(--target-ink);
+    background: var(--target-fill);
+    box-shadow: inset 2px 0 var(--target-rail);
+    pointer-events: none;
   }
   .picture,
   .picture:hover {

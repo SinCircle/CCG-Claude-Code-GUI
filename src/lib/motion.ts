@@ -53,10 +53,15 @@ export function showMark(node: HTMLImageElement) {
 // Only the switch away from Claude mounts this slot, not each tool change.
 export function showTool(node: HTMLElement, live = true) {
   if (live && !instant()) {
-    node.animate(
+    const entrance = node.animate(
       { opacity: [0.35, 1], scale: [0.92, 1] },
       { duration: 140, easing: 'cubic-bezier(.22,.72,.2,1)' },
     )
+    return {
+      update(active: boolean) {
+        if (!active) entrance.cancel()
+      },
+    }
   }
 }
 

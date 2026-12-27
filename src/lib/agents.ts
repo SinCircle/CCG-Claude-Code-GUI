@@ -2,6 +2,7 @@ import type { WorkflowView } from './workflows'
 import type { Action } from './fold/feed'
 import { internalPrompt } from './claude'
 import { eventTime } from './fold/time'
+import { isToolResult, isToolUse } from './streamProgress'
 import {
   reportedState,
   resultState,
@@ -326,13 +327,39 @@ export function createAgentIndex() {
   }
   let turn = 0
   const invocations = new Map<string, number | undefined>()
-  const childCalls = new Set<string>()
+  const childCalls = new Map<string, AgentView>()
+  const pending = new Map<AgentView, Action[]>()
   const workflowCalls = new Set<string>()
   const byId = new Map<string, AgentView>()
+  // An agent can outlive many tool calls. Keep its latest pending call, or
+  // the last receipt with a resting icon when all parallel calls have ended.
+  function patchChild(id: string, patch: Partial<Action>) {
+    const owner = childCalls.get(id)
+    const calls = owner && pending.get(owner)
+    if (!owner || !calls) return
+    const i = calls.findIndex((call) => call.toolUseId === id)
+    if (i < 0) return
+    const updated = { ...calls[i], ...patch }
+    if (updated.done) calls.splice(i, 1)
+    else calls[i] = updated
+    owner.action = calls.at(-1) ?? updated
+    owner.lastTool = owner.action.name
+  }
   function record(event: any) {
     const parent = event.parent_tool_use_id
     if (workflowCalls.has(parent) || event.workflow_run_id || event.workflowRunId) return
+    // Permission replies identify the call, but carry no parent envelope.
+    if (event.type === 'ccg_tool_decision') {
+      childCalls.get(event.tool_use_id)?.events.push(event)
+      if (!event.allow) patchChild(event.tool_use_id, { done: true, error: true })
+      return
+    }
     if (event.type === 'system' && event.task_id) {
+      // A terminal task notification can be the only receipt for a child's tool.
+      if (event.subtype === 'task_notification') {
+        childCalls.get(event.tool_use_id)?.events.push(event)
+        patchChild(event.tool_use_id, { done: true, error: event.status === 'failed' })
+      }
       const row = entries.get(event.tool_use_id) ?? byId.get(event.task_id)
       if (row) {
         byId.set(event.task_id, row)
@@ -348,7 +375,12 @@ export function createAgentIndex() {
       row.title ||= agentLabel(event.task_description)
       // A progress frame can carry identity after compaction, but without
       // the tool it updates there is nothing to render in a live timeline.
-      if (event.type !== 'tool_progress' || childCalls.has(event.tool_use_id)) row.events.push(event)
+      if (event.type === 'tool_progress') {
+        if (!childCalls.has(event.tool_use_id)) return
+        const summary = agentLabel(event.description)
+        if (summary) patchChild(event.tool_use_id, { summary })
+      }
+      row.events.push(event)
       if (event.type === 'assistant' && event.message?.model) row.model = event.message.model
     }
     if (event.type === 'result' && !parent) turn++
@@ -366,8 +398,9 @@ export function createAgentIndex() {
     else if ((event.type === 'assistant' || event.type === 'user') && Array.isArray(data)) blocks = data
     else if (event.type === 'user' && typeof data === 'string') blocks = [{ type: 'text', text: data }]
     else return
+    let receipts: Map<AgentView, any[]> | undefined
     for (const block of blocks) {
-      if (block?.type === 'tool_use' && block.id) {
+      if (isToolUse(block?.type) && block.id) {
         if (block.name === 'Workflow') workflowCalls.add(block.id)
         if (parent) {
           const caller = entry(parent)
@@ -375,9 +408,11 @@ export function createAgentIndex() {
             caller.toolCount++
             caller.lastTool = block.name
             caller.action = agentTool(block)
-            childCalls.add(block.id)
-          } else if (caller.action?.toolUseId === block.id && block.input)
-            caller.action = agentTool(block)
+            childCalls.set(block.id, caller)
+            const calls = pending.get(caller) ?? []
+            calls.push(caller.action)
+            pending.set(caller, calls)
+          } else if (block.input) patchChild(block.id, { input: block.input })
         }
         if (block.name !== 'Agent' && block.name !== 'Task') continue
         const input = block.input || {}
@@ -390,7 +425,17 @@ export function createAgentIndex() {
         row.prompt = input.prompt
         row.model ||= input.model
         row.background = input.run_in_background
-      } else if (block?.type === 'tool_result') {
+      } else if (isToolResult(block?.type)) {
+        // Late receipts can lose their parent. Route only the matching blocks
+        // to each open timeline, keeping one event per UUID per child.
+        const owner = !parent && childCalls.get(block.tool_use_id)
+        if (owner) {
+          receipts ??= new Map()
+          const batch = receipts.get(owner) ?? []
+          batch.push(block)
+          receipts.set(owner, batch)
+        }
+        patchChild(block.tool_use_id, { done: true, error: !!block.is_error })
         const row = entries.get(block.tool_use_id)
         if (!row || !invocations.has(row.key)) continue
         invocations.set(row.key, undefined)
@@ -419,6 +464,11 @@ export function createAgentIndex() {
         if (row) row.status = notice.state
       }
     }
+    receipts?.forEach((content, owner) => {
+      owner.events.push(
+        event.type === 'stream_event' ? event : { ...event, message: { ...event.message, content } },
+      )
+    })
   }
   function rows(
     tasks: Tasks,

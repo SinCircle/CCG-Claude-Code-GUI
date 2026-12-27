@@ -494,11 +494,27 @@ async function checkBackgroundReport(page) {
   await page.locator('.summary.live').waitFor({ state: 'detached' })
 }
 
+async function checkToolMotion(header, name, active) {
+  const state = await header.locator('.glyph').evaluate((el) => {
+    const icon = el.querySelector('.tool-icon')
+    return {
+      name: icon?.dataset.tool,
+      active: icon?.classList.contains('active'),
+      playing: el.getAnimations({ subtree: true }).some((a) => a.playState === 'running'),
+      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    }
+  })
+  assert.equal(state.name, name)
+  assert.equal(state.active, active)
+  assert.equal(state.playing, active && !state.reduced, JSON.stringify(state))
+}
+
 async function checkThinkingAfterTools(page, embedded = false) {
   const start = Date.now()
   await page.clock.install({ time: new Date(start) })
   await page.clock.pauseAt(new Date(start + 1000))
   const header = page.locator('.summary.live')
+  const timer = header.locator('.command-time')
   const read = (id) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: id + '.md' } })
   const stream = (type, fields) => ({ type: 'stream_event', event: { type, index: 0, ...fields } })
   const think = stream('content_block_start', { content_block: { type: 'thinking' } })
@@ -515,12 +531,25 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await send(
     { type: 'user', message: { content: 'Read both' } },
     { type: 'system', subtype: 'status', status: 'requesting' },
-    { type: 'assistant', message: { content: [read('a'), read('b')] } },
-    result('b'),
   )
-  await page.clock.fastForward(20_000)
+  // Start between clock ticks. Run every timer, since fastForward alone can
+  // mask a missed boundary by firing a pending callback at the final time.
+  await page.clock.runFor(247)
+  await send({ type: 'assistant', message: { content: [read('a'), read('b')] } }, result('b'))
+  await page.clock.runFor(7999)
+  assert.equal(await timer.count(), 0)
+  await page.clock.runFor(1)
+  assert.equal(await timer.innerText(), '8s')
+  await page.clock.runFor(1000)
+  assert.equal(await timer.innerText(), '9s')
+  await page.clock.fastForward(11000)
   assert.match(await header.innerText(), /Reading a.md/)
+  assert.equal(await timer.innerText(), '20s')
+  assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
+  await checkToolMotion(header, 'Read', true)
   await send(result('a'))
+  assert.equal(await timer.count(), 0)
+  await checkToolMotion(header, 'Read', false)
 
   // Neither a quiet gap nor a short, completed thinking block should replace the receipt.
   await page.clock.fastForward(4000)
@@ -536,7 +565,7 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await send(delta)
   await page.clock.fastForward(1499)
   assert.match(await header.innerText(), /Read a.md/)
-  assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
+  await checkToolMotion(header, 'Read', false)
   const title = await header.locator('.label').elementHandle()
   await page.clock.fastForward(1)
   assert.equal(await header.locator('.label').innerText(), 'Read a.md')
@@ -557,10 +586,44 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.match(await header.innerText(), /Reading c.md/)
   assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
   await send(stream('message_stop'), result('c'))
+  await checkToolMotion(header, 'Read', false)
   await page.clock.fastForward(9999)
   assert.match(await header.innerText(), /Read c.md/)
   await page.clock.fastForward(1)
   await checkQuiet('Read c.md')
+  await send({ type: 'tool_progress', tool_use_id: 'c', elapsed_time_seconds: 13 })
+  await checkQuiet('Read c.md')
+
+  const mcp = { type: 'mcp_tool_use', id: 'docs', name: 'mcp__docs__search', input: {} }
+  await send({ type: 'assistant', message: { content: [mcp] } })
+  await page.clock.fastForward(14000)
+  assert.equal(await timer.innerText(), '14s')
+  await checkToolMotion(header, mcp.name, true)
+  assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
+  const receipt = result('docs')
+  receipt.message.content[0].type = 'mcp_tool_result'
+  await send(receipt)
+  assert.equal(await timer.count(), 0)
+  await checkToolMotion(header, mcp.name, false)
+  await page.clock.fastForward(9999)
+  assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
+  await page.clock.fastForward(1)
+  await checkQuiet('Used docs · search')
+
+  const agent = { type: 'tool_use', id: 'worker', name: 'Agent', input: { description: 'Review docs' } }
+  const task = { type: 'system', task_id: 'review', task_type: 'local_agent' }
+  await send(
+    { type: 'assistant', message: { content: [agent] } },
+    { ...task, subtype: 'task_started', tool_use_id: 'worker' },
+  )
+  await page.clock.fastForward(17000)
+  assert.equal(await timer.innerText(), '17s')
+  await send({ ...task, subtype: 'task_notification', status: 'completed' })
+  await checkToolMotion(header, 'Agent', false)
+  assert.equal(await header.locator('.command-time, .glyph img, .response-wait').count(), 0)
+  assert.equal(await header.locator('.label').innerText(), 'Delegated Review docs')
+  await page.clock.fastForward(10000)
+  await checkQuiet('Delegated Review docs')
   await checkReadImages(page, send, checkQuiet)
   await send({ type: 'assistant', message: { content: 'Finished' } })
   await header.waitFor({ state: 'detached' })
@@ -675,7 +738,7 @@ async function checkImageDisclosure(page, motion) {
   }
   await trace(page.locator('.timeline > section:has(> .summary.live)'), 'arrival')
   await body.locator('.compact img').waitFor()
-  await header.locator('.tool-icon.active[data-tool="Image"]').waitFor()
+  await checkToolMotion(header, 'Image', false)
   await trace(body, 'toggle')
   assert.ok(await body.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1))
   assert.equal(await body.locator('.preview-frame').count(), 0)

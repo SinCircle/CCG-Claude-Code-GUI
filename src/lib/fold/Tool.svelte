@@ -67,6 +67,8 @@
   )
   const writing = $derived(item.role === 'tool' && item.name === 'Write')
   const glyph = $derived(toolGlyph(item, input))
+  // Only a detached command can keep running after its launcher returns.
+  const running = $derived(active || !!command?.background)
   const file = $derived(glyph === 'Memory' ? previewFile(item, cwd, input) : undefined)
   const heading = $derived.by(() => {
     if (item.role === 'agentText')
@@ -180,7 +182,7 @@
         type="button"
         class="line fold-toggle"
         aria-expanded={open}
-        aria-busy={command ? true : undefined}
+        aria-busy={running || undefined}
         aria-label={writeLabel}
         onclick={toggle}
         title={open
@@ -190,7 +192,7 @@
               : heading.text) || (writing ? undefined : name)}
       >
         <span class="arrow"><ChevronDown size={13} /></span>
-        <span class="icon"><ToolIcon name={glyph} active={active || !!command} /></span>
+        <span class="icon"><ToolIcon name={glyph} active={running} /></span>
         {#if !writing}<span class="name">{name}</span>{/if}
         <span
           class="detail"

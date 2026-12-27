@@ -3,7 +3,11 @@ import { TokenMotion } from './tokenMotion'
 
 const idleMs = 10_000
 const thinkingMs = 3_000
+const nextSecond = (now: number, since: number) =>
+  now + Math.ceil(1000 - (Math.max(0, now - since) % 1000))
 export const isThought = (type: string) => type === 'thinking' || type === 'redacted_thinking'
+export const isToolUse = (type: unknown) => typeof type === 'string' && type.endsWith('tool_use')
+export const isToolResult = (type: unknown) => typeof type === 'string' && type.endsWith('tool_result')
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 
 // A forwarded or replayed frame can update its own transcript, never the
@@ -42,6 +46,8 @@ export class StreamProgress {
   private lastOutput = 0
   private lastHeartbeat = 0
   private thinkingSince?: number
+  private toolStarted?: number
+  private runningTools = new Set<string>()
   private complete = 0
   private confirmed = 0
   private estimatedPrefix = false
@@ -54,6 +60,16 @@ export class StreamProgress {
   private streaming = false
   private closed = false
 
+  // Align the shared ticks to the visible call. Its first 8s and later whole
+  // seconds can fall between the turn's half-second ticks.
+  followTool(started: number) {
+    this.toolStarted = started
+    this.refresh?.()
+    return () => {
+      if (this.toolStarted === started) this.toolStarted = undefined
+    }
+  }
+
   // The label and elapsed time share one clock, only while the turn is visible.
   // Wake at the exact phase boundary even when it falls between display ticks.
   private refresh?: () => void
@@ -65,8 +81,12 @@ export class StreamProgress {
       const sample = this.timing(now)
       set({ ...sample, now })
       if (document.hidden) return
+      const tick =
+        this.toolStarted == null
+          ? now + 500
+          : Math.min(nextSecond(now, this.started), nextSecond(now, this.toolStarted))
       const next = Math.min(
-        now + 500,
+        tick,
         this.waitAt > now ? this.waitAt : Infinity,
         this.thinkAt > now ? this.thinkAt : Infinity,
       )
@@ -100,6 +120,8 @@ export class StreamProgress {
     this.exact = undefined
     this.thinking = thought()
     this.thinkingSince = undefined
+    this.toolStarted = undefined
+    this.runningTools.clear()
     this.messages.clear()
     this.recent.clear()
     this.counter.reset()
@@ -136,26 +158,33 @@ export class StreamProgress {
       if (this.recent.size >= 512) this.recent.delete(this.recent.values().next().value!)
       this.recent.add(event.uuid)
     }
-    // A fresh request after a long tool or compaction gets its own idle
-    // interval. These signals are progress, not generated tokens.
-    const toolResult =
-      event.type === 'user' &&
-      Array.isArray(event.message?.content) &&
-      event.message.content.some((block: any) => block?.type === 'tool_result')
+    const frame = event.type === 'stream_event' ? event.event : null
     const signal = event.type === 'system' ? event.subtype : undefined
-    if (
-      toolResult ||
-      signal === 'api_retry' ||
-      signal === 'compact_boundary' ||
-      event.status === 'compacting'
-    )
-      this.thinkingSince = undefined
-    if (
-      toolResult ||
-      event.type === 'tool_progress' ||
-      signal === 'status' ||
-      signal === 'compact_boundary'
+    if (event.type === 'tool_progress') {
+      // A delayed heartbeat from a completed or detached call cannot wake
+      // the previous icon or restart the wait for the next response.
+      if (!event.tool_use_id || this.runningTools.has(event.tool_use_id)) this.lastHeartbeat = now
+      return
+    }
+    if (signal === 'task_notification' || (event.type === 'ccg_tool_decision' && !event.allow)) {
+      if (this.runningTools.delete(event.tool_use_id)) {
+        this.lastHeartbeat = now
+        this.thinkingSince = undefined
+      }
+      return
+    }
+    // Server tools return inside the assistant stream. Local tools usually
+    // return in a user envelope. Both start a fresh idle interval.
+    if (frame?.type === 'content_block_start') this.toolBlock(frame.content_block, now)
+    else if (
+      (event.type === 'assistant' || event.type === 'user') &&
+      Array.isArray(event.message?.content)
     ) {
+      for (const block of event.message.content) this.toolBlock(block, now)
+    }
+    if (signal === 'api_retry' || signal === 'compact_boundary' || event.status === 'compacting')
+      this.thinkingSince = undefined
+    if (signal === 'status' || signal === 'compact_boundary') {
       this.lastHeartbeat = now
       return
     }
@@ -173,7 +202,6 @@ export class StreamProgress {
       this.estimatedPrefix = this.approximate
       return
     }
-    const frame = event.type === 'stream_event' ? event.event : null
     const system = signal === 'thinking_tokens'
     if (frame?.type === 'message_start') {
       const id = frame.message?.id
@@ -202,6 +230,12 @@ export class StreamProgress {
         this.lastOutput = now
       }
       return
+    }
+    // Some adapters omit message_start after a tool. A new block is still
+    // a real transition, independent of the previous message_stop.
+    if (this.closed && frame?.type === 'content_block_start') {
+      this.closed = false
+      this.streaming = true
     }
     if (this.closed || (!frame && !system)) return
     const block = frame?.content_block?.type
@@ -249,6 +283,16 @@ export class StreamProgress {
       if (delta?.type === 'text_delta' || delta?.type === 'input_json_delta')
         this.thinkingSince = undefined
     }
+  }
+
+  private toolBlock(block: any, now: number) {
+    if (isToolUse(block?.type)) {
+      if (block.id) this.runningTools.add(block.id)
+    } else if (isToolResult(block?.type)) {
+      this.runningTools.delete(block.tool_use_id)
+    } else return
+    this.thinkingSince = undefined
+    this.lastHeartbeat = now
   }
 
   heartbeat(now: number) {

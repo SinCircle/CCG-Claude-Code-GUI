@@ -10,6 +10,7 @@ import {
 import { invokeUpdate, type UpdateProgress } from './updateProgress'
 
 const preference = 'cf:ccgAutoUpdate'
+const cycleKey = 'cf:ccgUpdateCycle'
 const interval = 12 * 60 * 60 * 1000
 const retryDelays = [60_000, 5 * 60_000, 15 * 60_000]
 const idleDelay = 5 * 60 * 1000
@@ -66,6 +67,7 @@ class AppUpdate {
   private timer?: number
   private checking?: Promise<void>
   private lastAttempt?: number
+  private automaticAfter = 0
 
   get committing() {
     return this.phase === 'installing' || this.phase === 'restarting'
@@ -84,12 +86,41 @@ class AppUpdate {
     } catch {
       this.automatic = false
     }
+    this.restoreCycle()
     this.release = cache.read(Date.now(), this.automatic ? interval : 'today')
     this.resume()
     return () => {
       this.guard = undefined
       clearTimeout(this.timer)
     }
+  }
+
+  // An install or an explicit dismissal starts a new 12-hour cycle. A daily
+  // probe or a manual refresh may still show a newer version during that time.
+  private rememberCycle(at: number, target = version) {
+    if (target === version) this.automaticAfter = at ? at + interval : 0
+    try {
+      localStorage.setItem(cycleKey, JSON.stringify({ version: target, at }))
+    } catch {
+      // Keep the in-process deadline even if persistence is unavailable.
+    }
+  }
+
+  private restoreCycle() {
+    let previous: { version: string; at: number } | undefined
+    try {
+      previous = JSON.parse(localStorage.getItem(cycleKey) || 'null')
+    } catch {
+      // Absent or malformed state is equivalent to a first launch.
+    }
+    if (previous?.version === version) {
+      this.automaticAfter = freshCheck(previous.at, interval) ? previous.at + interval : 0
+      return
+    }
+    // Also cover a user replacing the portable executable outside CCG.
+    const upgraded =
+      typeof previous?.version === 'string' && releaseForVersion(previous.version, version)?.available
+    this.rememberCycle(upgraded ? Date.now() : 0)
   }
 
   setAutomatic(enabled: boolean) {
@@ -106,6 +137,7 @@ class AppUpdate {
 
   private resume() {
     if (!this.guard || this.phase !== 'idle' || this.installed) return
+    if (this.automatic && this.automaticAfter > Date.now()) return this.schedule()
     if (this.automatic && (!this.release || !freshCheck(this.release.checked, interval)))
       void this.check()
     else if (this.automatic && this.release?.available) void this.download('automatic')
@@ -116,7 +148,12 @@ class AppUpdate {
     clearTimeout(this.timer)
     if (!this.guard || this.installed || (!this.automatic && !this.limitedUntil)) return
     const due =
-      this.limitedUntil || (this.release ? this.release.checked + interval : Date.now() + delay)
+      this.limitedUntil ||
+      (this.automaticAfter > Date.now()
+        ? this.automaticAfter
+        : this.release
+          ? this.release.checked + interval
+          : Date.now() + delay)
     this.timer = window.setTimeout(
       () => {
         if (this.limitedUntil) {
@@ -153,9 +190,15 @@ class AppUpdate {
     this.phase = 'checking'
     this.error = undefined
     try {
-      const result = await invoke<Result>('check_ccg_update')
+      const result = await invoke<Result & { restarted_at?: number }>('check_ccg_update')
       const release = releaseForVersion(version, result.latest)
       if (!release || release.available !== result.available) throw 'invalid'
+      // Older versions clear the check cache at installation. Native startup
+      // still knows whether this process was launched by the updater.
+      const launch = result.restarted_at
+      if (launch && freshCheck(launch, interval) && launch + interval > this.automaticAfter) {
+        this.rememberCycle(launch)
+      }
       this.release = release
       if (!release.available || !this.automatic) this.retries = 0
       cache.write(release)
@@ -168,6 +211,7 @@ class AppUpdate {
   }
 
   async download(source: 'manual' | 'automatic' = 'manual') {
+    if (source === 'manual' && this.waiting) return this.updateNow()
     if (this.phase !== 'idle' || this.installed || !this.release?.available) return
     clearTimeout(this.timer)
     this.phase = 'downloading'
@@ -191,7 +235,14 @@ class AppUpdate {
 
   updateNow() {
     if (this.phase === 'prompt') return this.apply('confirmed')
-    if (this.waiting) return this.apply('manual')
+    if (this.waiting || (this.phase === 'idle' && this.installed)) return this.apply('manual')
+  }
+
+  cancel() {
+    if (this.phase !== 'prompt') return
+    this.phase = 'idle'
+    if (this.automatic && !this.installed) this.rememberCycle(Date.now())
+    this.schedule()
   }
 
   whenIdle() {
@@ -222,9 +273,9 @@ class AppUpdate {
   }
 
   private async apply(mode: 'manual' | 'confirmed' | 'idle') {
-    if (!this.release || !this.guard) return
+    const expectedVersion = this.installed || this.release?.latest
+    if (!expectedVersion || !this.guard) return
     clearTimeout(this.timer)
-    const expectedVersion = this.release.latest
     if (this.deferIfBusy(mode)) return
     if (!this.installed) {
       this.phase = 'installing'
@@ -233,6 +284,7 @@ class AppUpdate {
         if (result.latest !== expectedVersion || result.available !== false) throw 'changed'
         this.installed = expectedVersion
         cache.write()
+        this.rememberCycle(Date.now(), expectedVersion)
       } catch (e) {
         this.fail(e)
         return

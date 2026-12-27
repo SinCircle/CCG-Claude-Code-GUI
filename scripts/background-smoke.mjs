@@ -245,20 +245,36 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await projectSpin.waitFor()
   assert.equal(await stateX(folder), runningRight)
   assert.equal(await history.locator('.state.running').count(), 1)
+  const checkProjectSlot = (showCreate) =>
+    until(
+      () =>
+        projectSpin.evaluate((el, showCreate) => {
+          const action = el.closest('.project').querySelector('.create')
+          const state = el.closest('.state')
+          const { x, y, width, height } = action.getBoundingClientRect()
+          const target = document.elementFromPoint(x + width / 2, y + height / 2)
+          return (
+            el.getAnimations()[0]?.startTime === 0 &&
+            getComputedStyle(state).opacity === (showCreate ? '0' : '1') &&
+            getComputedStyle(action).opacity === (showCreate ? '1' : '0') &&
+            action.querySelector('svg')?.checkVisibility({ opacityProperty: true }) === showCreate &&
+            action.contains(target) === showCreate &&
+            x + width === state.getBoundingClientRect().right
+          )
+        }, showCreate),
+      showCreate ? 'Expected new chat in the status slot' : 'Expected the running spinner to return',
+    )
+  await folder.hover()
+  await checkProjectSlot(true)
   await create.hover()
-  assert.ok(
-    await projectSpin.evaluate((el) => {
-      const action = el.closest('.project').querySelector('.create')
-      const { x, y, width, height } = action.getBoundingClientRect()
-      return (
-        el.getAnimations()[0]?.startTime === 0 &&
-        el.checkVisibility({ opacityProperty: true }) &&
-        !action.querySelector('svg') &&
-        document.elementFromPoint(x + width / 2, y + height / 2) === action &&
-        x + width === el.closest('.state').getBoundingClientRect().right
-      )
-    }),
-  )
+  await checkProjectSlot(true)
+  await page.mouse.move(1, 1)
+  await checkProjectSlot(false)
+  await folder.focus()
+  await page.keyboard.press('Tab')
+  await checkProjectSlot(true)
+  await page.keyboard.press('Shift+Tab')
+  await checkProjectSlot(false)
   await focusWindow()
   writeFileSync(join(cwd, 'parked-chat-ready'), '')
   await checkStatus(complete)

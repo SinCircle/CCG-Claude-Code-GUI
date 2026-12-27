@@ -10,12 +10,12 @@ await desktopSmoke(async ({ page, screenshot }) => {
   const first = '检查项目构建结果'
   const second = '核对自动化测试结果'
   await input.waitFor()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.keyboard.press('Control+,')
   await page.getByText('简体中文', { exact: true }).click()
   await page.keyboard.press('Escape')
   await page.mouse.move(2, 2)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await input.fill('帮我核对一下项目构建和测试结果。')
 
   // Arm before Enter. Waiting for the first complete label misses transient
@@ -42,8 +42,8 @@ await desktopSmoke(async ({ page, screenshot }) => {
         const out = header.querySelector('.roll-out')
         if (!header.isConnected || liveRows[0] !== header || liveRows.length !== 1) {
           state.error = 'Live summary disappeared, duplicated or changed identity'
-        } else if (!header.querySelector('.tool-icon.active[data-tool="Bash"]')) {
-          state.error = 'Missing active Bash icon during command handoff'
+        } else if (!header.querySelector('.tool-icon[data-tool="Bash"]')) {
+          state.error = 'Missing Bash icon during command handoff'
         } else if (!text && !state.titles.length && !out) {
           // The first tool name can arrive before any complete description.
           state.blank++
@@ -72,6 +72,11 @@ await desktopSmoke(async ({ page, screenshot }) => {
           const frame = {
             time,
             text,
+            active: !!header.querySelector('.tool-icon.active'),
+            moving: header
+              .querySelector('.glyph')
+              .getAnimations({ subtree: true })
+              .some((animation) => animation.playState === 'running'),
             height: box.height,
             slot: bounds.height,
             resizing: slot.getAnimations().length > 0,
@@ -115,6 +120,17 @@ await desktopSmoke(async ({ page, screenshot }) => {
   const end = frames.at(-1)
   const rolling = frames.filter((frame) => frame.outgoing)
   assert.ok(start, 'Missing stable first label')
+  for (const title of [first, second])
+    assert.ok(
+      frames.some((f) => f.text === title && f.active),
+      'Missing active command: ' + title,
+    )
+  // The mock waits for the first receipt before delaying the second call.
+  const firstActive = frames.findIndex((f) => f.text === first && f.active)
+  assert.ok(
+    frames.slice(firstActive + 1).some((f) => f.text === first && !f.active && !f.moving),
+    'The first command must rest between calls',
+  )
   const resizing = frames.filter((f) => f.time >= start.time && f.resizing)
   assert.equal(end.text, second)
   assert.ok(rolling.length >= 2, 'Missing intermediate frames with overlapping labels')

@@ -16,7 +16,7 @@
   } from 'lucide-svelte'
   import { ui, t } from '../session.svelte'
   import { forgetSystemPrompt } from '../historyPreferences'
-  import { disclose, surface } from '../motion'
+  import { surface } from '../motion'
   import Modal from '../Modal.svelte'
   import RunIcon from '../RunIcon.svelte'
   import { fileError, type FileKind, type ClaudeFile, type Preferences } from './files'
@@ -275,11 +275,7 @@
     (file.exists ? t('编辑 ', 'Edit ') : t('新建 ', 'Create ')) +
     (file.scope === 'user' && kind === 'instructions' ? title(file) + ' · ' : '') +
     file.name}
-  <div
-    class="settings-row collection-row file"
-    class:skill={skills}
-    transition:disclose={!prompts || !!term}
-  >
+  <div class="settings-row collection-row file" class:skill={skills}>
     <button
       class="file-open"
       aria-label={label}

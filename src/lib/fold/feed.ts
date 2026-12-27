@@ -1,8 +1,8 @@
 import { eventTime } from './time'
 import { agentEventParent } from '../agents'
 import { taskNotice, toolReceipt } from '../taskState'
-import { shellCommand } from '../taskTime'
-import { isThought, mainTurnEvent, StreamProgress } from '../streamProgress'
+import { timedTool } from '../taskTime'
+import { isThought, isToolResult, isToolUse, mainTurnEvent, StreamProgress } from '../streamProgress'
 import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
@@ -39,7 +39,9 @@ export type Action = {
   output?: unknown
   summary?: string
   progress?: string
-  commandStarted?: number
+  toolStarted?: number
+  // An explicit decision takes precedence over CLI times that can include the approval wait.
+  toolApproved?: boolean
   error?: boolean
   done?: boolean
   depth: number
@@ -89,6 +91,14 @@ type Stream = { id?: string; blocks: Map<number, Block> }
 function receiptTaskId(event: any, block: any): string | undefined {
   const receipt = toolReceipt(event, block)
   return receipt?.taskId || receipt?.backgroundTaskId
+}
+
+export function toolRunning(item?: Action) {
+  return item?.role === 'tool' && !item.done && !item.error && item.toolApproved !== false
+}
+
+function canTime(item: Action) {
+  return toolRunning(item) && timedTool(item.name)
 }
 
 // Generic parameters (e.g. MCP tools) need to remain readable at approval time.
@@ -324,7 +334,8 @@ export class Feed {
     const group = this.group(ref.row)
     const actions = group.actions
     // Parallel calls can return in a different order from their starts.
-    if ('output' in patch && actions[ref.action].role === 'tool') group.lastResult = ref.action
+    if (patch.done && !actions[ref.action].done && actions[ref.action].role === 'tool')
+      group.lastResult = ref.action
     actions[ref.action] = { ...actions[ref.action], ...patch }
   }
 
@@ -373,12 +384,12 @@ export class Feed {
 
   // An opening block can spend many seconds streaming arguments. Start only
   // once the call is complete, and keep the same origin on its canonical echo.
-  private startCommand(ref: Ref, event: any) {
+  private startTool(ref: Ref, event: any) {
     const item = this.action(ref)
-    if (!item || !shellCommand(item.name) || item.done || item.commandStarted != null) return
+    if (!item || item.toolStarted != null || !canTime(item)) return
     const started =
       this.timestamp ?? eventTime(event.timestamp ?? event.written_at) ?? event.ccgReceivedAt
-    if (Number.isFinite(started)) this.patch(ref, { commandStarted: started })
+    if (Number.isFinite(started)) this.patch(ref, { toolStarted: started })
   }
 
   private tool(parent: string, b: any): Ref {
@@ -445,9 +456,12 @@ export class Feed {
         block.ref = this.prose(parent, b.text || '', undefined, event)
       } else if (isThought(b.type)) {
         block.ref = this.add(parent, { role: 'thought', name: 'Thinking' })
-      } else if (b.type?.endsWith('tool_use')) {
+      } else if (isToolUse(b.type)) {
         block.ref = this.tool(parent, b)
         if (writeTool(b.name) || b.name === 'Read') block.path = new StreamPath(b.name === 'Write')
+      } else if (isToolResult(b.type) && this.calls.has(b.tool_use_id)) {
+        // Server tools can return in the same stream, long before the final message.
+        this.result(parent, b, event)
       }
       stream.blocks.set(e.index, block)
       return
@@ -477,7 +491,7 @@ export class Feed {
       }
     } else if (e.type === 'content_block_stop' && block.ref) {
       if (isThought(block.type)) this.patch(block.ref, { done: true })
-      else if (block.type === 'tool_use') this.startCommand(block.ref, event)
+      else if (isToolUse(block.type)) this.startTool(block.ref, event)
     }
   }
 
@@ -517,12 +531,12 @@ export class Feed {
       }
       if (b.type === 'text' && typeof b.text === 'string') {
         this.prose(parent, b.text, block?.ref, event)
-      } else if (b.type.endsWith('tool_use')) this.startCommand(this.tool(parent, b), event)
+      } else if (isToolUse(b.type)) this.startTool(this.tool(parent, b), event)
       else if (isThought(b.type)) {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
         const ms = event.thinkingDurationMs
         this.patch(ref, { done: true, duration: Number.isFinite(ms) && ms > 0 ? ms : undefined })
-      } else if (b.type.endsWith('tool_result')) this.result(parent, b, event)
+      } else if (isToolResult(b.type)) this.result(parent, b, event)
       else if (b.type !== 'text') {
         this.add(parent, { role: 'activity', name: b.type, output: b, done: true })
       }
@@ -530,7 +544,7 @@ export class Feed {
   }
 
   private user(parent: string, e: any, content: any[]) {
-    for (const b of content) if (b?.type === 'tool_result') this.result(parent, b, e)
+    for (const b of content) if (isToolResult(b?.type)) this.result(parent, b, e)
     const { images, text: raw } = promptBlocks(content, true)
     let text = raw.trim()
     if (!text && !images.length) return
@@ -596,8 +610,8 @@ export class Feed {
       if (Array.isArray(content)) {
         for (const b of content) {
           if (typeof b?.type !== 'string') continue
-          if (b.id && b.type.endsWith('tool_use')) this.childIds.add(b.id)
-          if (b.type.endsWith('tool_result')) {
+          if (b.id && isToolUse(b.type)) this.childIds.add(b.id)
+          if (isToolResult(b.type)) {
             if (b.tool_use_id) this.childIds.add(b.tool_use_id)
             const task = receiptTaskId(e, b)
             if (task) this.childIds.add(task)
@@ -741,11 +755,14 @@ export class Feed {
         }
         break
       }
-      case 'ccg_command_decision': {
+      case 'ccg_tool_decision': {
         const ref = this.calls.get(e.tool_use_id)
         const item = this.action(ref)
-        if (ref && item && shellCommand(item.name) && !item.done)
-          this.patch(ref, { commandStarted: e.allow ? e.ccgReceivedAt : undefined })
+        if (!ref || !item || !toolRunning(item)) break
+        if (!e.allow)
+          this.patch(ref, { toolStarted: undefined, toolApproved: false, done: true, error: true })
+        else if (timedTool(item.name))
+          this.patch(ref, { toolStarted: e.ccgReceivedAt, toolApproved: true })
         break
       }
       case 'tool_progress': {
@@ -755,11 +772,15 @@ export class Feed {
         const patch: Partial<Action> = {}
         if (typeof e.description === 'string' && e.description.trim()) patch.summary = e.description
         const seconds = e.elapsed_time_seconds
-        if (Number.isFinite(seconds) && seconds >= 0) {
-          patch.progress = seconds + 's'
+        if (Number.isFinite(seconds) && seconds >= 0 && canTime(item)) {
           const at = eventTime(e.timestamp ?? e.written_at) ?? e.ccgReceivedAt
-          if (shellCommand(item.name) && Number.isFinite(at))
-            patch.commandStarted = Math.min(item.commandStarted ?? at, at - seconds * 1000)
+          if (item.toolApproved && item.toolStarted != null && Number.isFinite(at)) {
+            patch.progress = Math.max(0, Math.floor((at - item.toolStarted) / 1000)) + 's'
+          } else {
+            patch.progress = seconds + 's'
+            if (Number.isFinite(at))
+              patch.toolStarted = Math.min(item.toolStarted ?? at, at - seconds * 1000)
+          }
         }
         if (patch.summary || patch.progress) this.patch(ref, patch)
         break
@@ -790,7 +811,7 @@ export class Feed {
             this.calls.get(e.task_id) ||
             this.add(parent, { role: 'activity', name: e.task_type || 'Task' })
           if (e.task_id) this.calls.set(e.task_id, ref)
-          if (e.subtype === 'task_started') this.startCommand(ref, e)
+          if (e.subtype === 'task_started') this.startTool(ref, e)
           // Launch and task lifetime are independent. A background heartbeat
           // must not reopen its completed launcher or clear a real tool error.
           this.patch(ref, {

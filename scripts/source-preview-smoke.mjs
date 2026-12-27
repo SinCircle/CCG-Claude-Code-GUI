@@ -77,6 +77,38 @@ try {
   const body = view.locator('.body.code')
   const code = body.locator('.document-source.syntax')
   const link = (line) => page.locator('.thread .prose .file-link[data-file-line="' + line + '"]')
+  const targetStyle = () =>
+    code.evaluate((source) => {
+      const marker = source.querySelector('.line-number.current, .line-number[data-located]')
+      const label = getComputedStyle(marker, marker.dataset.located ? '::after' : '::before')
+      const stripe = getComputedStyle(source, '::before')
+      const y = marker.getBoundingClientRect().top + (parseFloat(label.top) || 0)
+      const start = source.getBoundingClientRect().top + parseFloat(stripe.top)
+      return {
+        aligned: Math.abs(y - start) <= 1 && label.height === stripe.height,
+        fill: stripe.backgroundColor,
+        gutter: label.backgroundColor,
+        ink: label.color,
+        rail: label.boxShadow,
+      }
+    })
+  async function checkTarget() {
+    const target = await targetStyle()
+    assert.ok(target.aligned)
+    assert.equal(target.fill, target.gutter)
+    assert.notEqual(target.rail, 'none')
+    // Changing the workspace accent must leave all three gold cues intact.
+    await code.evaluate((el) => {
+      el.style.setProperty('--accent', '#2064cb')
+      el.style.setProperty('--accent-text', '#174a92')
+    })
+    assert.deepEqual(await targetStyle(), target)
+    await code.evaluate((el) => {
+      el.style.removeProperty('--accent')
+      el.style.removeProperty('--accent-text')
+    })
+    return target
+  }
   const visibleLine = async (line) => {
     await page.waitForFunction((line) => {
       const body = document.querySelector('#view-document .body.code')
@@ -103,6 +135,7 @@ try {
   const keyword = code.locator('.hljs-keyword').first()
   await keyword.waitFor()
   await visibleLine(723)
+  const lightTarget = await checkTarget()
   assert.ok(await body.evaluate((el) => el.scrollTop > 0))
   assert.equal(await code.textContent(), tex)
   if (process.argv[2]) await view.screenshot({ path: process.argv[2], animations: 'disabled' })
@@ -127,6 +160,9 @@ try {
   await page.locator('html.dark').waitFor()
   assert.notEqual(await color(), light)
   await visibleLine(480)
+  const darkTarget = await checkTarget()
+  assert.notEqual(darkTarget.ink, lightTarget.ink)
+  assert.notEqual(darkTarget.fill, lightTarget.fill)
   await wrap.click()
   await visibleLine(480)
   assert.equal(await code.textContent(), tex)
@@ -151,6 +187,14 @@ try {
     )
   })
   assert.ok((await code.locator('.line-number').count()) < 100)
+  await code.locator('.line-number[data-located="12035"]').waitFor({ state: 'attached' })
+  assert.deepEqual(await targetStyle(), darkTarget)
+  await page.keyboard.press('Control+g')
+  await input.fill('513')
+  await input.press('Enter')
+  await code.locator('.line-number[data-located="513"]').waitFor({ state: 'attached' })
+  assert.equal(await code.locator('.line-number[data-located]').count(), 1)
+  assert.deepEqual(await targetStyle(), darkTarget)
   assert.equal(await code.textContent(), log)
   assert.deepEqual(await page.evaluate(() => window.previewed), [
     path,

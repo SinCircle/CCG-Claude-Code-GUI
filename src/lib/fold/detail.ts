@@ -1,7 +1,7 @@
 import { diffLines } from 'diff'
 import { destination, writeTool } from './streamPath'
 import { imageExtension } from './fileLinks'
-import { printable, type Action, type Group, type Lang } from './feed'
+import { printable, toolRunning, type Action, type Group, type Lang } from './feed'
 import { workflowMeta } from '../workflowMeta'
 import { basename } from '../claude'
 export { writeTool }
@@ -281,7 +281,7 @@ export function summarize(actions: Action[], lang: Lang) {
 
 export function pendingAction(actions: Action[]) {
   // Background-only task events have a separate status below the transcript.
-  return actions.findLast((item) => !item.done && !item.error && item.role === 'tool')
+  return actions.findLast(toolRunning)
 }
 
 export function liveAction({ actions, lastResult }: Group) {
@@ -506,9 +506,13 @@ export function liveCaption(group: Group, current: Action, lang: Lang, cwd: stri
   const label = currentTitle(current, lang, cwd)
   if (label || current.role !== 'tool') return { item: current, label }
   const { actions, lastResult } = group
-  // Only bridge incomplete JSON. If a command genuinely has no description,
-  // show the tool counts instead of leaving an unrelated title on screen.
-  if (current.done || (current.partial == null && toolInput(current).command)) {
+  // Only bridge incomplete JSON. Once a tool starts, an absent description
+  // must not leave a parallel call's title and timer on screen.
+  if (
+    current.done ||
+    current.toolStarted != null ||
+    (current.partial == null && toolInput(current).command)
+  ) {
     const tools = actions.filter((a) => a.role === 'tool')
     return { item: current, label: summarize(tools, lang).caption }
   }

@@ -31,11 +31,11 @@ import {
   type AgentFile,
 } from './agents'
 import { restoreTaskProgress } from './taskState'
-import { shellCommand } from './taskTime'
+import { timedTool } from './taskTime'
 import { sessionActivity } from './activity'
 import { activeJobSection, JobIndex } from './jobs'
 import { contextUsage } from './context'
-import { mainTurnEvent, StreamProgress } from './streamProgress'
+import { isToolUse, mainTurnEvent, StreamProgress } from './streamProgress'
 import { retryCause, retryReason } from './retry'
 import { failureDetail, failureLabel, turnFailed } from './turnFailure'
 import {
@@ -2087,9 +2087,11 @@ class Workspace {
     try {
       await this.send(respond(req, allow, answers, reason, remember))
       const { tool_name, tool_use_id } = req.request
-      if (tool_use_id && shellCommand(tool_name)) {
-        // Start after approval, before the live command title becomes visible again.
-        this.append({ type: 'ccg_command_decision', tool_use_id, allow, ccgReceivedAt: Date.now() })
+      if (tool_use_id && (!allow || timedTool(tool_name))) {
+        // Declined calls stop immediately, including edits that have no timer.
+        const decision = { type: 'ccg_tool_decision', tool_use_id, allow, ccgReceivedAt: Date.now() }
+        if (!allow && this.busy) this.progress.consume(decision, decision.ccgReceivedAt)
+        this.append(decision)
         this.flush()
       }
       this.approvals = this.approvals.filter((q) => q.request_id !== req.request_id)
@@ -2150,7 +2152,9 @@ class Workspace {
         m.event?.type === 'content_block_start')
     )
       this.retryEvent = null
-    if (this.busy && m.type !== 'result') this.progress.consume(m, Date.now())
+    // A task-only receipt needs its call ID resolved below before it can stop the clock.
+    const taskReceipt = m.type === 'system' && m.subtype === 'task_notification'
+    if (this.busy && m.type !== 'result' && !taskReceipt) this.progress.consume(m, Date.now())
     if (m.type === 'ccg_warning') {
       this.note(m.error)
       return
@@ -2321,6 +2325,7 @@ class Workspace {
       // A snapshot can be the only event linking a later receipt to its tool.
       const call = next[m.task_id]?.tool_use_id
       if (!m.tool_use_id && call) m = { ...m, tool_use_id: call }
+      if (taskReceipt && this.busy) this.progress.consume(m, Date.now())
     }
     if (m.type === 'result') {
       const last = this.buf.at(-1) ?? this.events.at(-1)
@@ -2400,8 +2405,8 @@ class Workspace {
       // stop_reason. Its next answer should not inherit an earlier wait.
       const toolCall =
         m.message?.stop_reason === 'tool_use' ||
-        frame?.content_block?.type === 'tool_use' ||
-        (m.type === 'assistant' && Array.isArray(content) && content.some((b) => b?.type === 'tool_use'))
+        isToolUse(frame?.content_block?.type) ||
+        (m.type === 'assistant' && Array.isArray(content) && content.some((b) => isToolUse(b?.type)))
       if (frame?.type === 'message_start' || toolCall) this.interimReply = false
       const prose =
         (frame?.delta?.type === 'text_delta' && frame.delta.text?.trim()) ||
@@ -2419,14 +2424,16 @@ class Workspace {
         m.type,
       )
     ) {
-      // Stamp untimed calls on arrival, even in an inactive session. Reopening
-      // its timeline should never restart a command's clock.
+      // The agent clock is replayed when its panel opens. Preserve the real
+      // arrival of thinking blocks and deltas as well as the tool start.
       const timed =
         m.type === 'user' ||
         m.type === 'assistant' ||
         m.type === 'tool_progress' ||
+        (m.type === 'stream_event' && m.parent_tool_use_id) ||
         m.event?.type === 'content_block_stop' ||
-        m.subtype === 'task_started'
+        m.subtype === 'task_started' ||
+        m.subtype === 'task_notification'
       this.append(
         timed && !m.timestamp && m.ccgReceivedAt == null ? { ...m, ccgReceivedAt: Date.now() } : m,
       )

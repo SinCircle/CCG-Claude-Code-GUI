@@ -340,7 +340,7 @@
         {#if status}{@render groupState(status)}{/if}
       </button>
       <button class="create row-action" title={t('新会话', 'New chat')} onclick={() => app.enter(g.cwd)}>
-        {#if !status?.running}<SquarePen size={14} />{/if}
+        <SquarePen size={14} />
       </button>
     </div>
     {#if expanded}
@@ -562,19 +562,21 @@
     opacity: 0;
     pointer-events: none;
   }
-  .sidebar-row:hover .row-action,
-  .row-action:focus-visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .project:is(:hover, :has(.create:focus-visible)) .state:last-child:not(.running) {
-    opacity: 0;
+  .sidebar-row:is(:hover, :has(.row-action:focus-visible)) {
+    .row-action {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    /* Only the last project status shares the new-chat button's slot. */
+    &.project .state:last-child {
+      opacity: 0;
+    }
+    &.session:has(.row-action) .ellipsis {
+      margin-right: var(--status-width);
+    }
   }
   .session:has(.state) .row-action {
     right: calc(var(--status-inset) + var(--status-width));
-  }
-  .session:is(:hover, :has(.row-action:focus-visible)):has(.row-action) .ellipsis {
-    margin-right: var(--status-width);
   }
   .project {
     gap: 0;
@@ -611,7 +613,8 @@
   [aria-expanded='true'] .chevron {
     transform: rotate(90deg);
   }
-  .create {
+  .create,
+  .folder .state:last-child {
     transition:
       opacity 120ms var(--ease-out),
       background-color 130ms var(--ease-out);

@@ -327,9 +327,7 @@
     <button
       class="settings-action ccg-update"
       class:current={!!appUpdate.installed || appUpdate.release?.available === false}
-      disabled={appUpdate.busy ||
-        !!appUpdate.limitedUntil ||
-        (!!appUpdate.installed && !appUpdate.waiting)}
+      disabled={appUpdate.busy || !!appUpdate.limitedUntil}
       aria-busy={appUpdate.busy}
       aria-describedby={appUpdate.waiting || appUpdate.error ? 'ccg-detail' : undefined}
       title={!appUpdate.busy && !appUpdate.installed && appUpdate.release?.available === false
@@ -337,7 +335,7 @@
         : undefined}
       aria-label={!appUpdate.release && !appUpdate.installed && !appUpdate.busy ? checkCcg : undefined}
       onclick={() =>
-        void (appUpdate.waiting
+        void (appUpdate.waiting || appUpdate.installed
           ? appUpdate.updateNow()
           : appUpdate.release?.available
             ? appUpdate.download()
@@ -356,7 +354,7 @@
         {:else if appUpdate.waiting}
           {t('现在更新', 'Update now')}
         {:else if appUpdate.installed}
-          <Check size={15} />{t('已安装', 'Installed')}
+          <RotateCw size={15} />{t('重新启动', 'Restart CCG')}
         {:else if appUpdate.release?.available}
           <span class="ellipsis">{t('更新至 ', 'Update to ')}{appUpdate.release.latest}</span>
         {:else if appUpdate.release}

@@ -303,6 +303,17 @@ try {
   const back = button('Back to list')
   await checkTrigger(0)
   await choosePrompt()
+  // File rows appear at full height, even when the list arrives after mount.
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate
+    window.fixture.rowTransitions = 0
+    Element.prototype.animate = function (...args) {
+      if (this.matches('[data-section="prompts"] .collection-row.file')) {
+        window.fixture.rowTransitions++
+      }
+      return animate.apply(this, args)
+    }
+  })
   await picker.getByText('Manage prompts').click()
   await button('New prompt').click()
   await settings.getByRole('textbox', { name: 'Name', exact: true }).fill('代码 审查')
@@ -319,6 +330,11 @@ try {
   )
   await checkFileActions()
   await saved.waitFor({ state: 'detached', timeout: 4000 })
+  await settings.locator('[data-page="keys"]').click()
+  await edit.waitFor({ state: 'detached' })
+  await settings.locator('[data-page="prompts"]').click()
+  await edit.waitFor()
+  assert.equal((await fixture()).rowTransitions, 0)
   await edit.click()
   assert.equal(await settings.locator('textarea').inputValue(), 'Review with tests')
   await settings.locator('textarea').fill('Prioritize correctness')
@@ -330,6 +346,7 @@ try {
   }, name)
   await button('Import').click()
   await settings.getByText(/already exists/).waitFor()
+  assert.equal((await fixture()).rowTransitions, 0)
   await edit.click()
   assert.equal(await settings.locator('textarea').inputValue(), 'Prioritize correctness')
   await back.click()

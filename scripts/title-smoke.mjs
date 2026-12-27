@@ -14,6 +14,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const named = '优化 Markdown 渲染'
   const prompt = '请帮忙检查 Markdown 长文加载速度。CCG_TITLE_TEST'
   await input.waitFor()
+  await ready()
   await page.keyboard.press('Control+,')
   await page.getByText('English', { exact: true }).click()
   await page.keyboard.press('Escape')
@@ -52,6 +53,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.equal(await page.locator('.thread article.user').count(), 1)
   await page.keyboard.press('Control+h')
   await page.keyboard.press('Control+n')
+  await page.locator('.center').waitFor()
   await ready()
   writeFileSync(join(cwd, 'report.md'), 'Report for the local UI test')
   const readTitle = 'CCG_READ_IDLE_TEST Check the summary and references in report.md'
@@ -61,15 +63,9 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const label = live.locator('.label')
   await label.filter({ hasText: 'Read report.md' }).waitFor()
   await live.click()
-  const trace = live.locator('.tool-icon.active .trace')
+  const trace = live.locator('.tool-icon:not(.active) .trace')
   await trace.waitFor({ state: 'attached' })
-  assert.ok(
-    await trace.evaluate(
-      (el) =>
-        matchMedia('(prefers-reduced-motion: reduce)').matches ||
-        el.getAnimations().some((a) => a.playState === 'running'),
-    ),
-  )
+  assert.equal(await trace.evaluate((el) => el.getAnimations().length), 0)
   await page.locator('.tool-row .tool-icon:not(.active)').waitFor()
   await live.locator('.response-wait').waitFor({ timeout: 15000 })
   for (const width of [1000, 570, 502]) {

@@ -70,6 +70,7 @@ export function numberedSource(node: HTMLPreElement, options: Options) {
   // documents each marker represents a run of equal-height lines.
   function locate(center = false) {
     current?.classList.remove('current')
+    current?.removeAttribute('data-located')
     current = undefined
     const line = options.target?.line
     if (!line || line > options.count) {
@@ -83,13 +84,17 @@ export function numberedSource(node: HTMLPreElement, options: Options) {
     if (!marker || !body || !node.clientHeight) return
     const rect = marker.getBoundingClientRect()
     const box = node.getBoundingClientRect()
-    const y = rect.top + ((line - 1) % stride) * rect.height
+    const offset = ((line - 1) % stride) * rect.height
+    const y = rect.top + offset
     const height = options.wrap
       ? (markers[index + 1]?.getBoundingClientRect().top ?? box.bottom) - y
       : rect.height
-    if (stride === 1) {
-      current = marker
-      marker.classList.add('current')
+    current = marker
+    if (stride === 1) marker.classList.add('current')
+    else {
+      // Overlay only the requested number within the sticky run of up to 256.
+      marker.setAttribute('data-located', String(line))
+      node.style.setProperty('--line-offset', offset + 'px')
     }
     node.dataset.targetLine = String(line)
     node.style.setProperty('--line-y', y - box.top + 'px')

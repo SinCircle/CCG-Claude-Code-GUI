@@ -164,6 +164,7 @@ fn main() {
         std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").as_deref(),
     );
     tauri::Builder::default()
+        .manage(app_update::UpdateLaunch::new(restore.is_some()))
         .manage(documents::media::Streams::default())
         .register_asynchronous_uri_scheme_protocol("ccgmedia", documents::media::serve)
         .manage(launch::Launches::default())

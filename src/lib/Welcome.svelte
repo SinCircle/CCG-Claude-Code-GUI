@@ -138,7 +138,7 @@
               {:else}
                 <button class="soft" onclick={() => advance(detect)}>{t('稍后再说', 'Not now')}</button>
                 {#if appUpdate.installed}
-                  <button class="primary" onclick={() => appUpdate.restart()}>
+                  <button class="primary" onclick={() => appUpdate.updateNow()}>
                     <RotateCw size={16} />{t('重新启动', 'Restart CCG')}
                   </button>
                 {:else if appUpdate.release?.available}

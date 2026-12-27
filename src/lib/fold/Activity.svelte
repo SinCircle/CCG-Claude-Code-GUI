@@ -14,11 +14,11 @@
   import RollingText from './RollingText.svelte'
   import { alignCommandTime } from './toolMotion.svelte'
   import { ui } from '../session.svelte'
-  import { commandElapsed } from '../taskTime'
+  import { toolElapsed } from '../taskTime'
   import type { StreamProgress } from '../streamProgress'
   import Progress from '../Progress.svelte'
   import Mark from '../Mark.svelte'
-  import type { Action, Group, Lang } from './feed'
+  import { toolRunning, type Action, type Group, type Lang } from './feed'
   import type { CommandTarget } from '../jobs'
   import Tool from './Tool.svelte'
   import ToolIcon from './ToolIcon.svelte'
@@ -134,29 +134,36 @@
       return { item: previewItem, label: previewTitle(previewItem, lang, file?.name) }
     return liveCaption(group, previewItem, lang, cwd)
   })
-  // Follow the visible call, including when a parallel command takes back
+  // Follow the visible call, including when a parallel tool takes back
   // the caption. Detached jobs have their own timer in the activity bar.
-  const commandStarted = $derived.by(() => {
+  const toolStarted = $derived.by(() => {
     const item = caption?.item
-    if (!item || item.done || item.error || item.commandStarted == null || !caption?.label) return
+    if (!item || !toolRunning(item) || item.toolStarted == null || !caption?.label) return
+    if (embedded && ui.app.approvals.some((req) => req.request.tool_use_id === item.toolUseId)) return
     const command = commandTargets?.get(item)
     if (command?.background ?? toolInput(item).run_in_background) return
+    if (item.toolApproved) return item.toolStarted
     const task = command && ui.app.tasks[command.id]
-    return Math.min(item.commandStarted, task?.started ?? Infinity)
+    return Math.min(item.toolStarted, task?.started ?? Infinity)
   })
-  const commandClock = $derived(
-    commandStarted != null ? (embedded ? agentProgress : ui.app.progress)?.clock : undefined,
+  const toolProgress = $derived(
+    toolStarted != null ? (embedded ? agentProgress : ui.app.progress) : undefined,
   )
-  const commandTime = $derived(
-    commandStarted != null && $commandClock ? commandElapsed(commandStarted, $commandClock.now) : '',
+  $effect(() => {
+    if (toolStarted != null) return toolProgress?.followTool(toolStarted)
+  })
+  const toolClock = $derived(toolProgress?.clock)
+  const toolTime = $derived(
+    toolStarted != null && $toolClock ? toolElapsed(toolStarted, $toolClock.now) : '',
   )
   // Feed patches actions in their original slots. Keep the transition on the
   // each block so only newly appended rows animate in an already open list.
   const toolSlots = $derived(
     group.actions.flatMap((item, index) => (item.role === 'thought' ? [] : index)),
   )
-  // The group remains live between calls and while expanded. Its children
-  // represent individual tools, which stop moving as soon as they finish.
+  // A live group can retain a finished caption while the next call streams.
+  // Only animate the tool that actually owns the visible icon.
+  const moving = $derived(live && (retrying || toolRunning(caption?.item)))
   const glyph = $derived.by(() => {
     if (live && retrying) return 'Retry'
     if (caption) return toolGlyph(caption.item)
@@ -195,8 +202,11 @@
   {#if live && (onlyThought ? !retrying : compacting || phase)}
     <span class="glyph"><Mark size={18} active /></span>
   {:else}
-    <span class="glyph" use:showTool={live}>
-      {#if onlyThought && !live}<Ellipsis size={15} />{:else}<ToolIcon name={glyph} active={live} />{/if}
+    <span class="glyph" use:showTool={moving}>
+      {#if onlyThought && !live}<Ellipsis size={15} />{:else}<ToolIcon
+          name={glyph}
+          active={moving}
+        />{/if}
     </span>
   {/if}
 {/snippet}
@@ -231,14 +241,14 @@
         {/if}
       {/snippet}
       <RollingText {label} {lang} id={callId} children={file && !status ? named : undefined} />
-      {#if commandTime}
+      {#if toolTime}
         <span
           class="command-time"
           use:alignCommandTime={label}
           aria-live="off"
-          title={lang === 'zh' ? '当前命令已运行 ' + commandTime : 'Command running for ' + commandTime}
+          title={lang === 'zh' ? '已运行 ' + toolTime : 'Running for ' + toolTime}
         >
-          {commandTime}
+          {toolTime}
         </span>
       {/if}
       {@render progress()}
@@ -269,7 +279,7 @@
                   {item}
                   oninspect={inspectTool}
                   command={commandTargets?.get(item)}
-                  active={live && item.role === 'tool' && !item.done && !item.error}
+                  active={live && toolRunning(item)}
                 />
               </div>
             {/each}
@@ -304,7 +314,7 @@
   }
   .command-time {
     flex: none;
-    /* A duration reads as a suffix of the command, not a separate metric. */
+    /* The duration belongs to the visible tool label. */
     margin-inline-start: -4px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;

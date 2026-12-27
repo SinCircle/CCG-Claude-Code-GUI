@@ -2,6 +2,14 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.71 Tool timers and activity indicators
+
+- Foreground commands, file reads, searches, web requests and MCP calls show elapsed time after 8 seconds. Each parallel call has its own timer. Approval waits are excluded. File writes and edits have no timer.
+- When a tool finishes, its icon stops moving and its timer disappears. The title stays visible in both the main chat and subagent views. Expand the activity to see commands still running in the background.
+- After a tool finishes, the Claude icon appears after 3 seconds of continuous thinking or 10 seconds without progress. Short pauses keep the tool icon still.
+- File links highlight the target line and its number in gold. System prompts now appear without an entrance animation.
+- Fixed a second automatic restart that could follow a manual update. After an update or a canceled restart, automatic updates wait for the next check in 12 hours. Manual updates remain available.
+
 ## 0.4.70 Personalization and focused replies
 
 - Choose background and accent colors independently in Settings → Personalization. Adjust colors separately for light and dark mode, choose a chat wallpaper and set its opacity.

@@ -1,5 +1,5 @@
 import { agentLabel, agentRows, isWorkflow, taskRunning, type AgentView } from './agents'
-import { currentTitle, toolGlyph, toolName } from './fold/detail'
+import { currentTitle, toolGlyph, toolInput, toolName } from './fold/detail'
 import type { ChecklistItem } from './checklist'
 import type { Lang } from './claude'
 import { activeJobSection, type Job } from './jobs'
@@ -22,11 +22,12 @@ export type Activity = {
 function firstLine(value: unknown) {
   return typeof value === 'string' ? value.trim().split(/\r?\n/, 1)[0].replace(/\s+/g, ' ') : ''
 }
-function description(value: unknown, command?: string, workflow = false) {
+// Agent and workflow captions can contain terms like A/B. Reject absolute
+// paths, lone relative paths and file references, not all slash punctuation.
+const captionPath = /(?:^|[\s:])[.~]*\/\S|^[\w.-]+(?:\/[\w.-]+)+$|\/[\w.-]+\.\w+\b/
+
+function description(value: unknown, command?: string, path = /\//) {
   const text = firstLine(value)
-  // In a title '/' is also punctuation. Exclude absolute paths, lone
-  // relative paths and file references, without discarding prose like A/B.
-  const path = workflow ? /(?:^|[\s:])(?:[.~]*)\/\S|^[\w.-]+(?:\/[\w.-]+)+$|\/[\w.-]+\.\w+\b/ : /\//
   if (
     !text ||
     path.test(text) ||
@@ -54,11 +55,12 @@ export function agentActivity(
   const name = agentName(agent)
   const { action, lastTool } = agent
   const glyph = action ? toolGlyph(action) : lastTool
-  const step = action && description(currentTitle(action, lang))
+  const command = action && toolInput(action).command
+  const step = action && description(currentTitle(action, lang), command, captionPath)
   const progress = agentLabel(agent.progress)
   const detail =
     step ||
-    (progress !== name && description(progress)) ||
+    (progress !== name && description(progress, command, captionPath)) ||
     (lastTool && toolName(lastTool, lang)) ||
     agent.title ||
     ''
@@ -66,7 +68,7 @@ export function agentActivity(
 }
 
 function workflowActivity(task: any, run?: WorkflowView) {
-  const label = (value: unknown) => description(agentLabel(value), task.command, true)
+  const label = (value: unknown) => description(agentLabel(value), task.command, captionPath)
   const live = label(task.description)
   const title = label(run?.title) || live || label(run?.name) || label(task.workflow_name)
   const progress = label(task.summary) || live

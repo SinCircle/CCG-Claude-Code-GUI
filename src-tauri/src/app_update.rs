@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::ipc::Channel;
 
@@ -89,6 +89,23 @@ impl Phase {
 pub struct Update {
     latest: String,
     available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restarted_at: Option<u64>,
+}
+
+// Keep the original handoff time across webview reloads. A release downloaded
+// earlier may have been superseded by the time the user chooses to install it.
+pub struct UpdateLaunch(Option<u64>);
+
+impl UpdateLaunch {
+    pub fn new(restarted: bool) -> Self {
+        Self(restarted.then(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -168,6 +185,7 @@ impl Candidate {
         Update {
             latest: self.version.to_string(),
             available: self.version > Version::parse(CURRENT).expect("Cargo package version"),
+            restarted_at: None,
         }
     }
 
@@ -200,8 +218,10 @@ impl Candidate {
 }
 
 #[tauri::command(async)]
-pub fn check_ccg_update() -> Result<Update, https::Error> {
-    UPDATE.try_lock().map_err(|_| "busy")?.check()
+pub fn check_ccg_update(launch: tauri::State<'_, UpdateLaunch>) -> Result<Update, https::Error> {
+    let mut result = UPDATE.try_lock().map_err(|_| "busy")?.check()?;
+    result.restarted_at = launch.inner().0;
+    Ok(result)
 }
 
 #[tauri::command(async)]
@@ -246,6 +266,7 @@ pub fn install_ccg_update(expected_version: String) -> Result<Update, String> {
     Ok(Update {
         latest: expected_version,
         available: false,
+        restarted_at: None,
     })
 }
 

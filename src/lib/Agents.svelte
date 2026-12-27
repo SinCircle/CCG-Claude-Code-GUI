@@ -19,7 +19,7 @@
   import TaskMetrics from './TaskMetrics.svelte'
   import SideHeading from './SideHeading.svelte'
   import { disclose } from './motion'
-  import { outputText } from './fold/feed'
+  import { outputText, toolRunning } from './fold/feed'
   import AgentSummary from './AgentSummary.svelte'
   import Timeline from './fold/Timeline.svelte'
   import Markdown from './fold/Markdown.svelte'
@@ -453,6 +453,7 @@
                 task={row}
                 detail={line}
                 glyph={live?.glyph}
+                toolActive={toolRunning(row.action)}
                 statusLabel={status(row)}
               />
             </button>

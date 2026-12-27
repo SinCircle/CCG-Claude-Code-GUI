@@ -171,6 +171,52 @@ describe('StreamProgress', () => {
     })
   })
 
+  it.each([
+    { type: 'user', message: { content: [{ type: 'mcp_tool_result', tool_use_id: 'call' }] } },
+    {
+      type: 'assistant',
+      message: { content: [{ type: 'web_search_tool_result', tool_use_id: 'call' }] },
+    },
+    stream('content_block_start', {
+      content_block: { type: 'web_fetch_tool_result', tool_use_id: 'call' },
+    }),
+    { type: 'system', subtype: 'task_notification', tool_use_id: 'call' },
+    { type: 'ccg_tool_decision', tool_use_id: 'call', allow: false },
+  ])('starts the idle interval at a $type tool receipt during streaming', (receipt) => {
+    const p = new StreamProgress()
+    p.reset(100)
+    p.consume(start('one'), 200)
+    p.consume(stream('content_block_start', { content_block: { type: 'thinking' } }), 300)
+    expect(p.timing(3300).phase).toBe('thinking')
+    const block = { type: 'server_tool_use', id: 'call' }
+    p.consume({ type: 'assistant', message: { content: [block] } }, 3500)
+    expect(p.timing(3500).phase).toBe('')
+    const signal = { type: 'tool_progress', tool_use_id: 'call' }
+    p.consume(signal, 6500)
+    expect(p.snapshot().lastHeartbeat).toBe(6500)
+    p.consume(receipt, 20000)
+    expect(p.timing(20000)).toMatchObject({ phase: '', quiet: 0 })
+    p.consume(signal, 24000)
+    p.consume({ type: 'system', subtype: 'task_notification', tool_use_id: 'call' }, 26000)
+    expect(p.timing(29999).phase).toBe('')
+    expect(p.timing(30000)).toMatchObject({ phase: 'waiting', quiet: 10 })
+    expect(p.snapshot().tokens).toBe(0)
+  })
+
+  it('recognizes post-tool thinking without a second message_start', () => {
+    const p = new StreamProgress()
+    p.reset(100)
+    p.consume(start('first'), 200)
+    p.consume(usage(12), 300)
+    p.consume(stream('message_stop'), 400)
+    p.consume({ type: 'user', message: { content: [{ type: 'tool_result' }] } }, 13000)
+    p.consume(stream('content_block_start', { content_block: { type: 'thinking' } }), 14000)
+    p.consume(delta({ type: 'thinking_delta', estimated_tokens: 2 }), 15000)
+    expect(p.timing(16999).phase).toBe('')
+    expect(p.timing(17000).phase).toBe('thinking')
+    expect(p.snapshot().tokens).toBe(14)
+  })
+
   it('combines paired thinking notifications only once, in either order', () => {
     const p = new StreamProgress()
     p.reset(1)

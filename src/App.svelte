@@ -469,7 +469,7 @@
   <Modal
     wide
     title={t(`CCG v${appUpdate.release?.latest} 已下载`, `CCG v${appUpdate.release?.latest} downloaded`)}
-    cancel={() => appUpdate.whenIdle()}
+    cancel={() => appUpdate.cancel()}
   >
     <p class="update-note">
       {t(
@@ -484,6 +484,9 @@
       )}
     </p>
     {#snippet actions()}
+      <button class="secondary" onclick={() => appUpdate.cancel()}>
+        {t('取消', 'Cancel')}
+      </button>
       <button class="primary" onclick={() => appUpdate.whenIdle()}>
         {t('闲时更新', 'Update when idle')}
       </button>

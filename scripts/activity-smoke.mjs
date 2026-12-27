@@ -310,7 +310,7 @@ try {
     window.agentStep = (name, input) => {
       app.events = [...app.events, { ...tool(name, name, input), parent_tool_use_id: 'launch' }]
     }
-    window.agentStep('Bash', { description: 'Check the project', command: 'npm test' })
+    window.agentStep('Bash', { description: 'Compare CSV/JSON/XML exports', command: 'npm test' })
     app.openAgent()
   }, title)
   await category('agents').click()
@@ -337,10 +337,25 @@ try {
   for (const row of [agent, bar.locator('.entry')]) {
     const text = await row.innerText()
     assert.equal(text.split(title).length, 2)
-    assert.match(text, /Check the project/)
+    assert.ok(text.includes('Compare CSV/JSON/XML exports'))
     assert.match(text, /1m \d+s/)
     assert.match(text, /43\.5k/)
   }
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = [
+      ...app.events,
+      {
+        type: 'user',
+        parent_tool_use_id: 'launch',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'Bash', content: 'OK' }] },
+      },
+    ]
+  })
+  const resting = agent.locator('.tool-icon[data-tool="Bash"]:not(.active)')
+  await resting.waitFor()
+  assert.equal(await resting.evaluate((el) => el.getAnimations({ subtree: true }).length), 0)
+  assert.equal(await agent.locator('.run-icon[data-state="running"] .spin').count(), 1)
   await page.evaluate(() => window.agentStep('Read', { file_path: '/project/notes.md' }))
   await agent.locator('.tool-icon.active[data-tool="Read"]').waitFor()
   await agent.locator('.roll-out').waitFor({ state: 'attached', timeout: 1000 })
@@ -708,6 +723,7 @@ try {
     })
   }
   await checkShellMotion(true, true)
+  assert.equal(await tools.locator('.glyph .tool-icon.active').count(), 0)
   await inspectCommand(inspect.first(), 'Bash')
   const report = 'Both started'
   const progressReport = thread.getByText(report, { exact: true })
@@ -1025,8 +1041,74 @@ try {
   await send({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 429 })
   await thread.locator('.status').filter({ hasText: 'Retrying' }).waitFor()
   assert.equal(await row.getAttribute('title'), '30s')
+
+  // Calls without a shell task use the same slot. Parallel calls retain
+  // their own start times when the visible caption switches back.
+  const callTool = (id, name, input = {}) => ({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id, name, input }] },
+  })
+  const finishTool = (id, error = false) => ({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: error, content: 'Done' }] },
+  })
+  await send({ type: 'result', subtype: 'success', result: 'Done' })
+  await at(200)
+  await send({ type: 'user', message: { content: 'Look up the API' } }, status('requesting'))
+  await at(203)
+  await send(callTool('file', 'Read', { file_path: 'docs/api.md' }))
+  await at(211)
+  await timer.filter({ hasText: /^8s$/ }).waitFor()
+  assert.match(await tools.textContent(), /Reading api.md\s*8s\s*·/)
+  assert.equal(await timer.getAttribute('title'), 'Running for 8s')
+  await send(callTool('remote', 'mcp__reference__lookup_api_documentation_for_latest_version'))
+  await timer.waitFor({ state: 'detached' })
+  await at(218.999)
+  await progress.filter({ hasText: '18s' }).waitFor()
+  assert.equal(await timer.count(), 0)
+  await at(219)
+  await timer.filter({ hasText: /^8s$/ }).waitFor()
+  await setLanguage('zh')
+  await page.setViewportSize({ width: 380, height: 740 })
+  await tools.filter({ hasText: '正在调用' }).waitFor()
+  assert.equal(await timer.getAttribute('title'), '已运行 8s')
+  assert.equal(Math.round(await spacing()), 3)
+  assert.ok(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight < 26))
+  await send(finishTool('remote', true))
+  await timer.filter({ hasText: /^16s$/ }).waitFor()
+  assert.match(await tools.textContent(), /正在读取 api.md\s*16s\s*·/)
+  await send(finishTool('file'), callTool('edit', 'Edit', { file_path: 'src/api.ts' }))
+  await at(245)
+  await progress.filter({ hasText: '45s' }).waitFor()
+  assert.equal(await timer.count(), 0)
+
+  // Only execution after approval counts, even for a long permission prompt.
+  await page.setViewportSize({ width: 1050, height: 740 })
+  const input = { url: 'https://example.org' }
+  await send(finishTool('edit'), callTool('web', 'WebFetch', input), {
+    type: 'control_request',
+    request_id: 'approval',
+    request: { subtype: 'can_use_tool', tool_name: 'WebFetch', tool_use_id: 'web', input },
+  })
+  await at(285)
+  await tools.filter({ hasText: '等待你的选择' }).waitFor()
+  assert.equal(await timer.count(), 0)
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.send = async () => {}
+    await app.reply(app.approvals[0], true)
+  })
+  await at(292)
+  await progress.filter({ hasText: '1m 32s' }).waitFor()
+  assert.equal(await timer.count(), 0)
+  await at(293)
+  await timer.filter({ hasText: /^8s$/ }).waitFor()
+  assert.match(await tools.textContent(), /正在访问 example.org\s*8s\s*·/)
+  await send(finishTool('web', true))
+  await timer.waitFor({ state: 'detached' })
+  await tools.locator('[data-tool="WebFetch"]:not(.active)').waitFor()
   assert.deepEqual(errors, [])
-  console.log('Activity transitions, narrow layout, background wake-up and idle timing passed')
+  console.log('Activity transitions, narrow layout, background wake-up, tool and idle timing passed')
 } finally {
   await browser?.close()
   await server.close()
