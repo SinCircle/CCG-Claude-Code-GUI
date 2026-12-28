@@ -30,7 +30,7 @@ export function moveLogo(node: HTMLElement, previousTop: number) {
 // A live thought and the status line can hand the same mark to each other
 // in a single frame. Do not replay the entrance during that handoff.
 const lastMark = new WeakMap<Element, { start: number; end: number }>()
-export function showMark(node: HTMLImageElement) {
+export function showMark(node: HTMLElement) {
   const lane = node.closest('.timeline')
   const prior = lane && lastMark.get(lane)
   const now = performance.now()
@@ -50,18 +50,53 @@ export function showMark(node: HTMLImageElement) {
   }
 }
 
-// Only the switch away from Claude mounts this slot, not each tool change.
-export function showTool(node: HTMLElement, live = true) {
-  if (live && !instant()) {
-    const entrance = node.animate(
-      { opacity: [0.35, 1], scale: [0.92, 1] },
-      { duration: 140, easing: 'cubic-bezier(.22,.72,.2,1)' },
-    )
-    return {
-      update(active: boolean) {
-        if (!active) entrance.cancel()
-      },
+export function showTool(node: HTMLElement) {
+  if (instant()) return
+  node.animate(
+    { opacity: [0.35, 1], scale: [0.92, 1], filter: ['blur(2px)', 'blur(0)'] },
+    { duration: 160, easing: 'cubic-bezier(.22,.72,.2,1)' },
+  )
+}
+
+export function swapIcon(_node: HTMLElement) {
+  return {
+    duration: instant() ? 0 : 190,
+    // Show the incoming shape early, even when another switch interrupts
+    // this one. Compensate for compositing two translucent silhouettes.
+    easing: quadOut,
+    css: (t: number, u: number) =>
+      `opacity:${t * (1 + 0.4 * u)};filter:blur(${2.6 * u * u}px);transform:scale(${1 - 0.08 * u})`,
+  }
+}
+
+// Change playback speed together for all paths, retaining their offsets
+// and current frames. No JS ticks are needed once the new speed settles.
+export function paceTool(node: HTMLElement, coasting: boolean) {
+  let frame = 0
+  function pace(slow: boolean, initial = false) {
+    cancelAnimationFrame(frame)
+    if (initial && !slow) return
+    const loops = node
+      .getAnimations({ subtree: true })
+      .filter((a) => a instanceof CSSAnimation && a.effect?.getTiming().iterations === Infinity)
+    if (!loops.length) return
+    const from = loops[0].playbackRate
+    const to = slow ? 1 / 3 : 1
+    const start = performance.now()
+    const duration = slow ? 520 : 180
+    function step(now: number) {
+      const t = Math.max(0, Math.min(1, (now - start) / duration))
+      const speed = from + (to - from) * t * t * (3 - 2 * t)
+      for (const loop of loops) loop.updatePlaybackRate(speed)
+      if (t < 1) frame = requestAnimationFrame(step)
     }
+    if (initial || instant()) step(start + duration)
+    else frame = requestAnimationFrame(step)
+  }
+  pace(coasting, true)
+  return {
+    update: (slow: boolean) => pace(slow),
+    destroy: () => cancelAnimationFrame(frame),
   }
 }
 

@@ -2,6 +2,12 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.74 Tool icons and chart labels
+
+- When a tool finishes, its timer disappears immediately. The status icon slows down smoothly while Claude waits for the next step and stops when the turn ends.
+- The Claude icon now appears as soon as thinking begins, without the three-second delay. Icons crossfade with a subtle blur while the tool title and file preview stay in place.
+- Fixed dates containing the digit 1 getting cut off even when there was room. Bar and line charts keep horizontal labels where possible and tilt them or turn them vertically on narrower screens.
+
 ## 0.4.73 Plugin list and update indicators
 
 - Installed plugin names appear from local records while Claude Code checks their status. Switching tabs or reopening the page reuses recent results. Select Refresh to check again.

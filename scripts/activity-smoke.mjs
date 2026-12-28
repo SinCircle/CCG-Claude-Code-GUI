@@ -998,7 +998,7 @@ try {
     await setLanguage(lang)
     const wait = lang === 'zh' ? '等待回复 · 10s' : 'Waiting for a response · 10s'
     assert.equal(await progress.locator('.response-wait').innerText(), wait)
-    assert.ok(await tools.locator('.glyph img').isVisible())
+    assert.ok(await tools.locator('.glyph .tool-icon.coasting').isVisible())
     assert.ok(await tools.locator('.label').isVisible())
     assert.ok(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight < 26))
   }

@@ -1,9 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { t } from './session.svelte'
-  import { showTool } from './motion'
-  import Mark from './Mark.svelte'
-  import ToolIcon from './fold/ToolIcon.svelte'
+  import ActivityIcon from './fold/ActivityIcon.svelte'
 
   let {
     stage,
@@ -29,18 +27,13 @@
 </script>
 
 <span class="status-icon">
-  {#if retrying}
-    <span class="retry-icon" use:showTool><ToolIcon name="Retry" active /></span>
-  {:else}
-    <Mark size={18} active />
-  {/if}
+  <ActivityIcon name={retrying ? 'Retry' : undefined} active />
 </span>
 {#if label}<span class="ellipsis" title={priority || undefined}>{label}</span>{/if}
 {@render children?.(!label)}
 
 <style>
-  .status-icon,
-  .retry-icon {
+  .status-icon {
     display: grid;
     place-items: center;
     flex: none;

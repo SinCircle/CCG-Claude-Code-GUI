@@ -199,6 +199,55 @@ try {
     fence(diagrams[0], 'mermaid'),
     fence(diagrams[1]),
   ].join('\n\n')
+  const checkAxis = async (card, count) => {
+    const result = await card.locator('.plot').evaluate((el) => {
+      const bounds = el.getBoundingClientRect()
+      const labels = [...el.querySelectorAll('.targets span')]
+      const css = getComputedStyle(labels[0])
+      const sin = Math.abs(new DOMMatrix(css.transform).b)
+      const fits = labels.every((s, i) => {
+        const rect = s.getBoundingClientRect()
+        if (
+          s.scrollWidth > s.clientWidth ||
+          rect.left < bounds.left - 0.1 ||
+          rect.right > bounds.right + 0.1 ||
+          rect.bottom > bounds.bottom + 0.1
+        )
+          return false
+        if (!i) return true
+        const prev = labels[i - 1].getBoundingClientRect()
+        // Tilted text can overlap in x, but never perpendicular to its baseline.
+        return sin ? (rect.right - prev.right) * sin > 19.8 : rect.left > prev.right
+      })
+      return { fits, count: labels.length, tilted: sin > 0, overflow: el.scrollWidth - el.clientWidth }
+    })
+    assert.ok(result.fits && result.overflow <= 1, JSON.stringify(result))
+    assert.equal(result.count, count)
+    return result.tilted
+  }
+  // Segoe UI Variable uses a narrower "1" in Canvas than in tabular figures.
+  const previousFont = await page.evaluate(() => document.documentElement.style.removeProperty('--sans'))
+  const dates = ['12-12→15', '12-15→20', '12-20→24', '12-24→26', '12-26→27', '12-27→28', '12-28']
+  await show(
+    fence({ type: 'bar', labels: dates, values: [23.62, 18.97, 21.34, 14.9, 21.3, 22.9, 22.19] }),
+  )
+  const dateCard = prose.locator('.preview').first()
+  await dateCard.locator('.targets span').first().waitFor()
+  for (const width of [712, 395, 300, 206, 712]) {
+    await prose.evaluate(async (el, width) => {
+      el.style.maxWidth = width + 'px'
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }, width)
+    assert.equal(await checkAxis(dateCard, dates.length), width !== 712)
+    await shot('dates-' + width, dateCard)
+    await dateCard.locator('.targets span').nth(1).hover()
+    assert.equal(await dateCard.locator('.readout strong').innerText(), dates[1])
+    await page.mouse.move(0, 0)
+  }
+  await prose.evaluate((el, font) => {
+    el.style.maxWidth = ''
+    document.documentElement.style.setProperty('--sans', font)
+  }, previousFont)
   const categories = [
     '回复格式',
     '进度汇报与关键决策',
@@ -334,16 +383,7 @@ try {
   await page.evaluate(() => (document.querySelector('.timeline .prose').style.maxWidth = '300px'))
   await waitForNarrowPlots(1)
   await shot('mixed-narrow')
-  assert.ok(
-    await card.evaluate((el) => {
-      const labels = [...el.querySelectorAll('.targets span')].map((s) => s.getBoundingClientRect())
-      return (
-        el.scrollWidth <= el.clientWidth &&
-        labels.length >= 2 &&
-        labels.every((rect, i) => !i || rect.left > labels[i - 1].right)
-      )
-    }),
-  )
+  assert.ok(await checkAxis(card, line.labels.length))
   await page.evaluate(() => {
     document.querySelector('.timeline .prose').style.maxWidth = ''
     document.documentElement.style.removeProperty('--width')

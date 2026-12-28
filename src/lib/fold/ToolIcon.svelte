@@ -2,7 +2,16 @@
   import { parallels, restingGlobe, rotation } from './globe'
   import { writeTool } from './streamPath'
 
-  let { name, active = false }: { name: string; active?: boolean } = $props()
+  let {
+    name,
+    active = false,
+    coasting = false,
+  }: {
+    name: string
+    active?: boolean
+    coasting?: boolean
+  } = $props()
+  const playing = $derived(active || coasting)
 </script>
 
 {#snippet smallLens()}
@@ -15,6 +24,8 @@
 <svg
   class="tool-icon"
   class:active
+  class:coasting
+  class:playing
   data-tool={name}
   width="16"
   height="16"
@@ -40,7 +51,7 @@
         <path d="M4.25 5.75 6.5 8l-2.25 2.25" />
         <path class="rest" d="M8.5 10.25h3.25" />
       {/if}
-      {#if active}
+      {#if playing}
         <g class="terminal-window">
           <g class="motion commands">
             <path class="motion leave" d={ps ? 'M8.5 6.375h2' : 'M8.5 6.375h2.5'} />
@@ -103,7 +114,7 @@
   {:else if name === 'WebSearch'}
     <g class="sphere" stroke-linecap="butt">
       <path d={parallels} />
-      <path class="motion globe" d={restingGlobe} style={active ? rotation() : undefined} />
+      <path class="motion globe" d={restingGlobe} style={playing ? rotation() : undefined} />
     </g>
     <circle cx="8" cy="8" r="6.5" />
   {:else if name === 'WebFetch'}
@@ -111,7 +122,7 @@
     <circle cx="4" cy="3.5" r=".65" fill="currentColor" stroke="none" />
     <path d="M8 7.25V14" />
     <path class="motion download" d="m5.5 11.75 2.5 2.5 2.5-2.5" />
-    {#if active}<path class="motion download next" d="m5.5 11.75 2.5 2.5 2.5-2.5" />{/if}
+    {#if playing}<path class="motion download next" d="m5.5 11.75 2.5 2.5 2.5-2.5" />{/if}
   {:else if name === 'Workflow'}
     <rect x="1" y="6" width="4" height="4" rx="1" />
     <rect x="10.5" y="1.5" width="4.5" height="4" rx="1" />
@@ -233,172 +244,172 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .active .motion {
+    .playing .motion {
       animation-duration: 1.8s;
       animation-timing-function: cubic-bezier(0.4, 0.14, 0.23, 0.98);
       animation-iteration-count: infinite;
     }
-    .active .rest {
+    .playing .rest {
       display: none;
     }
-    .active .download.next {
+    .playing .download.next {
       display: block;
     }
-    .active .terminal-window {
+    .playing .terminal-window {
       display: block;
       clip-path: inset(4px 0 4px 0) view-box;
     }
-    .active .terminal-window path {
+    .playing .terminal-window path {
       transform-origin: 8.5px 0;
     }
-    .active .terminal-window .motion {
+    .playing .terminal-window .motion {
       animation-timing-function: cubic-bezier(0.5, 0.1, 0.22, 0.97);
     }
-    .active .commands {
+    .playing .commands {
       animation-name: commands;
     }
-    .active .leave {
+    .playing .leave {
       animation-name: leave;
     }
-    .active .lift {
+    .playing .lift {
       animation-name: lift;
     }
-    .active .arrive {
+    .playing .arrive {
       animation-name: arrive;
     }
-    .active .enter {
+    .playing .enter {
       animation-name: enter;
     }
-    .active .next {
+    .playing .next {
       animation-delay: -0.9s;
     }
-    svg.active:has(> .trace) {
+    svg.playing:has(> .trace) {
       overflow: visible;
     }
-    .active .trace {
+    .playing .trace {
       d: path('M-1 8H17');
       stroke-linecap: butt;
       transform-origin: center;
       animation-name: scan;
     }
-    .active .bookmark {
+    .playing .bookmark {
       animation-name: bookmark;
       animation-delay: -0.45s;
       animation-timing-function: cubic-bezier(0.24, 0.32, 0.24, 0.97);
     }
-    .active .sheet {
+    .playing .sheet {
       --travel: -6px;
       animation-name: scroll;
     }
-    .active .pen,
-    .active .branch {
+    .playing .pen,
+    .playing .branch {
       offset-anchor: 0 0;
       offset-rotate: 0deg;
       animation-name: follow;
     }
-    .active .pen {
+    .playing .pen {
       offset-path: path('M-3 1Q-2 -1.7 -1.3 .25T0 0C-.25 -1.5 -3.5 -.8 -3 1Z');
     }
-    .active .ink {
+    .playing .ink {
       stroke-linecap: butt;
       stroke-dasharray: 1;
       animation-name: write;
     }
-    .active .lookup,
-    .active .lens,
-    .active .finder,
-    .active .eyes {
+    .playing .lookup,
+    .playing .lens,
+    .playing .finder,
+    .playing .eyes {
       --radius: 0.85px;
       animation-timing-function: cubic-bezier(0.45, 0.19, 0.45, 0.83);
       animation-name: search;
     }
-    .active .lens {
+    .playing .lens {
       --radius: 1px;
     }
-    .active .lookup {
+    .playing .lookup {
       transform-origin: 0 0;
       translate: -0.3px -0.35px;
     }
-    .active .eyes {
+    .playing .eyes {
       --radius: 0.8px;
     }
-    .active .match {
+    .playing .match {
       stroke-dasharray: 0.9 1.1;
       animation-name: highlight;
     }
-    .active .globe {
+    .playing .globe {
       animation-name: longitude;
       animation-timing-function: cubic-bezier(0.32, 0.31, 0.68, 0.69);
     }
-    .active .branch {
+    .playing .branch {
       display: block;
       animation-name: signal;
       animation-timing-function: cubic-bezier(0.4, 0.1, 0.4, 0.94);
     }
-    .active .route,
-    .active .tick {
+    .playing .route,
+    .playing .tick {
       stroke-dasharray: 1 1;
       animation-name: draw;
       animation-timing-function: cubic-bezier(0.42, 0.04, 0.26, 0.98);
     }
-    .active .route {
+    .playing .route {
       stroke-linecap: butt;
     }
-    .active .north {
+    .playing .north {
       animation-name: north;
       transform-origin: 12.25px 5.5px;
     }
-    .active .download {
+    .playing .download {
       animation-name: download;
       transform-origin: 8px 14.25px;
       animation-timing-function: cubic-bezier(0.35, 0.1, 0.2, 0.98);
     }
-    .active .pulse {
+    .playing .pulse {
       --travel: -13px;
       animation-name: heartbeat;
       animation-timing-function: cubic-bezier(0.4, 0.22, 0.58, 0.8);
     }
-    .active .upper {
+    .playing .upper {
       offset-path: path('M3 8H6Q7.5 8 7.5 6.5V5Q7.5 3.5 9 3.5H12.75');
     }
-    .active .lower {
+    .playing .lower {
       offset-path: path('M3 8H6Q7.5 8 7.5 9.5V11Q7.5 12.5 9 12.5H12.75');
     }
-    .active .roster {
+    .playing .roster {
       --travel: -7px;
       animation-name: scroll;
     }
-    .active .attention,
-    .active .expand {
+    .playing .attention,
+    .playing .expand {
       display: block;
       stroke-linecap: butt;
       stroke-dasharray: 0.58 1.42;
       animation-name: radiate;
       animation-timing-function: cubic-bezier(0.42, 0.07, 0.2, 0.97);
     }
-    .active .strand {
+    .playing .strand {
       stroke-dasharray: 0.82 0.18;
       animation-name: flow;
       animation-timing-function: cubic-bezier(0.38, 0.2, 0.32, 0.94);
     }
-    .active .strand.return {
+    .playing .strand.return {
       animation-delay: -1.2s;
     }
-    .active .strand.outbound {
+    .playing .strand.outbound {
       animation-delay: -0.6s;
     }
-    .active .stop {
+    .playing .stop {
       stroke-dasharray: 0.81 0.19;
       animation-name: flow;
     }
-    .active .output {
+    .playing .output {
       --travel: -5px;
       animation-name: scroll;
     }
-    .active .page {
+    .playing .page {
       animation-name: turn;
     }
-    .active .retry {
+    .playing .retry {
       animation-name: retry;
       animation-timing-function: cubic-bezier(0.48, 0.12, 0.3, 0.96);
       transform-origin: 8px 8px;

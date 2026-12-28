@@ -17,14 +17,14 @@
   import { toolElapsed } from '../taskTime'
   import type { StreamProgress } from '../streamProgress'
   import Progress from '../Progress.svelte'
-  import Mark from '../Mark.svelte'
+  import ActivityIcon from './ActivityIcon.svelte'
   import { toolRunning, type Action, type Group, type Lang } from './feed'
   import type { CommandTarget } from '../jobs'
   import Tool from './Tool.svelte'
   import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
-  import { disclose, foldTurn, resizeDisclosure, showTool } from '../motion'
+  import { disclose, foldTurn, resizeDisclosure } from '../motion'
   import { localScroll } from './localScroll'
 
   let {
@@ -75,9 +75,8 @@
     if (embedded) return agentProgress?.clock
     if (!ui.app.foregroundCommand) return ui.app.progress.clock
   })
-  const phase = $derived($clock?.phase)
-  const waiting = $derived(phase === 'waiting')
-  // Silence changes the icon and timing, never the last tool's identity.
+  const waiting = $derived($clock?.phase === 'waiting')
+  // Silence alone never changes the last tool's identity.
   const destination = $derived(current ?? last)
   const eligible = $derived(live && !status && !destination.error)
   const image = $derived(eligible ? readImageFile(destination, cwd) : undefined)
@@ -161,9 +160,11 @@
   const toolSlots = $derived(
     group.actions.flatMap((item, index) => (item.role === 'thought' ? [] : index)),
   )
-  // A live group can retain a finished caption while the next call streams.
-  // Only animate the tool that actually owns the visible icon.
+  // Follow the visible caption, even when it bridges incomplete tool input.
+  // Only this live header coasts. Completed detail rows stay still.
   const moving = $derived(live && (retrying || toolRunning(caption?.item)))
+  const claude = $derived(onlyThought ? !retrying : compacting || $clock?.thinking)
+  const coasting = $derived(!moving && !claude && caption?.item.role === 'tool' && !!caption.item.done)
   const glyph = $derived.by(() => {
     if (live && retrying) return 'Retry'
     if (caption) return toolGlyph(caption.item)
@@ -199,16 +200,15 @@
 {/snippet}
 
 {#snippet icon()}
-  {#if live && (onlyThought ? !retrying : compacting || phase)}
-    <span class="glyph"><Mark size={18} active /></span>
-  {:else}
-    <span class="glyph" use:showTool={moving}>
-      {#if onlyThought && !live}<Ellipsis size={15} />{:else}<ToolIcon
-          name={glyph}
-          active={moving}
-        />{/if}
-    </span>
-  {/if}
+  <span class="glyph">
+    {#if live}
+      <ActivityIcon name={claude ? undefined : glyph} active={moving} {coasting} />
+    {:else if onlyThought}
+      <Ellipsis size={15} />
+    {:else}
+      <ToolIcon name={glyph} />
+    {/if}
+  </span>
 {/snippet}
 
 <section out:foldTurn|global={group.key}>

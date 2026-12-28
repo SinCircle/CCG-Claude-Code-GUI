@@ -39,6 +39,44 @@ describe('preview fences', () => {
 })
 
 describe('chart alignment', () => {
+  it('tilts the entire date axis only as far as needed before skipping any dates', () => {
+    const sizes = [54, 54, 54, 54, 54, 54, 31]
+    for (const [width, expected] of [
+      [678, 0],
+      [373, 30],
+      [266, 45],
+      [200, 60],
+      [169, 90],
+    ]) {
+      const { angle, slots, axisHeight } = chartColumns(width, 22, sizes, true)
+      expect(angle).toBe(expected)
+      expect(axisHeight).toBeLessThanOrEqual(60)
+      expect(slots.every((s, i) => s.visible && s.labelWidth >= sizes[i])).toBe(true)
+    }
+  })
+  it('keeps tilted labels separated and inside both edges without changing hit areas', () => {
+    for (const banded of [true, false])
+      for (const width of [157, 201, 260, 383, 507, 708])
+        for (const count of [5, 7, 8, 15, 24, 48]) {
+          const sizes = Array.from({ length: count }, (_, i) => (i % 2 ? 30 : 70))
+          const { slots, angle, axisHeight } = chartColumns(width, 24, sizes, banded)
+          if (!angle) continue
+          const sin = Math.sin((angle * Math.PI) / 180)
+          const cos = Math.cos((angle * Math.PI) / 180)
+          expect(slots[0].visible && slots.at(-1)?.visible).toBe(true)
+          let previous = -Infinity
+          for (const [i, slot] of slots.entries()) {
+            expect(slot.start).toBeCloseTo(i ? slots[i - 1].end : 24)
+            if (!slot.visible) continue
+            const end = slot.labelLeft + slot.labelWidth
+            expect(end - slot.labelWidth * cos - 9 * sin).toBeGreaterThanOrEqual(-0.01)
+            expect(end + 9 * sin).toBeLessThanOrEqual(width + 0.01)
+            expect(slot.labelWidth * sin + 18 * cos).toBeLessThanOrEqual(axisHeight)
+            expect((end - previous) * sin).toBeGreaterThanOrEqual(19.99)
+            previous = end
+          }
+        }
+  })
   it('keeps every category when long names have room next to short labels', () => {
     const sizes = [48, 108, 48, 123, 24, 48, 48, 48]
     const { slots } = chartColumns(926, 16, sizes, true)

@@ -15,7 +15,10 @@
       const style = getComputedStyle(plot)
       ctx.font = style.fontSize + ' ' + style.fontFamily
     }
-    const measure = (s: string) => Math.ceil(ctx?.measureText(s).width ?? s.length * 7)
+    // The plot uses tabular figures. Canvas defaults to proportional figures
+    // and can badly underestimate dates containing several narrow ones.
+    const measure = (s: string) =>
+      Math.ceil(ctx?.measureText(s.replace(/\d/g, '0')).width ?? s.length * 7)
     return {
       labels: labels.map(measure),
       ticks: Math.max(...scale.ticks.map((t) => measure(short(t)))),
@@ -24,14 +27,13 @@
   })
   const left = $derived(metrics.ticks + 10)
   const bars = $derived(series.filter((s) => (s.mark ?? type) === 'bar'))
-  const { step, slots } = $derived(chartColumns(width, left, metrics.labels, !!bars.length))
-  const wrapped = $derived(
-    slots.some((slot, i) => slot.visible && slot.labelWidth < metrics.labels[i] + 1),
+  const { step, slots, angle, axisHeight, wrapped } = $derived(
+    chartColumns(width, left, metrics.labels, !!bars.length),
   )
   const barWidth = $derived(Math.min(52, (step * 0.62) / Math.max(1, bars.length)))
   const amounts = $derived(series.length === 1 && bars.length === 1 && step > metrics.amount + 8)
   const top = $derived(amounts ? 18 : 10)
-  const bottom = $derived(amounts && series[0].values.some((n) => n < 0) ? 21 : 9)
+  const bottom = $derived(amounts && series[0].values.some((n) => n < 0) ? 21 : angle ? 6 : 9)
   const x = (i: number) => slots[i].center
   const y = (v: number) => scale.y(v) * height + top
   const baseline = $derived(Math.min(height + top, Math.max(top, y(0))))
@@ -102,6 +104,9 @@
     <div
       class="plot"
       class:wrapped
+      class:tilted={angle > 0}
+      style:--angle={-angle + 'deg'}
+      style:--axis-height={axisHeight + 'px'}
       bind:this={plot}
       role="group"
       aria-label={chart.title || (zh ? '图表' : 'Chart')}
@@ -233,7 +238,7 @@
   .plot {
     user-select: none;
     position: relative;
-    padding-bottom: 18px;
+    padding-bottom: var(--axis-height);
     margin-top: 10px;
     font: var(--meta-font);
     font-variant-numeric: tabular-nums;
@@ -271,11 +276,16 @@
     text-overflow: ellipsis;
     overflow: hidden;
   }
-  .plot.wrapped {
-    padding-bottom: 34px;
+  .tilted .targets span {
+    top: calc(100% - var(--axis-height) - 9px + 9px * cos(var(--angle)));
+    bottom: auto;
+    transform-origin: right center;
+    transform: rotate(var(--angle));
+    pointer-events: auto;
+    z-index: 1;
   }
   .wrapped .targets span {
-    top: calc(100% - 34px);
+    top: calc(100% - var(--axis-height));
     bottom: auto;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -288,6 +298,7 @@
   }
   .readout {
     position: absolute;
+    z-index: 2;
     top: 0;
     width: max-content;
     max-width: min(260px, calc(50% - 10px));

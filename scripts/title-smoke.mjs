@@ -63,11 +63,19 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const label = live.locator('.label')
   await label.filter({ hasText: 'Read report.md' }).waitFor()
   await live.click()
-  const trace = live.locator('.tool-icon:not(.active) .trace')
+  const trace = live.locator('.tool-icon.coasting .trace')
   await trace.waitFor({ state: 'attached' })
-  assert.equal(await trace.evaluate((el) => el.getAnimations().length), 0)
-  await page.locator('.tool-row .tool-icon:not(.active)').waitFor()
+  const detail = page.locator('.tool-row .tool-icon:not(.active)')
+  await detail.waitFor()
+  assert.equal(await detail.evaluate((el) => el.getAnimations({ subtree: true }).length), 0)
   await live.locator('.response-wait').waitFor({ timeout: 15000 })
+  assert.ok(
+    await trace.evaluate((el) => {
+      const loops = el.getAnimations()
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return !loops.length
+      return loops.length && loops.every((a) => Math.abs(a.playbackRate - 1 / 3) < 0.01)
+    }),
+  )
   for (const width of [1000, 570, 502]) {
     await page.setViewportSize({ width, height: 690 })
     assert.equal(await caption.getAttribute('title'), readTitle)

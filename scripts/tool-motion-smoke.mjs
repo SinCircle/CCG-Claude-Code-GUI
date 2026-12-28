@@ -73,10 +73,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
             time,
             text,
             active: !!header.querySelector('.tool-icon.active'),
-            moving: header
-              .querySelector('.glyph')
-              .getAnimations({ subtree: true })
-              .some((animation) => animation.playState === 'running'),
+            coasting: !!header.querySelector('.tool-icon.coasting'),
             height: box.height,
             slot: bounds.height,
             resizing: slot.getAnimations().length > 0,
@@ -128,8 +125,8 @@ await desktopSmoke(async ({ page, screenshot }) => {
   // The mock waits for the first receipt before delaying the second call.
   const firstActive = frames.findIndex((f) => f.text === first && f.active)
   assert.ok(
-    frames.slice(firstActive + 1).some((f) => f.text === first && !f.active && !f.moving),
-    'The first command must rest between calls',
+    frames.slice(firstActive + 1).some((f) => f.text === first && !f.active && f.coasting),
+    'The first command must slow down between calls',
   )
   const resizing = frames.filter((f) => f.time >= start.time && f.resizing)
   assert.equal(end.text, second)

@@ -70,17 +70,17 @@ describe('StreamProgress', () => {
     }
   })
 
-  it('times a continuous thought, not the delay since the previous tool', () => {
+  it('shows even a short thought immediately and holds it until the next action', () => {
     const p = new StreamProgress()
     p.reset(100)
     const begin = stream('content_block_start', { content_block: { type: 'thinking' } })
     p.consume(begin, 7000)
+    expect(p.timing(7000).phase).toBe('thinking')
     p.consume(stream('content_block_stop'), 9000)
-    expect(p.timing(12000).phase).toBe('')
+    expect(p.timing(9000).phase).toBe('thinking')
     p.consume(begin, 13000)
     p.consume(thinking(20, 20), 15000)
-    expect(p.timing(15999).phase).toBe('')
-    expect(p.timing(16000).phase).toBe('thinking')
+    expect(p.timing(15000).phase).toBe('thinking')
     p.consume(stream('content_block_stop'), 16100)
     expect(p.timing(16101).phase).toBe('thinking')
     p.consume(stream('content_block_start', { content_block: { type: 'tool_use' } }), 16200)
@@ -96,8 +96,7 @@ describe('StreamProgress', () => {
       const p = new StreamProgress()
       p.reset(100)
       p.consume(signal, 3000)
-      expect(p.timing(5999).phase).toBe('')
-      expect(p.timing(6000).phase).toBe('thinking')
+      expect(p.timing(3000).phase).toBe('thinking')
       p.consume({ ...thinking(140, 120), parent_tool_use_id: 'nested' }, 12200)
       expect(p.timing(12999).phase).toBe('thinking')
       expect(p.timing(13000).phase).toBe('waiting')
@@ -241,10 +240,33 @@ describe('StreamProgress', () => {
     p.consume(stream('message_stop'), 400)
     p.consume({ type: 'user', message: { content: [{ type: 'tool_result' }] } }, 13000)
     p.consume(stream('content_block_start', { content_block: { type: 'thinking' } }), 14000)
+    expect(p.timing(14000).phase).toBe('thinking')
     p.consume(delta({ type: 'thinking_delta', estimated_tokens: 2 }), 15000)
-    expect(p.timing(16999).phase).toBe('')
-    expect(p.timing(17000).phase).toBe('thinking')
+    expect(p.timing(15000).phase).toBe('thinking')
     expect(p.snapshot().tokens).toBe(14)
+  })
+
+  it('distinguishes the first post-tool thought from late usage and child events', () => {
+    for (const signal of [
+      thinking(2, 2),
+      delta({ type: 'thinking_delta', estimated_tokens: 2 }),
+      { type: 'assistant', message: { content: [{ type: 'thinking' }] } },
+    ]) {
+      const p = new StreamProgress()
+      p.reset(100)
+      p.consume(start('previous'), 200)
+      p.consume(usage(12), 300)
+      p.consume(stream('message_stop'), 400)
+      p.consume({ type: 'user', message: { content: [{ type: 'tool_result' }] } }, 500)
+      p.consume(usage(12), 510)
+      p.consume({ ...signal, parent_tool_use_id: 'child' }, 520)
+      expect(p.timing(520).phase).toBe('')
+      expect(p.snapshot().tokens).toBe(12)
+      p.consume(signal, 530)
+      expect(p.timing(530).phase).toBe('thinking')
+      p.consume({ type: 'result' }, 540)
+      expect(p.timing(540).phase).toBe('')
+    }
   })
 
   it('combines paired thinking notifications only once, in either order', () => {

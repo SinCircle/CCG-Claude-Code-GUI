@@ -153,26 +153,59 @@ export function mermaidChart(source: string, zh: boolean): Chart | undefined {
   return chart
 }
 
+const lineHeight = 18
+const minPitch = lineHeight + 2
+const maxAxisHeight = 86
+
+function tickIndices(count: number, step: number, minSpacing: number) {
+  const stride = Math.max(1, Math.ceil(minSpacing / step))
+  const intervals = Math.max(1, Math.floor((count - 1) / stride))
+  return new Set(
+    Array.from({ length: intervals + 1 }, (_, i) => Math.round((i * (count - 1)) / intervals)),
+  )
+}
+
+// Parallel labels share a right-hand anchor at the tick. Their separation
+// perpendicular to the text matters, even when their bounding boxes overlap.
+function tilt(width: number, step: number, sizes: number[], x: (i: number) => number) {
+  const visible = tickIndices(sizes.length, step, minPitch)
+  const indices = [...visible]
+  const pitch = Math.min(...indices.slice(1).map((i, j) => x(i) - x(indices[j])))
+  const longest = Math.max(...indices.map((i) => sizes[i] + 2))
+  for (const angle of [30, 45, 60, 90]) {
+    const radians = (angle * Math.PI) / 180
+    const sin = Math.sin(radians)
+    const cos = Math.cos(radians)
+    const height = Math.ceil(longest * sin + lineHeight * cos)
+    if (pitch * sin + 0.01 < minPitch || height > maxAxisHeight) continue
+    // Keep both ends inside the plot without moving bars or their hit areas.
+    const half = (lineHeight / 2) * sin
+    const min = Math.max(...indices.map((i) => (sizes[i] + 2) * cos + half - x(i)))
+    const max = width - x(sizes.length - 1) - half
+    if (min > max || min > 7) continue
+    const offset = Math.min(max, Math.max(0, min))
+    return { angle, height, offset, visible }
+  }
+}
+
 // Bars occupy a band. Lines only need enough space at the ends for the
 // first and last labels. Keep both endpoints when space gets tight.
 export function chartColumns(width: number, left: number, labelWidths: number[], banded: boolean) {
   const count = labelWidths.length
   const span = Math.max(1, width - left)
   const edge = Math.max(labelWidths[0], labelWidths[count - 1])
+  // On a narrow line chart use the end margins for ticks before sampling.
+  const margin = Math.max(10, (span - (count - 1) * minPitch) / 2)
   const inset =
     banded || count === 1
       ? span / count / 2
-      : Math.min(span / 6, 38, Math.max(10, Math.ceil(edge / 2) + 1))
+      : Math.min(span / 6, 38, margin, Math.max(10, Math.ceil(edge / 2) + 1))
   const step = count === 1 ? span : (span - 2 * inset) / (count - 1)
   const x = (i: number) => left + inset + i * step
   // A single long category must not hide its neighbours. Give each label
   // up to two lines, sampling only when even a short excerpt won't fit.
   const preferred = Math.min(40, Math.max(...labelWidths))
-  const stride = Math.max(1, Math.ceil((preferred + 10) / step))
-  const intervals = Math.max(1, Math.floor((count - 1) / stride))
-  const visible = new Set(
-    Array.from({ length: intervals + 1 }, (_, i) => Math.round((i * (count - 1)) / intervals)),
-  )
+  const visible = tickIndices(count, step, preferred + 10)
   const indices = [...visible]
   const half = (i: number) => labelWidths[i] / 2 + 1
   // Start at the midpoint between adjacent visible ticks. Let the longer
@@ -199,7 +232,23 @@ export function chartColumns(width: number, left: number, labelWidths: number[],
     const labelLeft = Math.max(from, Math.min(to - labelWidth, center - labelWidth / 2))
     return { start, end, center, labelLeft, labelWidth, visible: visible.has(i) }
   })
-  return { step, slots }
+  const wrapped = slots.some((slot, i) => slot.visible && slot.labelWidth < labelWidths[i] + 1)
+  // A lone long category often reads better wrapped over two short lines.
+  const preferWrap =
+    Math.max(...labelWidths) > maxAxisHeight &&
+    slots.every((s, i) => s.visible && labelWidths[i] <= s.labelWidth * 1.8)
+  if (count > 1 && !preferWrap && (wrapped || visible.size < count)) {
+    const layout = tilt(width, step, labelWidths, x)
+    if (layout) {
+      for (const [i, slot] of slots.entries()) {
+        slot.visible = layout.visible.has(i)
+        slot.labelWidth = labelWidths[i] + 2
+        slot.labelLeft = slot.center + layout.offset - slot.labelWidth
+      }
+      return { step, slots, angle: layout.angle, axisHeight: layout.height, wrapped: false }
+    }
+  }
+  return { step, slots, angle: 0, axisHeight: wrapped ? 34 : lineHeight, wrapped }
 }
 
 export function chartScale({ series, range }: Chart) {

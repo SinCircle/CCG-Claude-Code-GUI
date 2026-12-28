@@ -494,19 +494,21 @@ async function checkBackgroundReport(page) {
   await page.locator('.summary.live').waitFor({ state: 'detached' })
 }
 
-async function checkToolMotion(header, name, active) {
+async function checkToolMotion(header, name, mode) {
   const state = await header.locator('.glyph').evaluate((el) => {
-    const icon = el.querySelector('.tool-icon')
+    const icon = el.querySelector('.face:not([inert]) .tool-icon')
     return {
       name: icon?.dataset.tool,
       active: icon?.classList.contains('active'),
-      playing: el.getAnimations({ subtree: true }).some((a) => a.playState === 'running'),
+      coasting: icon?.classList.contains('coasting'),
+      playing: icon?.getAnimations({ subtree: true }).some((a) => a.playState === 'running'),
       reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
     }
   })
   assert.equal(state.name, name)
-  assert.equal(state.active, active)
-  assert.equal(state.playing, active && !state.reduced, JSON.stringify(state))
+  assert.equal(state.active, mode === 'active', JSON.stringify(state))
+  assert.equal(state.coasting, mode === 'coasting', JSON.stringify(state))
+  assert.equal(state.playing, !state.reduced, JSON.stringify(state))
 }
 
 async function checkThinkingAfterTools(page, embedded = false) {
@@ -521,9 +523,11 @@ async function checkThinkingAfterTools(page, embedded = false) {
   const delta = stream('content_block_delta', { delta: { type: 'thinking_delta', estimated_tokens: 5 } })
   const stop = stream('content_block_stop')
   const send = eventSender(page, embedded)
-  const checkQuiet = async (title) => {
+  const mark = header.locator('.glyph .face:not([inert]) img')
+  const checkQuiet = async (title, thinking = false) => {
     assert.equal((await header.locator('.label').textContent()).replace(/\s+/g, ' '), title)
-    assert.equal(await header.locator('.glyph img').count(), 1)
+    assert.equal(await mark.count(), Number(thinking))
+    assert.equal(await header.locator('.face:not([inert]) .coasting').count(), Number(!thinking))
     assert.equal(await header.locator('.response-wait').innerText(), 'Waiting for a response · 10s')
     assert.match(await header.locator('.progress').getAttribute('title'), /No output for 10s/)
     assert.doesNotMatch(await header.textContent(), /No output for|\bidle\b|tool call/)
@@ -546,47 +550,72 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.match(await header.innerText(), /Reading a.md/)
   assert.equal(await timer.innerText(), '20s')
   assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
-  await checkToolMotion(header, 'Read', true)
+  await checkToolMotion(header, 'Read', 'active')
+  const readIcon = await header.locator('.glyph .tool-icon').elementHandle()
+  const loop = await readIcon.evaluateHandle((el) => el.getAnimations({ subtree: true })[0])
   await send(result('a'))
   assert.equal(await timer.count(), 0)
-  await checkToolMotion(header, 'Read', false)
+  await checkToolMotion(header, 'Read', 'coasting')
+  if (await loop.evaluate((a) => !!a)) {
+    const speed = async (ms) => {
+      await page.clock.runFor(ms)
+      return readIcon.evaluate(async (el, loop) => {
+        if (!el.isConnected || !el.getAnimations({ subtree: true }).includes(loop)) return -1
+        await loop.ready
+        return loop.playbackRate
+      }, loop)
+    }
+    const rates = [
+      await speed(0),
+      await speed(130),
+      await speed(130),
+      await speed(130),
+      await speed(180),
+    ]
+    assert.equal(rates[0], 1)
+    assert.ok(rates[1] > 0.84 && rates[1] < 1, JSON.stringify(rates))
+    assert.ok(rates[2] > 0.6 && rates[2] < 0.75, JSON.stringify(rates))
+    assert.ok(rates[3] > 0.34 && rates[3] < 0.5, JSON.stringify(rates))
+    assert.ok(Math.abs(rates[4] - 1 / 3) < 0.01, JSON.stringify(rates))
+    console.log('Same animation through deceleration', rates)
+  }
 
-  // Neither a quiet gap nor a short, completed thinking block should replace the receipt.
+  // A quiet gap coasts. Even a brief thought switches immediately, without
+  // replacing the caption or flashing the old icon between blocks.
   await page.clock.fastForward(4000)
+  await checkToolMotion(header, 'Read', 'coasting')
   assert.match(await header.innerText(), /Read a.md/)
+  const title = await header.locator('.label').elementHandle()
   await send(stream('message_start', { message: { id: 'short' } }), think, delta)
-  await page.clock.fastForward(1500)
+  assert.equal(await mark.count(), 1)
+  await page.clock.fastForward(500)
   assert.match(await header.innerText(), /Read a.md/)
   await send(stop, stream('message_stop'))
+  assert.equal(await mark.count(), 1)
   await page.clock.fastForward(2000)
   assert.match(await header.innerText(), /Read a.md/)
   await send(stream('message_start', { message: { id: 'long' } }), think)
-  await page.clock.fastForward(1500)
-  await send(delta)
-  await page.clock.fastForward(1499)
-  assert.match(await header.innerText(), /Read a.md/)
-  await checkToolMotion(header, 'Read', false)
-  const title = await header.locator('.label').elementHandle()
-  await page.clock.fastForward(1)
+  assert.equal(await mark.count(), 1)
   assert.equal(await header.locator('.label').innerText(), 'Read a.md')
   assert.ok(await title.evaluate((el) => el.isConnected))
   assert.equal(await header.locator('.roll-out').count(), 0)
-  assert.equal(await header.locator('.glyph img').count(), 1)
-  // Additional thinking tokens reset silence, never the start of the thinking interval.
+  // Additional thinking tokens reset silence without changing the icon.
   await send(delta)
   await page.clock.fastForward(9999)
   assert.equal(await header.locator('.label').innerText(), 'Read a.md')
   assert.equal(await header.locator('.response-wait').count(), 0)
-  assert.equal(await header.locator('.glyph img').count(), 1)
+  assert.equal(await mark.count(), 1)
   await page.clock.fastForward(1)
-  await checkQuiet('Read a.md')
+  await checkQuiet('Read a.md', true)
   assert.ok(await title.evaluate((el) => el.isConnected))
   await send(stop, { type: 'assistant', message: { content: [read('c')] } })
   assert.equal(await header.locator('.response-wait').count(), 0)
   assert.match(await header.innerText(), /Reading c.md/)
-  assert.equal(await header.locator('[data-tool="Read"]').count(), 1)
+  assert.equal(await header.locator('.face:not([inert]) [data-tool="Read"]').count(), 1)
+  // The stream clock is mocked, but the Web Animations outro runs in real time.
+  await header.locator('.glyph img').waitFor({ state: 'detached' })
   await send(stream('message_stop'), result('c'))
-  await checkToolMotion(header, 'Read', false)
+  await checkToolMotion(header, 'Read', 'coasting')
   await page.clock.fastForward(9999)
   assert.match(await header.innerText(), /Read c.md/)
   await page.clock.fastForward(1)
@@ -598,13 +627,13 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await send({ type: 'assistant', message: { content: [mcp] } })
   await page.clock.fastForward(14000)
   assert.equal(await timer.innerText(), '14s')
-  await checkToolMotion(header, mcp.name, true)
+  await checkToolMotion(header, mcp.name, 'active')
   assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
   const receipt = result('docs')
   receipt.message.content[0].type = 'mcp_tool_result'
   await send(receipt)
   assert.equal(await timer.count(), 0)
-  await checkToolMotion(header, mcp.name, false)
+  await checkToolMotion(header, mcp.name, 'coasting')
   await page.clock.fastForward(9999)
   assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
   await page.clock.fastForward(1)
@@ -619,11 +648,18 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await page.clock.fastForward(17000)
   assert.equal(await timer.innerText(), '17s')
   await send({ ...task, subtype: 'task_notification', status: 'completed' })
-  await checkToolMotion(header, 'Agent', false)
+  await checkToolMotion(header, 'Agent', 'coasting')
   assert.equal(await header.locator('.command-time, .glyph img, .response-wait').count(), 0)
   assert.equal(await header.locator('.label').innerText(), 'Delegated Review docs')
   await page.clock.fastForward(10000)
   await checkQuiet('Delegated Review docs')
+  // A thought can begin just before the final receipt. Keep the running
+  // tool until then, but don't lose the signal or require a second delta.
+  await send({ type: 'assistant', message: { content: [read('parallel')] } }, think)
+  await checkToolMotion(header, 'Read', 'active')
+  await send(result('parallel'))
+  assert.equal(await mark.count(), 1)
+  assert.equal(await header.locator('.label').innerText(), 'Read parallel.md')
   await checkReadImages(page, send, checkQuiet)
   await send({ type: 'assistant', message: { content: 'Finished' } })
   await header.waitFor({ state: 'detached' })
@@ -738,7 +774,7 @@ async function checkImageDisclosure(page, motion) {
   }
   await trace(page.locator('.timeline > section:has(> .summary.live)'), 'arrival')
   await body.locator('.compact img').waitFor()
-  await checkToolMotion(header, 'Image', false)
+  await checkToolMotion(header, 'Image', 'coasting')
   await trace(body, 'toggle')
   assert.ok(await body.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1))
   assert.equal(await body.locator('.preview-frame').count(), 0)
