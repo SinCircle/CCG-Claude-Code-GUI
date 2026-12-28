@@ -22,6 +22,7 @@ export type Plugin = {
   source?: string
   scope?: string
   version?: string
+  updateVersion?: string
   enabled?: boolean
   isMod?: boolean
   hasErrors?: boolean
@@ -55,19 +56,77 @@ export function pluginRow(item: Plugin) {
 
 type Row = ReturnType<typeof pluginRow>
 
+// Keep only the current workspace. Reopening settings must not spawn another
+// CLI or parse thousands of catalog entries while the first request is alive.
+let recent: PluginLibrary | undefined
+let expiry: ReturnType<typeof setTimeout> | undefined
+export function pluginLibraryFor(cwd: string) {
+  clearTimeout(expiry)
+  if (recent?.cwd !== cwd) recent = new PluginLibrary(cwd)
+  return recent
+}
+
+export function releasePluginLibrary(library: PluginLibrary) {
+  if (recent !== library) return
+  clearTimeout(expiry)
+  expiry = setTimeout(() => {
+    recent = undefined
+  }, 30_000)
+}
+
+type Page = { plugins: Row[]; markets: Market[] }
+type CachedPage = { pending: Promise<Page>; page?: Page; expires: number }
+
+function rows(items: Plugin[], installed: boolean) {
+  const unique = new Map<string, Row>()
+  for (const item of items) {
+    const row = pluginRow(item)
+    unique.set(row.key, row)
+  }
+  const result = Array.from(unique.values())
+  // Match the preview's order. Built-ins only exist in the CLI response.
+  if (installed)
+    result.sort((a, b) => Number(a.builtin) - Number(b.builtin) || a.key.localeCompare(b.key))
+  return result
+}
+
 export class PluginLibrary {
   constructor(readonly cwd: string) {}
   tab = $state<PluginTab>('list')
   plugins = $state.raw<Row[]>([])
   markets = $state.raw<Market[]>([])
   loading = $state(false)
+  preview = $state(false)
   changing = $state.raw<PluginChange>()
   problem = $state('')
   private sequence = 0
-  private catalog?: Row[]
+  private pages = new Map<PluginTab, CachedPage>()
 
-  private request<T>(request: { action: PluginTab } | PluginChange) {
+  private request<T>(request: { action: PluginTab | 'preview' } | PluginChange) {
     return invoke<T>('plugin_request', { cwd: this.cwd, request })
+  }
+
+  private async fetch(tab: PluginTab): Promise<Page> {
+    if (tab === 'markets') return { markets: await this.request<Market[]>({ action: tab }), plugins: [] }
+    const items = await this.request<Plugin[]>({ action: tab })
+    return { plugins: rows(items, tab === 'list'), markets: [] }
+  }
+
+  private page(tab: PluginTab, refresh: boolean) {
+    const cached = this.pages.get(tab)
+    if (cached && (!cached.page || (!refresh && cached.expires > Date.now()))) return cached
+    const entry: CachedPage = { pending: this.fetch(tab), expires: 0 }
+    this.pages.set(tab, entry)
+    entry.pending.then(
+      (page) => {
+        entry.page = page
+        entry.expires = Date.now() + (tab === 'catalog' ? 300_000 : 30_000)
+      },
+      () => {
+        if (this.pages.get(tab) === entry) this.pages.delete(tab)
+      },
+    )
+    return entry
   }
 
   async load(tab = this.tab, refresh = false) {
@@ -80,25 +139,34 @@ export class PluginLibrary {
     if (tab !== this.tab) {
       this.plugins = []
       this.markets = []
+      this.preview = false
     }
     this.tab = tab
     this.problem = ''
-    this.loading = true
+    const entry = this.page(tab, refresh)
+    this.loading = !entry.page
+    if (tab === 'list' && this.loading && !this.plugins.length) {
+      void this.request<Plugin[]>({ action: 'preview' })
+        .then((items) => {
+          if (ticket !== this.sequence || !this.loading || !items?.length) return
+          this.plugins = rows(items, true)
+          this.preview = true
+        })
+        .catch(() => {}) // The CLI result is authoritative if the local index can't be read.
+    }
     try {
-      if (tab === 'markets') {
-        const rows = await this.request<Market[]>({ action: tab })
-        if (ticket === this.sequence) this.markets = rows
-      } else if (tab === 'catalog' && this.catalog && !refresh) {
-        this.plugins = this.catalog
-      } else {
-        const items = await this.request<Plugin[]>({ action: tab })
-        if (ticket !== this.sequence) return
-        const rows = [...new Map(items.map(pluginRow).map((row) => [row.key, row])).values()]
-        if (tab === 'catalog') this.catalog = rows
-        this.plugins = rows
-      }
+      const data = entry.page ?? (await entry.pending)
+      if (ticket !== this.sequence) return
+      this.plugins = data.plugins
+      this.markets = data.markets
+      this.preview = false
     } catch (e) {
-      if (ticket === this.sequence) this.problem = String(e)
+      if (ticket === this.sequence) {
+        this.problem = String(e)
+        if (this.preview) this.plugins = []
+        this.preview = false
+        if (tab === 'list') this.plugins = this.plugins.map((p) => ({ ...p, updateVersion: undefined }))
+      }
     } finally {
       if (ticket === this.sequence) this.loading = false
     }
@@ -110,10 +178,13 @@ export class PluginLibrary {
     this.problem = ''
     try {
       const result = await this.request<{ current: boolean }>(op)
+      this.pages.delete('list')
       if (op.action === 'install' && this.tab === 'catalog') {
-        this.catalog = this.plugins = this.plugins.filter((row) => row.id !== op.target)
+        this.plugins = this.plugins.filter((row) => row.id !== op.target)
+        const page = this.pages.get('catalog')?.page
+        if (page) page.plugins = this.plugins
       } else {
-        if (op.action !== 'enable' && op.action !== 'disable') this.catalog = undefined
+        if (op.action !== 'enable' && op.action !== 'disable') this.pages.delete('catalog')
         // Retain the visible rows and pending switch until the CLI confirms
         // the new state, including dependencies and higher-precedence settings.
         await this.read(this.tab, true)

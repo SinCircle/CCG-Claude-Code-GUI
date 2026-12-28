@@ -1,7 +1,17 @@
 <script lang="ts">
   import { onMount, untrack, type Snippet } from 'svelte'
   import { open } from '@tauri-apps/plugin-dialog'
-  import { ArrowUpCircle, Blocks, FolderOpen, Plus, Puzzle, Store, Trash2 } from 'lucide-svelte'
+  import {
+    ArrowUpCircle,
+    Blocks,
+    ChevronRight,
+    FolderOpen,
+    Plus,
+    Puzzle,
+    RotateCw,
+    Store,
+    Trash2,
+  } from 'lucide-svelte'
   import { t, ui } from '../session.svelte'
   import Modal from '../Modal.svelte'
   import RunIcon from '../RunIcon.svelte'
@@ -11,7 +21,8 @@
   import SearchBox from './SearchBox.svelte'
   import Switch from './Switch.svelte'
   import {
-    PluginLibrary,
+    pluginLibraryFor,
+    releasePluginLibrary,
     scopeOf,
     type PluginChange,
     type PluginTab,
@@ -21,7 +32,7 @@
   let { heading, initialSearch = '' }: { heading: Snippet<[Snippet?]>; initialSearch?: string } =
     $props()
   const app = untrack(() => ui.app)
-  const library = new PluginLibrary(untrack(() => app.settingsCwd))
+  const library = untrack(() => pluginLibraryFor(app.settingsCwd))
   const tabs = $derived([
     { value: 'list', label: t('已安装', 'Installed') },
     { value: 'catalog', label: t('发现', 'Discover') },
@@ -46,6 +57,7 @@
   })
   let query = $state(untrack(() => initialSearch))
   let limit = $state(36)
+  let expanded = $state('')
   let reloading = $state(false)
   let success = $state('')
   let draft = $state<PluginChange>()
@@ -96,7 +108,8 @@
     return locked
   }
   onMount(() => {
-    void library.load()
+    void library.load('list')
+    return () => releasePluginLibrary(library)
   })
   $effect(() => {
     if (!success) return
@@ -111,6 +124,7 @@
   function select(tab: PluginTab) {
     if (locked || tab === library.tab) return
     query = ''
+    expanded = ''
     limit = 36
     void library.load(tab)
   }
@@ -210,24 +224,25 @@
 {#if trouble && !draft}
   <div class="settings-error" role="alert">{trouble}</div>
 {/if}
-{#snippet iconAction(op: PluginChange, remove = false)}
+{#snippet iconAction(op: PluginChange, remove = false, version = '')}
   {@const label = labels[op.action] + ' · ' + op.target}
   {@const active =
     changing?.action === op.action && changing.target === op.target && changing.scope === op.scope}
   <button
     class="icon"
     class:remove
-    title={label}
+    title={version ? t('更新到 ', 'Update to ') + version : label}
     aria-label={label}
     disabled={locked || library.loading}
     onclick={() => (remove ? edit(op.action, op.target, op.scope) : void apply(op))}
   >
     {#if active}<RunIcon state="running" {label} />
     {:else if remove}<Trash2 size={15} />
-    {:else}<ArrowUpCircle size={16} />{/if}
+    {:else if op.action === 'updateMarket'}<RotateCw size={15} />
+    {:else}<ArrowUpCircle size={16} class="available" />{/if}
   </button>
 {/snippet}
-{#if library.loading && !library.plugins.length && !library.markets.length}
+{#if library.loading && !plugins.length && !sources.length}
   <div class="settings-empty" role="status">
     <RunIcon state="running" label={t('加载中', 'Loading')} />
   </div>
@@ -259,39 +274,47 @@
   <div class="settings-list">
     {#each plugins.slice(0, limit) as plugin (plugin.key)}
       {@const description = plugin.description || ''}
-      {@const meta = [
-        plugin.isMod ? 'Mod' : '',
-        plugin.builtin
-          ? t('内置', 'Built-in')
-          : plugin.market === 'skills-dir'
-            ? t('技能目录', 'Skills folder')
-            : plugin.market,
-        plugin.version && plugin.version !== 'unknown' ? plugin.version : '',
-        !catalog && !plugin.builtin ? scopeName(plugin.scope) : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')}
+      {@const open = expanded === plugin.key}
+      {@const source = plugin.builtin
+        ? t('内置', 'Built-in')
+        : plugin.market === 'skills-dir'
+          ? t('技能目录', 'Skills folder')
+          : plugin.market}
+      {@const scope = !catalog && !plugin.builtin ? scopeName(plugin.scope) : ''}
+      {@const version = plugin.version && plugin.version !== 'unknown' ? plugin.version : ''}
+      {@const available =
+        plugin.removable && (!library.loading || changing?.action === 'update')
+          ? plugin.updateVersion
+          : undefined}
+      {@const hint = catalog ? source : plugin.builtin ? source : plugin.scope !== 'user' ? scope : ''}
       {@const toggling =
         changing?.target === plugin.id &&
         changing.scope === plugin.scope &&
         (changing.action === 'enable' || changing.action === 'disable')}
-      <div class="settings-row collection-row plugin-row">
-        {#if plugin.isMod}<Blocks size={16} class="row-icon" />{:else}<Puzzle
-            size={16}
-            class="row-icon"
-          />{/if}
-        <div class="row-copy">
-          <div class="identity">
-            <span class="settings-label ellipsis" title={plugin.id}>{plugin.name}</span>
-            <span class="settings-note ellipsis" title={meta}>{meta}</span>
-          </div>
-          {#if description}<span class="settings-note description" title={description}>
-              {description}
-            </span>{/if}
-          {#if plugin.hasErrors}<span class="issue">
-              {t('插件加载失败', 'Plugin failed to load')}
-            </span>{/if}
-        </div>
+      <div class="settings-row collection-row plugin-row" class:open>
+        <button
+          type="button"
+          class="plugin-name"
+          aria-expanded={open}
+          title={plugin.id}
+          onclick={() => (expanded = open ? '' : plugin.key)}
+        >
+          {#if plugin.isMod}<Blocks size={16} class="row-icon" />{:else}<Puzzle
+              size={16}
+              class="row-icon"
+            />{/if}
+          <span class="row-copy">
+            <span class="identity">
+              <span class="settings-label ellipsis">{plugin.name}</span>
+              {#if plugin.hasErrors}<span class="issue">{t('加载失败', 'Load failed')}</span>
+              {:else if hint}<span class="settings-note ellipsis">{hint}</span>{/if}
+              <ChevronRight size={14} class="disclosure" />
+            </span>
+            {#if catalog && !open && description}
+              <span class="settings-note ellipsis">{description}</span>
+            {/if}
+          </span>
+        </button>
         {#if catalog}
           <button
             class="settings-action"
@@ -300,11 +323,16 @@
           >
             {t('安装', 'Install')}
           </button>
+        {:else if library.preview}
+          <span class="waiting" aria-hidden="true"></span>
         {:else if plugin.editable}
           <div class="controls">
-            {#if plugin.removable}
-              {@render iconAction({ action: 'update', target: plugin.id, scope: plugin.scope })}
-              {@render iconAction({ action: 'uninstall', target: plugin.id, scope: plugin.scope }, true)}
+            {#if available}
+              {@render iconAction(
+                { action: 'update', target: plugin.id, scope: plugin.scope },
+                false,
+                available,
+              )}
             {/if}
             <Switch
               checked={toggling ? changing?.action === 'enable' : !!plugin.enabled}
@@ -322,6 +350,29 @@
         {:else}<span class="settings-note">
             {plugin.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}
           </span>{/if}
+        {#if open}
+          <div class="details settings-note">
+            {#if description}<div>{description}</div>{/if}
+            <div class="metadata">
+              <span>
+                {[
+                  plugin.isMod ? 'Mod' : '',
+                  source,
+                  available ? version + ' → ' + available : version,
+                  scope,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+              {#if !catalog && plugin.removable}
+                {@render iconAction(
+                  { action: 'uninstall', target: plugin.id, scope: plugin.scope },
+                  true,
+                )}
+              {/if}
+            </div>
+          </div>
+        {/if}
       </div>
     {/each}
   </div>
@@ -478,20 +529,80 @@
     min-width: 0;
     max-width: 57%;
   }
-  .description {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    margin-top: 1px;
+  div.settings-row.collection-row.plugin-row {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-block: 4px;
+  }
+  button.plugin-name {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    gap: var(--row-gap);
+    min-height: 44px;
+    padding-block: 6px;
+    background: transparent;
+  }
+  .plugin-name .identity {
+    align-items: center;
+    gap: 7px;
+  }
+  .plugin-name:focus-visible {
+    outline-offset: -2px;
+  }
+  .open .plugin-name .settings-label {
+    white-space: normal;
+    text-overflow: clip;
+  }
+  .plugin-name .identity .settings-note {
+    margin-top: 0;
+    max-width: 42%;
+  }
+  .plugin-name :global(.disclosure) {
+    color: var(--subtle);
+    transition: transform 150ms var(--ease-out);
+  }
+  .open :global(.disclosure) {
+    transform: rotate(90deg);
+  }
+  .details {
+    flex: 0 0 100%;
+    min-width: 0;
+    padding: 0 0 10px calc(16px + var(--row-gap));
+    user-select: text;
+  }
+  .metadata {
+    font: var(--meta-font);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .metadata span {
+    min-width: 0;
+  }
+  .metadata .remove {
+    margin-right: 1px;
+  }
+  .details div + .metadata {
+    margin-top: 5px;
+  }
+  .waiting {
+    width: 32px;
+    height: 8px;
+    background: var(--hover);
+    border-radius: 4px;
+  }
+  .controls :global(.available) {
+    color: var(--accent-text);
+  }
+  @media (hover: hover) {
+    .collection-row:not(.plugin-row, :hover, :focus-within) .remove {
+      opacity: 0;
+    }
   }
   .controls {
-    gap: 3px;
     flex: none;
-  }
-  .controls :global(.menu-switch) {
-    margin-left: 5px;
   }
   .remove:hover,
   .issue {
@@ -536,11 +647,11 @@
     .plugin-bar :global(.filter) {
       flex: 1 0 100%;
     }
-    .identity {
+    .collection-row:not(.plugin-row) .identity {
       display: grid;
       gap: 0;
     }
-    .identity .settings-note {
+    .collection-row:not(.plugin-row) .identity .settings-note {
       max-width: 100%;
     }
   }
@@ -548,8 +659,8 @@
     .plugin-row :global(.row-icon) {
       display: none;
     }
-    .controls {
-      gap: 0;
+    .details {
+      padding-left: 0;
     }
   }
 </style>

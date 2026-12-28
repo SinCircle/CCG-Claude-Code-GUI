@@ -183,6 +183,94 @@ fn handles_progress_and_keeps_command_approval_with_the_cli() {
 }
 
 #[test]
+fn preview_is_scoped_and_never_guesses_plugin_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("plugins")).unwrap();
+    fs::write(tmp.path().join("plugins/installed_plugins.json"), json!({"plugins":{
+        "one@lab":[{"scope":"user","version":"1.2.0","enabled":true,"installPath":"private"}],
+        "two@lab":[{"scope":"project","projectPath":"C:/a"},{"scope":"local","projectPath":"C:/b"}],
+        "bad@lab":[{"scope":"project"}]
+    }}).to_string()).unwrap();
+    assert_eq!(
+        registry::preview(tmp.path(), ""),
+        json!([{"id":"one@lab","scope":"user","version":"1.2.0"}])
+    );
+    let rows = registry::preview(tmp.path(), r"C:\A");
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[1]["scope"], "project");
+    assert!(req(json!({"action":"preview"})).args(true).is_err());
+}
+
+#[test]
+fn only_verifiably_newer_marketplace_versions_are_offered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for sub in ["plugins", ".claude-plugin", "demo/.claude-plugin"] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    let info = root.join("plugins/known_marketplaces.json");
+    let catalog = root.join(".claude-plugin/marketplace.json");
+    let plugin = root.join("demo/.claude-plugin/plugin.json");
+    fs::write(
+        &info,
+        json!({"team":{"installLocation":root,"source":{"source":"github"}}}).to_string(),
+    )
+    .unwrap();
+    let write = |source: &str| {
+        fs::write(
+            &catalog,
+            json!({"name":"team","plugins":[
+                {"name":"demo","source":source,"version":"99.0.0"}
+            ]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    write("./demo");
+    fs::write(&plugin, r#"{"name":"demo","version":"1.10.0"}"#).unwrap();
+    let check = |change: Value| {
+        let mut item = json!({"id":"demo@team","scope":"user","enabled":false,"version":"1.9.9"});
+        item.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        registry::check_updates(std::slice::from_mut(&mut item), root, "C:/A");
+        item["updateVersion"].clone()
+    };
+    assert_eq!(check(json!({})), "1.10.0");
+    assert_eq!(check(json!({"version":"v1.10.0-beta.2"})), "1.10.0");
+    for entry in [
+        json!({"version":"1.10.0"}),
+        json!({"version":"1.10.0+old"}),
+        json!({"version":"1.11.0"}),
+        json!({"version":"unknown"}),
+        json!({"version":"a7ba5b93db0c"}),
+        json!({"version":null}),
+        json!({"scope":"managed"}),
+        json!({"projectPath":"D:/other"}),
+        json!({"id":"demo@other"}),
+        json!({"readFromFolder":"C:/demo"}),
+        json!({"enabled":null}),
+    ] {
+        assert!(check(entry).is_null());
+    }
+    write("../demo");
+    assert!(check(json!({})).is_null());
+    write("./demo");
+    fs::write(&plugin, r#"{"name":"demo","version":"not-a-version"}"#).unwrap();
+    assert!(check(json!({})).is_null());
+    fs::write(&plugin, r#"{"name":"demo"}"#).unwrap();
+    assert_eq!(check(json!({})), "99.0.0");
+    fs::write(
+        &info,
+        json!({"team":{"installLocation":root,"source":{"source":"directory"}}}).to_string(),
+    )
+    .unwrap();
+    assert!(check(json!({})).is_null());
+    fs::write(&catalog, "{").unwrap();
+    assert!(check(json!({})).is_null());
+}
+
+#[test]
 #[ignore = "requires a native Claude Code installation, uses only a temporary local marketplace"]
 fn native_mod_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();

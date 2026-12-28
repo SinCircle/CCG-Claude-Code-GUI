@@ -13,9 +13,12 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+mod registry;
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Action {
+    Preview,
     List,
     HookSources,
     Catalog,
@@ -75,7 +78,11 @@ impl Request {
     fn read_only(&self) -> bool {
         matches!(
             self.action,
-            Action::List | Action::HookSources | Action::Catalog | Action::Markets
+            Action::Preview
+                | Action::List
+                | Action::HookSources
+                | Action::Catalog
+                | Action::Markets
         )
     }
 
@@ -83,6 +90,7 @@ impl Request {
         use Action::*;
         let mut args = vec!["plugin"];
         match self.action {
+            Preview => return Err("unsupported".into()),
             List | HookSources => args.push("list"),
             Catalog => args.extend(["list", "--available"]),
             Markets => args.extend(["marketplace", "list"]),
@@ -244,14 +252,17 @@ fn same_project(path: &str, cwd: &str) -> bool {
     !cwd.is_empty() && clean(path) == clean(cwd)
 }
 
+fn applicable(row: &Value, cwd: &str) -> bool {
+    if let Some(path) = row["projectPath"].as_str() {
+        return same_project(path, cwd);
+    }
+    !cwd.is_empty() || !matches!(row["scope"].as_str(), Some("local" | "project"))
+}
+
 fn installed(row: &Value, cwd: &str, hooks_only: bool) -> Option<Value> {
     let id = row["id"].as_str()?;
     let scope = row["scope"].as_str().unwrap_or("managed");
-    if let Some(path) = row["projectPath"].as_str() {
-        if !same_project(path, cwd) {
-            return None;
-        }
-    } else if cwd.is_empty() && matches!(scope, "local" | "project") {
+    if !applicable(row, cwd) {
         return None;
     }
     let mut description = row["summary"]
@@ -265,8 +276,8 @@ fn installed(row: &Value, cwd: &str, hooks_only: bool) -> Option<Value> {
         .or(row["installPath"].as_str())
         .and_then(|s| files::project_dir(s).ok())
     {
-        let metadata = manifest(&dir, ".claude-plugin/plugin.json");
         if hooks_only {
+            let metadata = manifest(&dir, ".claude-plugin/plugin.json");
             let sources = hook_sources(&dir, metadata.as_ref().and_then(|v| v.get("hooks")));
             if sources.is_empty() {
                 return None;
@@ -275,10 +286,9 @@ fn installed(row: &Value, cwd: &str, hooks_only: bool) -> Option<Value> {
                 json!({"id":id, "enabled":row["enabled"], "scope":scope, "sources":sources}),
             );
         }
-        if let Some(plugin) = metadata {
-            if description.is_none() {
-                description = plugin["description"].as_str().map(str::to_owned);
-            }
+        if description.is_none() {
+            description = manifest(&dir, ".claude-plugin/plugin.json")
+                .and_then(|p| p["description"].as_str().map(str::to_owned));
         }
         is_mod = manifest(&dir, "hooks/hooks.json")
             .is_some_and(|v| v["modules"].as_array().is_some_and(|m| !m.is_empty()));
@@ -289,6 +299,7 @@ fn installed(row: &Value, cwd: &str, hooks_only: bool) -> Option<Value> {
     Some(json!({
         "id":id, "displayName":row["displayName"], "scope":scope,
         "version": row["version"], "enabled":row["enabled"], "isMod":is_mod,
+        "updateVersion":row["updateVersion"],
         "description":description,
         "hasErrors": row["errors"].as_array().is_some_and(|errors| !errors.is_empty())
     }))
@@ -427,6 +438,9 @@ pub fn plugin_request(app: AppHandle, cwd: String, request: Request) -> Result<V
         std::fs::create_dir_all(&dir).map_err(|_| "invalid_scope")?;
         dir
     };
+    if request.action == Action::Preview {
+        return Ok(registry::preview(&files::config_dir()?, &cwd));
+    }
     let _guard = if request.read_only() {
         None
     } else {
@@ -434,6 +448,16 @@ pub fn plugin_request(app: AppHandle, cwd: String, request: Request) -> Result<V
     };
     let mut cmd = Command::new(claude_path()?);
     let mut value = run(cmd.current_dir(dir), &request, project)?;
+    if let (Action::List, Some(rows)) = (request.action, value.as_array_mut()) {
+        for row in &mut *rows {
+            if let Some(item) = row.as_object_mut() {
+                item.remove("updateVersion");
+            }
+        }
+        if let Ok(config) = files::config_dir() {
+            registry::check_updates(rows, &config, &cwd);
+        }
+    }
     if request.action == Action::Markets {
         market_scopes(&mut value, files::config_dir().ok().as_deref(), &cwd);
     }

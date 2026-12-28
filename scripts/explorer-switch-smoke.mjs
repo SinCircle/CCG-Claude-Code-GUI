@@ -60,6 +60,8 @@ async function check(page, zh) {
   assert.ok(await toggle.isEnabled())
   assert.equal(await toggle.isChecked(), !zh)
   assert.deepEqual(await page.evaluate(() => window.menuCalls), [])
+  // Bring the entire switch into view before hover can scroll a narrow window.
+  await toggle.scrollIntoViewIfNeeded()
   const original = await bounds()
   const [button, pill] = original
   assert.deepEqual([button.width, button.height, pill.width, pill.height], [36, 32, 32, 18])

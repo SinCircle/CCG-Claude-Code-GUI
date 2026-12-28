@@ -2,6 +2,12 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.73 Plugin list and update indicators
+
+- Installed plugin names appear from local records while Claude Code checks their status. Switching tabs or reopening the page reuses recent results. Select Refresh to check again.
+- Installed plugins now fit on one line. Select a name to see the description, source, version and uninstall action. Search still matches collapsed descriptions.
+- The update arrow appears beside the switch only when the local marketplace catalog confirms a newer version. Expand the row to compare versions. Refresh the catalog from Marketplaces.
+
 ## 0.4.72 File tabs, plugins and hooks
 
 - Open multiple files in the right panel. Tabs keep their scroll positions and PDF zoom levels. Reopening a file selects its existing tab. Middle-click a tab to close it or press `Ctrl+W` with the preview focused.
