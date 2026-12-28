@@ -6,14 +6,20 @@
   let {
     standalone = false,
     waiting = false,
+    compacting = false,
     agentProgress,
-  }: { standalone?: boolean; waiting?: boolean; agentProgress?: StreamProgress } = $props()
+  }: {
+    standalone?: boolean
+    waiting?: boolean
+    compacting?: boolean
+    agentProgress?: StreamProgress
+  } = $props()
   const source = $derived(agentProgress ?? app.progress)
   const clock = $derived(source.clock)
   let tokens = $state(0)
   $effect(() => {
     if (agentProgress) return
-    const counter = source.counter
+    const counter = compacting ? source.compactCounter : source.counter
     const reduced = matchMedia('(prefers-reduced-motion: reduce)')
     let frame = 0
     function render() {
@@ -53,7 +59,9 @@
     [
       label,
       waiting ? t($clock.quiet + ' 秒无新输出', 'No output for ' + $clock.quiet + 's') : '',
-      sample.estimated && sample.tokens ? t('输出量为估算值', 'Estimated token count') : '',
+      (compacting ? tokens : sample.estimated && sample.tokens)
+        ? t('输出量为估算值', 'Estimated token count')
+        : '',
     ]
       .filter(Boolean)
       .join('\n'),

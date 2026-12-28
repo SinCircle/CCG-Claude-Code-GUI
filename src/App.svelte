@@ -106,7 +106,13 @@
     if (drawer && !app.booting && !app.panel && !document.activeElement?.closest('.history'))
       sidebar?.focusSearch()
   })
-  const sideLabel = $derived(app.side ? t('收起侧栏', 'Close panel') : t('侧聊', 'Side chat'))
+  const sideLabel = $derived(
+    app.side
+      ? t('收起侧栏', 'Close panel')
+      : app.sideTabs.length
+        ? t('展开侧栏', 'Open panel')
+        : t('侧聊', 'Side chat'),
+  )
   function openLink(event: MouseEvent) {
     if (!(event.target instanceof Element) || event.defaultPrevented || app.panel || onboarding.active)
       return
@@ -457,8 +463,8 @@
     </main>
   {/if}
   {#if settings}
-    <!-- Reopening during the exit animation must not reuse the previous project's editors. -->
-    {#key app}<Settings bind:this={settingsPage} />{/key}
+    <!-- A quick reopen during exit must honor the requested page and workspace. -->
+    {#key app.settingsRequest}<Settings bind:this={settingsPage} />{/key}
   {/if}
   {#if onboarding.active}
     <Welcome bind:this={welcome} bind:configuring />

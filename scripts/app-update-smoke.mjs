@@ -408,6 +408,7 @@ try {
   }
   await page.setViewportSize(fullSize)
   await button('Back to app').click()
+  await action.waitFor({ state: 'detached' })
   await page.clock.fastForward(6 * minute)
   assert.equal(await page.getByRole('dialog').count(), 0)
   assert.deepEqual(await calls(), [check, download])
@@ -437,6 +438,7 @@ try {
   await page.keyboard.press('Escape')
   await page.getByRole('dialog').waitFor({ state: 'detached' })
   await button('Back to app').click()
+  await action.waitFor({ state: 'detached' })
   await editor.fill('')
   await page.clock.fastForward(6 * minute)
   assert.deepEqual(await calls(), [check, download])

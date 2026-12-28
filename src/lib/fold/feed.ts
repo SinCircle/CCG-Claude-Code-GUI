@@ -819,7 +819,7 @@ export class Feed {
             ...(e.subtype === 'task_notification' && { done: true }),
             ...(e.status === 'failed' && { error: true }),
           })
-        } else if (e.subtype === 'compact_boundary') {
+        } else if (e.subtype === 'compact_boundary' && (this.standaloneAgent || mainTurnEvent(e))) {
           const notice = this.text('notice', 'compact_boundary')
           if ((e.compact_metadata ?? e.compactMetadata)?.trigger === 'manual') {
             const row = this.rows[notice.row] as TextRow

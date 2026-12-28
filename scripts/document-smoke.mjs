@@ -185,7 +185,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   for (const name of external) unlinkSync(join(docs, name))
   const menu = page.locator('.context-menu')
   const openDefault = menu.locator('[data-action="open-default"]')
-  const view = page.locator('#view-document')
+  const view = page.locator('[id^="view-document-"]:not([hidden])')
   const intercepted = await page.evaluateHandle(() => {
     const original = window.fetch
     const calls = []
@@ -222,7 +222,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       await menu.waitFor({ state: 'hidden' })
     }
     assert.deepEqual(await calls(), expected)
-    assert.equal(await page.locator('#tab-document').count(), 0)
+    assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
 
     await link(slides).click({ button: 'right' })
     await openDefault.waitFor()
@@ -231,7 +231,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     await menu.waitFor({ state: 'hidden' })
     expected.push({ cwd, path: join(docs, slides) })
     assert.deepEqual(await calls(), expected)
-    assert.equal(await page.locator('#tab-document').count(), 0)
+    assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
 
     // Unknown extensions must reach the native reader. Only the binary
     // should be handed off to Explorer, without first opening a preview tab.
@@ -242,7 +242,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     await bin.click()
     await page.waitForFunction((stub) => stub.reveals.length > 0, intercepted)
     assert.deepEqual(await reveals(), [{ cwd, path: binary }])
-    assert.equal(await page.locator('#tab-document').count(), 0)
+    assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
     await link('custom.ccgnote').click()
     assert.equal(await view.locator('.document-source').textContent(), customText)
 
@@ -301,7 +301,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     tools.every((b, i) => Math.abs(b.center - tools[0].center) <= 0.5 && (!i || b.x > tools[i - 1].x)),
   )
   await expand.click()
-  await page.locator('aside.expanded #view-document').waitFor()
+  await page.locator('aside.expanded [id^="view-document-"]:not([hidden])').waitFor()
   await expand.click()
   await page.locator('aside.expanded').waitFor({ state: 'hidden' })
   assert.equal(await raw.textContent(), source)
@@ -349,6 +349,6 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   await view.locator('h1').filter({ hasText: '恢复检查' }).waitFor()
   await view.locator('.tools button:not(.icon)').click()
   assert.equal(await raw.textContent(), markdown)
-  assert.equal(await page.locator('#tab-document').count(), 1)
+  assert.equal(await page.locator('[id^="tab-document-"]').count(), 5)
   assert.equal(await page.locator('.toast').count(), 0)
 })

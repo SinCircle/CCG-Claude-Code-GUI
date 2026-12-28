@@ -192,8 +192,8 @@ try {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
     await app.openDocument(path)
   }, origin)
-  await reveal('#view-document .picture', origin)
-  await page.locator('#view-document .picture').click()
+  await reveal('[id^="view-document-"]:not([hidden]) .picture', origin)
+  await page.locator('[id^="view-document-"]:not([hidden]) .picture').click()
   await reveal(enlarged, origin)
   assert.deepEqual(errors, [])
   console.log(

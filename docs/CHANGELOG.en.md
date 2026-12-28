@@ -2,6 +2,13 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.72 File tabs, plugins and hooks
+
+- Open multiple files in the right panel. Tabs keep their scroll positions and PDF zoom levels. Reopening a file selects its existing tab. Middle-click a tab to close it or press `Ctrl+W` with the preview focused.
+- Open Settings → Plugins or type `/plugin` to discover, install, enable, disable, update and remove Claude Code plugins and mods. You can also manage marketplaces.
+- Open Settings → Hooks or type `/hooks` to search by source and edit user, project and local rules. Jump from a plugin hook to its plugin. Managed events are read-only.
+- When Claude Code streams compaction progress, the status line shows estimated output tokens for that operation. Only “Context compacted” remains when it finishes.
+
 ## 0.4.71 Tool timers and activity indicators
 
 - Foreground commands, file reads, searches, web requests and MCP calls show elapsed time after 8 seconds. Each parallel call has its own timer. Approval waits are excluded. File writes and edits have no timer.

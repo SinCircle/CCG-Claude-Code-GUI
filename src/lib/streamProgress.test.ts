@@ -130,6 +130,36 @@ describe('StreamProgress', () => {
     expect(p.snapshot()).toMatchObject({ tokens: 8, estimated: true })
   })
 
+  it('animates only this compaction’s cumulative output, separately from the reply', () => {
+    const p = new StreamProgress()
+    const status = { type: 'system', subtype: 'status', status: 'compacting' }
+    const count = () => p.compactCounter.sample(performance.now(), true).value
+    p.reset(1000)
+    p.consume(assistant('before', 50), 2000)
+    p.consume(status, 3000)
+    expect(count()).toBe(0)
+    p.consume({ ...status, compact_output_chars: 8687 }, 33000)
+    p.consume({ ...status, compact_output_chars: 8687 }, 33001)
+    p.consume({ ...status, compact_output_chars: 1, parent_tool_use_id: 'child' }, 33002)
+    p.consume({ ...status, compact_output_chars: 1, isReplay: true }, 33003)
+    p.consume({ ...status, compact_output_chars: -1 }, 33004)
+    expect(count()).toBe(2172)
+    p.consume({ ...status, compact_output_chars: 17493 }, 63000)
+    expect(count()).toBe(4374)
+    expect(p.snapshot()).toMatchObject({ tokens: 50, lastOutput: 2000 })
+    for (const end of [
+      { ...status, status: null, compact_result: 'failed' },
+      { type: 'system', subtype: 'compact_boundary' },
+      { type: 'result' },
+    ]) {
+      p.consume(end, 64000)
+      expect(count()).toBe(0)
+      p.consume({ ...status, compact_output_chars: 100 }, 65000)
+    }
+    p.reset(66000)
+    expect(count()).toBe(0)
+  })
+
   it('starts a fresh idle interval after compaction and foreground tools without adding tokens', () => {
     const p = new StreamProgress()
     p.reset(1000)

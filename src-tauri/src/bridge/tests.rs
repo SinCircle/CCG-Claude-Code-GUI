@@ -19,10 +19,16 @@ fn project_start_still_requires_an_existing_absolute_directory() {
 #[test]
 fn only_applied_preferences_cross_the_bridge() {
     let data = json!({"type":"control_response","response":{"response":{
-        "applied":{"model":"example","effort":"high"},"effective":{"env":{"TOKEN":"secret"}},
-        "sources":[{"foo":"secret"}]}}});
+    "applied":{"model":"example","effort":"high"},"effective":{"env":{"TOKEN":"secret"}},
+    "sources":[{"foo":"secret"},{"source":"policySettings","settings":{
+       "allowManagedHooksOnly":true, "hooks":{"Stop":[{"hooks":[{"type":"command","command":"secret"}]}]}
+    }}]}}});
     read_stream(data.to_string().as_bytes(), &|m| {
         assert_eq!(m["response"]["response"]["applied"]["effort"], "high");
+        assert_eq!(
+            m["response"]["response"]["managedHooks"]["events"],
+            json!(["Stop"])
+        );
         assert!(!m.to_string().contains("secret"));
     })
     .unwrap();

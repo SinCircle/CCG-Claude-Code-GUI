@@ -54,13 +54,27 @@ try {
       app.cwd = 'D:/Notes'
       app.theme = 'light'
       window.previewed = []
+      window.openNote = async (path) => {
+        files[path] = '# ' + path + '\n\nExample'
+        await app.openDocument(path)
+      }
+      window.openPair = async (pdf) => {
+        let finish
+        files['late.ts'] = new Promise((resolve) => (finish = resolve))
+        files['pages.pdf'] = { kind: 'pdf', content: pdf }
+        const slow = app.openDocument('late.ts', 700)
+        await app.openDocument('pages.pdf')
+        finish('const x = 0\n'.repeat(900))
+        await slow
+      }
       window.__TAURI_INTERNALS__ = {
         invoke: async (key, { path }) => {
           if (key === 'document_directories') return []
           if (key !== 'preview_document' || !Object.hasOwn(files, path))
             throw new Error('Unexpected call ' + key + ' ' + path)
           window.previewed.push(path)
-          return { kind: 'text', path, content: files[path] }
+          const value = await files[path]
+          return typeof value === 'string' ? { kind: 'text', path, content: value } : { ...value, path }
         },
       }
       const text =
@@ -73,7 +87,7 @@ try {
     },
     { path, files: { [path]: tex, './notes.md': markdown, './output.txt': log } },
   )
-  const view = page.locator('#view-document')
+  const view = page.locator('[id^="view-document-"]:not([hidden])')
   const body = view.locator('.body.code')
   const code = body.locator('.document-source.syntax')
   const link = (line) => page.locator('.thread .prose .file-link[data-file-line="' + line + '"]')
@@ -111,7 +125,7 @@ try {
   }
   const visibleLine = async (line) => {
     await page.waitForFunction((line) => {
-      const body = document.querySelector('#view-document .body.code')
+      const body = document.querySelector('[id^="view-document-"]:not([hidden]) .body.code')
       const source = body?.querySelector('.document-source.syntax')
       const current = source?.querySelector('.line-number.current')
       if (source?.dataset.targetLine !== line || current?.dataset.line !== line) return false
@@ -179,7 +193,7 @@ try {
   await link(12035).click()
   await code.locator('.line-number').first().waitFor()
   await page.waitForFunction(() => {
-    const body = document.querySelector('#view-document .body.code')
+    const body = document.querySelector('[id^="view-document-"]:not([hidden]) .body.code')
     const source = body?.querySelector('.document-source')
     return (
       source?.dataset.targetLine === '12035' &&
@@ -202,8 +216,118 @@ try {
     './notes.md',
     './output.txt',
   ])
+  const tabs = page.locator('aside [role=tablist]')
+  const documents = tabs.locator('[role=tab][id^="tab-document-"]')
+  const selected = tabs.locator('[aria-selected=true]')
+  assert.equal(await documents.count(), 3)
+  const currentFile = async (name) => {
+    assert.equal(await selected.getAttribute('title'), name)
+    assert.equal(await selected.getAttribute('aria-controls'), await view.getAttribute('id'))
+    assert.equal(await page.locator('aside .expand-panel').count(), 1)
+  }
+  await currentFile('./output.txt')
+  await documents.first().click()
+  await visibleLine(34)
+  await wrap.click()
+  await visibleLine(34)
+  const scroll = await body.evaluate((el) => (el.scrollTop = 1750))
+  await documents.nth(1).click()
+  assert.equal(await code.textContent(), markdown)
+  await view.locator('.tools button:not(.icon)').click()
+  await view.locator('h1').waitFor()
+  await page.keyboard.press('Control+g')
+  assert.equal(await page.locator('aside .line-jump input:focus').count(), 0)
+  await documents.first().click()
+  assert.equal(await wrap.getAttribute('aria-pressed'), 'true')
+  assert.equal(await body.evaluate((el) => el.scrollTop), scroll)
+  await page.keyboard.press('Control+b')
+  await page.locator('aside').waitFor({ state: 'hidden' })
+  await page.keyboard.press('Control+b')
+  await view.waitFor()
+  assert.equal(await body.evaluate((el) => el.scrollTop), scroll)
+  await documents.nth(1).click()
+  await view.locator('h1').waitFor()
+  assert.equal(await page.evaluate(() => window.previewed.length), 4)
+  await first.click()
+  await visibleLine(723)
+  assert.equal(await documents.count(), 3)
+  assert.equal(await wrap.getAttribute('aria-pressed'), 'true')
+  await page.setViewportSize({ width: 860, height: 700 })
+  await page.evaluate(async () => {
+    await window.openNote('D:/Notes/Physics/outline.md')
+    await window.openNote('D:/Notes/Algebra/outline.md')
+  })
+  const menu = page.getByRole('combobox', { name: 'All tabs' })
+  await menu.waitFor()
+  await view.locator('h1').filter({ hasText: 'Algebra' }).waitFor()
+  const visibleTab = async () =>
+    page.waitForFunction(() => {
+      const list = document.querySelector('aside [role=tablist]')
+      const rect = list.getBoundingClientRect()
+      const active = list.querySelector('.tab.active').getBoundingClientRect()
+      return active.left >= rect.left - 1 && active.right <= rect.right + 1
+    })
+  await visibleTab()
+  await currentFile('D:/Notes/Algebra/outline.md')
+  assert.equal(await documents.count(), 5)
+  assert.equal(await selected.getAttribute('aria-label'), 'outline.md · Algebra')
+  if (process.argv[3])
+    await page.locator('aside').screenshot({ path: process.argv[3], animations: 'disabled' })
+  await menu.click()
+  await page.getByRole('option', { name: 'outline.md · Physics' }).click()
+  await currentFile('D:/Notes/Physics/outline.md')
+  await visibleTab()
+  await page.keyboard.press('Home')
+  await currentFile(path)
+  await visibleTab()
+  await page.keyboard.press('ArrowLeft')
+  await currentFile('D:/Notes/Algebra/outline.md')
+  await visibleTab()
+  const offset = await tabs.evaluate((el) => el.scrollLeft)
+  await tabs.hover()
+  await page.mouse.wheel(0, -120)
+  await page.waitForFunction(
+    (x) => document.querySelector('aside [role=tablist]').scrollLeft < x,
+    offset,
+  )
+  await documents.nth(2).click({ button: 'middle' })
+  await currentFile('D:/Notes/Algebra/outline.md')
+  assert.equal(await documents.count(), 4)
+  await selected.press('Delete')
+  await currentFile('D:/Notes/Physics/outline.md')
+  assert.equal(await selected.getAttribute('aria-label'), 'outline.md')
+  await page.locator('aside .open-question').click()
+  await page.locator('#view-question:not([hidden])').waitFor()
+  await page.locator('[data-close=question]').click()
+  await currentFile('D:/Notes/Physics/outline.md')
+  const blank = await browser.newPage()
+  await blank.setContent('<p style="break-after:page">First page</p><p>Second page</p>')
+  const pdf = await blank.pdf()
+  await blank.close()
+  await page.evaluate((data) => window.openPair(data), pdf.toString('base64'))
+  await currentFile('pages.pdf')
+  await view.locator('.sheet canvas').first().waitFor()
+  await view.locator('.pages button').last().click()
+  await view.getByText('125%', { exact: true }).waitFor()
+  const pdfArea = view.locator('.pdf-scroll')
+  await pdfArea.evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await view.locator('.pages span').filter({ hasText: '2 / 2' }).waitFor()
+  await documents.nth(3).click()
+  await currentFile('late.ts')
+  await visibleLine(700)
+  await page.keyboard.press('Control+w')
+  await currentFile('pages.pdf')
+  await view.getByText('125%', { exact: true }).waitFor()
+  await view.locator('.pages span').filter({ hasText: '2 / 2' }).waitFor()
+  assert.ok(await pdfArea.evaluate((el) => el.scrollTop > 0))
+  await page.keyboard.press('Control+w')
+  await currentFile('D:/Notes/Physics/outline.md')
+  for (let i = 3; i > 0; i--) await page.locator('aside .tab.active .close-tab').click()
+  await page.locator('aside').waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])
-  console.log('Source links, line navigation, syntax, themes, wrapping, Markdown and long text OK')
+  console.log(
+    'Source links, line navigation, wrapping, tab state, overflow, keyboard, close and restore OK',
+  )
 } finally {
   await browser?.close()
   await server.close()

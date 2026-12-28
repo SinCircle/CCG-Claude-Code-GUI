@@ -7,40 +7,79 @@
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import { ui, t, type SideTab } from './session.svelte'
   import { icons, labels as tabLabels } from './sideTabs'
+  import { DocumentTab, documentFolders } from './documentTab.svelte'
+  import Choice from './settings/Choice.svelte'
   const app = $derived(ui.app)
-  const labels = $derived({
-    ...tabLabels(),
-    document: basename(app.documentPath) || tabLabels().document,
-  })
+  const labels = $derived(tabLabels())
+  const folders = $derived(documentFolders(app.documents))
+  const tabId = (tab: SideTab) => (typeof tab === 'string' ? tab : tab.id)
+  const name = (tab: SideTab) => (typeof tab === 'string' ? labels[tab] : basename(tab.path))
+  function label(tab: SideTab) {
+    const folder = tab instanceof DocumentTab && folders.get(tab)
+    return name(tab) + (folder ? ' · ' + folder : '')
+  }
   const expandLabel = $derived(
     app.sideExpanded ? t('还原侧栏', 'Restore panel') : t('最大化侧栏', 'Maximize panel'),
   )
   const tabs = $derived(app.sideTabs)
   let panel = $state.raw<HTMLElement>()
+  let strip = $state.raw<HTMLElement>()
+  let capacity = $state(0)
+  let stripWidth = $state(0)
+  const hasFiles = $derived(app.documents.length > 0)
+  const overflow = $derived(
+    hasFiles && tabs.length > 1 && capacity > 0 && tabs.length * 120 - 2 > capacity,
+  )
+  const slots = $derived(Math.max(1, Math.floor((stripWidth + 2) / 120)))
+  function revealTab() {
+    const selected = strip?.querySelector<HTMLElement>('.tab.active')
+    if (!strip || !selected || !strip.clientWidth) return
+    const left = selected.offsetLeft
+    const right = left + selected.offsetWidth
+    if (left < strip.scrollLeft) strip.scrollLeft = left
+    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth
+  }
+  $effect(() => {
+    if (app.side instanceof DocumentTab) void app.side.request.seq
+    void tabs.length
+    void stripWidth
+    revealTab()
+  })
+  function scrollTabs(event: WheelEvent) {
+    if (!strip || !overflow || event.ctrlKey || event.deltaX || !event.deltaY) return
+    event.preventDefault()
+    const step =
+      event.deltaMode === 0 && Math.abs(event.deltaY) < 80
+        ? event.deltaY
+        : (Math.sign(event.deltaY) * (strip.clientWidth + 2)) / slots
+    strip.scrollLeft += step
+  }
+  function chooseTab(key: string) {
+    const tab = tabs.find((item) => tabId(item) === key)
+    if (tab) void select(tab, true)
+  }
   function focusTab(id: SideTab) {
-    panel?.querySelector<HTMLButtonElement>('#tab-' + id)?.focus({ preventScroll: true })
+    panel?.querySelector<HTMLButtonElement>('#tab-' + tabId(id))?.focus({ preventScroll: true })
   }
   async function select(id: SideTab, keyboard = false) {
     app.side = id
     await tick()
+    revealTab()
     if (keyboard) focusTab(id)
     else if (id === 'question')
       panel?.querySelector<HTMLTextAreaElement>('.side-chat textarea')?.focus({ preventScroll: true })
   }
   function close() {
     const composer = panel?.parentElement?.querySelector<HTMLTextAreaElement>('.composer textarea')
-    app.sideExpanded = false
-    app.side = ''
+    if (app.side) app.collapseSide()
     void tick().then(() => composer?.focus({ preventScroll: true }))
   }
-  function remove(id: SideTab) {
-    const index = tabs.indexOf(id)
-    const remaining = tabs.filter((tab) => tab !== id)
-    app.unread.delete(id)
-    app.sideTabs = remaining
-    if (!remaining.length) close()
-    else if (app.side === id) void select(remaining[Math.min(index, remaining.length - 1)], true)
-    else if (app.side) focusTab(app.side)
+  async function remove(id: SideTab) {
+    const focus = app.side === id || panel?.contains(document.activeElement)
+    app.closeTab(id)
+    if (!app.side) return close()
+    await tick()
+    if (focus && app.side) focusTab(app.side)
   }
   function navigate(e: KeyboardEvent, i: number) {
     if (e.altKey || e.ctrlKey || e.metaKey) return
@@ -54,8 +93,21 @@
     e.preventDefault()
     void select(tabs[(next + tabs.length) % tabs.length], true)
   }
-  function escape(e: KeyboardEvent) {
-    if (!app.side || e.key !== 'Escape' || app.panel || e.isComposing || e.defaultPrevented) return
+  function panelKey(e: KeyboardEvent) {
+    if (!app.side || app.panel || e.isComposing || e.defaultPrevented) return
+    if (
+      e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === 'w' &&
+      app.side instanceof DocumentTab &&
+      panel?.contains(document.activeElement)
+    ) {
+      e.preventDefault()
+      if (!e.repeat) void remove(app.side)
+      return
+    }
+    if (e.key !== 'Escape') return
     if (
       !app.sideExpanded &&
       !(e.target as Element)?.closest?.('aside, .side-button, .expand-panel, [data-side]')
@@ -92,11 +144,12 @@
   </button>
 {/snippet}
 
-<svelte:window onkeydown={escape} />
-{#if app.side}
+<svelte:window onkeydown={panelKey} />
+{#if tabs.length}
   <aside
     transition:panelSlide
     bind:this={panel}
+    hidden={!app.side}
     class:expanded={app.sideExpanded}
     aria-label={t('会话侧栏', 'Conversation panel')}
     style:--panel-width={width ? width + 'px' : undefined}
@@ -129,53 +182,81 @@
       }}
     ></button>
     <div class="side-header">
-      <div
-        role="tablist"
-        style:width={tabs.length * 240 - 2 + 'px'}
-        aria-label={t('侧栏标签', 'Panel tabs')}
-      >
-        {#each tabs as id, i (id)}
-          {@const active = app.side === id}
-          {@const unread = !active && app.unread.has(id)}
-          {@const title = labels[id] + (unread ? t('，有新动态', ', new updates') : '')}
-          <div class="tab" class:active role="presentation">
-            <button
-              id={'tab-' + id}
-              role="tab"
-              aria-selected={active}
-              aria-controls={'view-' + id}
-              aria-label={title}
-              {title}
-              tabindex={active ? 0 : -1}
-              onclick={() => select(id)}
-              onkeydown={(e) => navigate(e, i)}
-              onauxclick={(e) => {
-                if (e.button === 1) remove(id)
-              }}
-            >
-              <span class="symbol" class:unread>
-                {#if id === 'document'}
-                  <FileIcon path={app.documentPath} />
-                {:else}
-                  {@const Icon =
-                    id === 'tasks' && app.taskSection === 'commands' ? BackgroundCommandIcon : icons[id]}
-                  <Icon size={14} />
-                {/if}
-              </span>
-              <span class="label ellipsis">{labels[id]}</span>
-            </button>
-            <button
-              class="close-tab"
-              data-close={id}
-              tabindex={active ? 0 : -1}
-              aria-label={t('关闭', 'Close ') + labels[id]}
-              title={t('关闭标签页', 'Close tab')}
-              onclick={() => remove(id)}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        {/each}
+      <div class="tab-space" style:width={tabs.length * 240 - 2 + 'px'} bind:clientWidth={capacity}>
+        <div
+          role="tablist"
+          bind:this={strip}
+          bind:clientWidth={stripWidth}
+          class:files={hasFiles}
+          class:overflow
+          style:--slots={slots}
+          onwheel={scrollTabs}
+          aria-label={t('侧栏标签', 'Panel tabs')}
+        >
+          {#each tabs as tab, i (tab)}
+            {@const id = tabId(tab)}
+            {@const active = app.side === tab}
+            {@const unread = !active && app.unread.has(tab)}
+            {@const title = label(tab) + (unread ? t('，有新动态', ', new updates') : '')}
+            {@const folder = tab instanceof DocumentTab && folders.get(tab)}
+            <div class="tab" class:active class:duplicate={!!folder} role="presentation">
+              <button
+                id={'tab-' + id}
+                role="tab"
+                aria-selected={active}
+                aria-controls={'view-' + id}
+                aria-label={title}
+                title={tab instanceof DocumentTab ? tab.path : title}
+                tabindex={active ? 0 : -1}
+                onclick={() => select(tab)}
+                onkeydown={(e) => navigate(e, i)}
+                onmousedown={(e) => {
+                  // Prevent WebView2 from starting middle-button autoscroll.
+                  if (e.button === 1) e.preventDefault()
+                }}
+                onauxclick={(e) => {
+                  if (e.button === 1) remove(tab)
+                }}
+              >
+                <span class="symbol" class:unread>
+                  {#if tab instanceof DocumentTab}
+                    <FileIcon path={tab.path} />
+                  {:else}
+                    {@const Icon =
+                      tab === 'tasks' && app.taskSection === 'commands'
+                        ? BackgroundCommandIcon
+                        : icons[tab]}
+                    <Icon size={14} />
+                  {/if}
+                </span>
+                <span class="label">
+                  <span class="ellipsis">{name(tab)}</span>
+                  {#if folder}<span class="folder ellipsis">{folder}</span>{/if}
+                </span>
+              </button>
+              <button
+                class="close-tab"
+                data-close={id}
+                aria-keyshortcuts={active && tab instanceof DocumentTab ? 'Control+W' : undefined}
+                tabindex={active ? 0 : -1}
+                aria-label={t('关闭', 'Close ') + label(tab)}
+                title={t('关闭标签页', 'Close tab')}
+                onclick={() => remove(tab)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          {/each}
+        </div>
+        {#if overflow && app.side}
+          <Choice
+            iconOnly
+            label={t('所有标签页', 'All tabs')}
+            value={tabId(app.side)}
+            options={tabs.map((tab) => [tabId(tab), label(tab)])}
+            choose={chooseTab}
+          />
+        {/if}
       </div>
       {#if !tabs.includes('question')}
         <button
@@ -187,18 +268,19 @@
           <MessageCirclePlus size={16} />
         </button>
       {/if}
-      {#if app.side !== 'document'}{@render expandPanel()}{/if}
+      {#if !(app.side instanceof DocumentTab)}{@render expandPanel()}{/if}
     </div>
 
-    {#each tabs as id (id)}
-      <div id={'view-' + id} role="tabpanel" aria-labelledby={'tab-' + id} hidden={app.side !== id}>
+    {#each tabs as tab (tab)}
+      {@const id = tabId(tab)}
+      <div id={'view-' + id} role="tabpanel" aria-labelledby={'tab-' + id} hidden={app.side !== tab}>
         {#if id === 'status' || id === 'mcp'}
           {#await import('./SessionInfo.svelte') then component}
             <component.default mcp={id === 'mcp'} />
           {:catch}<p>{t('无法打开会话信息', 'Unable to load session information')}</p>{/await}
-        {:else if id === 'document'}
+        {:else if tab instanceof DocumentTab}
           {#await import('./DocumentView.svelte') then component}
-            <component.default path={app.documentPath} cwd={app.cwd} {expandPanel} />
+            <component.default {tab} cwd={app.cwd} {expandPanel} />
           {:catch}<p>{t('无法打开文件预览', 'Cannot load file preview')}</p>{/await}
         {:else if id === 'workflows'}
           {#await import('./Workflows.svelte') then component}
@@ -247,6 +329,9 @@
     background: var(--bg);
     container: side / inline-size;
   }
+  aside[hidden] {
+    display: none;
+  }
   .resize {
     position: absolute;
     z-index: 3;
@@ -284,10 +369,39 @@
     color: var(--ink);
     border-radius: 50%;
   }
-  [role='tablist'] {
+  .tab-space {
     display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 4px;
+  }
+  [role='tablist'] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1;
     min-width: 0;
     gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-inline: contain;
+  }
+  .files .tab {
+    min-width: min(118px, 100%);
+  }
+  .overflow .tab {
+    flex: 0 0 calc((100% + 2px) / var(--slots) - 2px);
+  }
+  .label {
+    display: grid;
+    text-align: start;
+    min-width: 0;
+    line-height: 16px;
+  }
+  .label .folder {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 13px;
   }
   .tab {
     display: flex;
@@ -310,6 +424,9 @@
     background: var(--hover);
     color: var(--ink);
     min-width: 118px;
+  }
+  .tab.duplicate {
+    height: 36px;
   }
   [role='tab'] {
     min-width: 0;

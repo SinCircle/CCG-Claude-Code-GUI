@@ -194,7 +194,7 @@
 
 {#snippet progress()}
   {#if live && (!embedded || (waiting && agentProgress))}
-    <Progress {waiting} {agentProgress} standalone={!label} />
+    <Progress {waiting} {agentProgress} {compacting} standalone={!label} />
   {/if}
 {/snippet}
 

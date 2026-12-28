@@ -19,6 +19,8 @@ export const builtin = () =>
     ['clear', t('在当前项目重新开始', 'Start over in this project')],
     ['cost', t('用量和费用', 'Usage and cost')],
     ['mcp', t('查看 MCP 服务器', 'MCP servers')],
+    ['plugin', t('管理插件和 Mod', 'Manage plugins and mods')],
+    ['hooks', t('管理 Hook 和触发事件', 'Manage hooks and events')],
     ['status', t('会话信息', 'Session information')],
     ['config', t('界面设置', 'Appearance and language')],
     ['help', t('查看 Claude Code 命令和技能', 'Discover Claude Code commands and skills')],

@@ -8,6 +8,8 @@
     ChartNoAxesColumn,
     Keyboard,
     Server,
+    Puzzle,
+    Webhook,
     BookOpen,
     FileText,
     TextQuote,
@@ -27,6 +29,8 @@
   import Shortcuts from './Shortcuts.svelte'
   import Files from './Files.svelte'
   import Mcp from './Mcp.svelte'
+  import Plugins from './Plugins.svelte'
+  import Hooks from './Hooks.svelte'
   import Preferences from './Preferences.svelte'
   import Usage from './Usage.svelte'
 
@@ -80,6 +84,18 @@
       terms: '服务器 工具 连接 mcp tools servers integrations',
     },
     {
+      id: 'plugins',
+      icon: Puzzle,
+      title: t('插件', 'Plugins'),
+      terms: '插件市场 扩展 安装 启用 停用 卸载 更新 模组 plugins mods extensions marketplace install',
+    },
+    {
+      id: 'hooks',
+      icon: Webhook,
+      title: 'Hooks',
+      terms: '钩子 自动化 触发器 事件 匹配 命令 hooks matcher event command http',
+    },
+    {
       id: 'skills',
       icon: BookOpen,
       title: t('技能', 'Skills'),
@@ -125,6 +141,9 @@
   let files = $state.raw<ReturnType<typeof Files>>()
   let preferences = $state.raw<ReturnType<typeof Preferences>>()
   let styleEditor = $state.raw<ReturnType<typeof Appearance>>()
+  let plugins = $state.raw<ReturnType<typeof Plugins>>()
+  let pluginSearch = $state('')
+  let hooks = $state.raw<ReturnType<typeof Hooks>>()
   const selected = $derived(pages.find((p) => p.id === current)!)
   const compact = new MediaQuery('(max-width: 699px)')
   const groups = $derived(
@@ -146,8 +165,8 @@
     if (!sidebar.focusSearch())
       document.querySelector<HTMLElement>('.section-link[aria-current]')?.focus({ preventScroll: true })
   })
-  async function select(page: Page) {
-    if (preferences?.saving()) return
+  async function select(page: Page, pluginId = '') {
+    if (preferences?.saving() || plugins?.busy() || hooks?.busy()) return
     if (current === page) {
       query = ''
       return
@@ -155,16 +174,23 @@
     if (files && !(await files.canLeave())) return
     if (styleEditor && !(await styleEditor.canLeave())) return
     editing = saved = false
+    pluginSearch = pluginId
     current = page
     if (page === 'usage') visitedUsage = true
     query = ''
     area.scrollTop = 0
   }
   export function blocksRestart() {
-    return !!files?.blocksRestart() || !!preferences?.saving() || !!styleEditor?.busy()
+    return (
+      !!files?.blocksRestart() ||
+      !!preferences?.saving() ||
+      !!styleEditor?.busy() ||
+      !!plugins?.busy() ||
+      !!hooks?.busy()
+    )
   }
   export async function close() {
-    if (preferences?.saving()) return
+    if (preferences?.saving() || plugins?.busy() || hooks?.busy()) return
     if (files && !(await files.canLeave())) return
     if (styleEditor && !(await styleEditor.canLeave())) return
     app.panel = ''
@@ -244,6 +270,14 @@
               <Appearance {heading} bind:this={styleEditor} />
             {:else if current === 'mcp'}
               <Mcp {heading} />
+            {:else if current === 'plugins'}
+              {#key app.settingsCwd}
+                <Plugins {heading} initialSearch={pluginSearch} bind:this={plugins} />
+              {/key}
+            {:else if current === 'hooks'}
+              {#key app.settingsCwd}
+                <Hooks {heading} bind:this={hooks} openPlugins={(id) => select('plugins', id)} />
+              {/key}
             {:else if current === 'skills' || current === 'prompts' || current === 'instructions' || current === 'memory'}
               <Files
                 {heading}

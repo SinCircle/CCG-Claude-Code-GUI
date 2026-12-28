@@ -223,7 +223,11 @@
                         : priority}
                       {retrying}
                     >
-                      {#snippet children(standalone)}<Progress {standalone} {waiting} />{/snippet}
+                      {#snippet children(standalone)}<Progress
+                          {standalone}
+                          {waiting}
+                          {compacting}
+                        />{/snippet}
                     </ReplyStatus>
                   </div>
                 {/if}

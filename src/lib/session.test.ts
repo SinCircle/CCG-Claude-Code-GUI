@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { confirm } from '@tauri-apps/plugin-dialog'
+import { documentFolders } from './documentTab.svelte'
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn(), open: vi.fn() }))
@@ -27,6 +28,48 @@ afterEach(() => {
   vi.resetAllMocks()
   vi.unstubAllGlobals()
   vi.resetModules()
+})
+
+it('opens /hooks locally and reads only the managed hook policy from CLI settings', async () => {
+  const app = await chat()
+  app.draft.text = '/hooks'
+  await app.submit()
+  expect(app.panel).toBe('settings')
+  expect(app.settingsPage).toBe('hooks')
+  expect(invoke).not.toHaveBeenCalled()
+  expect(app.control).not.toHaveBeenCalled()
+  vi.mocked(app.control).mockResolvedValue({
+    managedHooks: { events: ['Stop'], only: true },
+  })
+  await app.syncSettings()
+  expect(app.managedHooks).toEqual({ events: ['Stop'], only: true })
+  vi.mocked(app.control).mockResolvedValue({ sources: {}, applied: { model: 'example' } })
+  await app.syncSettings()
+  expect(app.managedHooks).toBeUndefined()
+  expect(app.actualModel).toBe('example')
+})
+
+it('opens plugins locally and reloads CLI commands only when the chat is idle', async () => {
+  const app = await chat()
+  app.draft.text = '/plugin'
+  await app.submit()
+  expect(app.panel).toBe('settings')
+  expect(app.settingsPage).toBe('plugins')
+  expect(invoke).not.toHaveBeenCalled()
+  app.pluginsChanged(false)
+  expect(app.pluginsPending).toBe(true)
+  app.busy = true
+  await app.reloadPlugins()
+  expect(app.control).not.toHaveBeenCalled()
+  app.busy = false
+  const commands = [{ name: 'demo:go' }]
+  vi.mocked(app.control).mockResolvedValue({ commands, agents: [], mcpServers: [{ name: 'demo' }] })
+  await app.reloadPlugins()
+  expect(app.control).toHaveBeenCalledWith({ subtype: 'reload_plugins' })
+  expect(app.caps.commands).toEqual(commands)
+  expect(app.mcp).toEqual([{ name: 'demo' }])
+  expect(app.pluginsPending).toBe(false)
+  expect(app.id).toBe('chat')
 })
 
 it('rewinds the goal change along with its command but keeps the previous goal', async () => {
@@ -210,9 +253,80 @@ it('updates and clears the line target when reopening a document', async () => {
     await app.openDocument(path, line)
     expect(invoke).toHaveBeenLastCalledWith('preview_document', { cwd: app.cwd, path })
     expect(app.documentPath).toBe(preview.path)
-    expect(app.documentLine).toBe(line)
-    expect(app.takePreview(preview.path)).toEqual(preview)
+    expect(app.documents).toHaveLength(1)
+    const [tab] = app.documents
+    expect(app.side).toBe(tab)
+    expect(tab.request.line).toBe(line)
+    expect(tab.takePreview()).toEqual(preview)
+    expect(tab.takePreview()).toBeUndefined()
   }
+})
+
+it('keeps one tab per resolved path alongside side chat and closes the nearest tab', async () => {
+  const app = await chat()
+  const open = (path: string, line?: number) => {
+    vi.mocked(invoke).mockResolvedValueOnce({ kind: 'text', content: 'test', path })
+    return app.openDocument(path, line)
+  }
+  app.side = 'question'
+  await open('D:/project/front/src/index.ts', 5)
+  await open('D:/project/back/src/index.ts', 12)
+  const [front, back] = app.documents
+  expect([...documentFolders(app.documents).values()]).toEqual(['front/src', 'back/src'])
+  await open('d:\\PROJECT\\front\\src\\Index.ts', 6)
+  expect(app.sideTabs).toEqual(['question', front, back])
+  expect(app.side).toBe(front)
+  expect(front.request.line).toBe(6)
+  expect(back.request.line).toBe(12)
+  app.toggleSide()
+  expect(app.side).toBe('')
+  app.toggleSide()
+  expect(app.side).toBe(front)
+  app.closeTab('question')
+  expect(app.side).toBe(front)
+  app.closeTab(front)
+  expect(app.side).toBe(back)
+  expect(documentFolders(app.documents).size).toBe(0)
+  app.closeTab(back)
+  expect(app.side).toBe('')
+  expect(app.sideTabs).toEqual([])
+  app.toggleSide()
+  expect(app.side).toBe('question')
+})
+
+it('opens parallel reads in click order without a late read stealing focus or undoing a jump', async () => {
+  const app = await chat()
+  function delayed(path: string, line: number) {
+    let finish!: () => void
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ kind: 'text', content: 'test', path })
+      }),
+    )
+    const opened = app.openDocument(path, line)
+    return () => {
+      finish()
+      return opened
+    }
+  }
+  const a = delayed('a.ts', 10)
+  const b = delayed('b.ts', 20)
+  await b()
+  await a()
+  expect(app.documents.map((tab) => tab.path)).toEqual(['a.ts', 'b.ts'])
+  expect(app.side).toBe(app.documents[1])
+  const older = delayed('a.ts', 30)
+  const newer = delayed('A.ts', 40)
+  await newer()
+  await older()
+  expect(app.documents).toHaveLength(2)
+  expect(app.side).toBe(app.documents[0])
+  expect(app.documents[0].request.line).toBe(40)
+  const pending = delayed('c.ts', 50)
+  app.collapseSide()
+  await pending()
+  expect(app.side).toBe('')
+  expect(app.documents).toHaveLength(2)
 })
 
 it('never retries a rejected folder as a file or application', async () => {

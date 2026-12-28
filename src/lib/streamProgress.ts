@@ -42,6 +42,7 @@ function thought() {
 export class StreamProgress {
   constructor(private readonly scope: 'main' | 'agent' = 'main') {}
   readonly counter = new TokenMotion()
+  readonly compactCounter = new TokenMotion()
   private started = 0
   private lastOutput = 0
   private lastHeartbeat = 0
@@ -125,6 +126,7 @@ export class StreamProgress {
     this.messages.clear()
     this.recent.clear()
     this.counter.reset()
+    this.compactCounter.reset()
     this.refresh?.()
   }
 
@@ -185,10 +187,17 @@ export class StreamProgress {
     if (signal === 'api_retry' || signal === 'compact_boundary' || event.status === 'compacting')
       this.thinkingSince = undefined
     if (signal === 'status' || signal === 'compact_boundary') {
+      // Claude reports cumulative summary characters, not reply tokens.
+      // Use the text estimate without adding the summary to the turn total.
+      const chars = event.compact_output_chars
+      if (signal === 'compact_boundary' || event.status !== 'compacting' || chars === 0)
+        this.compactCounter.reset()
+      else if (valid(chars)) this.compactCounter.set(Math.ceil(chars / 4), performance.now())
       this.lastHeartbeat = now
       return
     }
     if (event.type === 'result') {
+      this.compactCounter.reset()
       this.thinkingSince = undefined
       this.finish()
       const total = event.usage?.output_tokens

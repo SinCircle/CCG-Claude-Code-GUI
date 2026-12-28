@@ -167,7 +167,7 @@ try {
   assert.equal(await directory.getAttribute('title'), folder)
   await directory.click()
   assert.deepEqual(await page.evaluate(() => window.openedFolders), [{ cwd: 'D:/Notes', path: folder }])
-  assert.equal(await page.locator('#tab-document').count(), 0)
+  assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
   await directory.click({ button: 'right' })
   await page.locator('.context-menu [data-action=open-folder]').waitFor()
   assert.equal(await page.locator('.context-menu [data-action=preview-file]').count(), 0)

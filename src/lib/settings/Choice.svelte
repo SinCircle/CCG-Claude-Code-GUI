@@ -6,12 +6,14 @@
     label,
     value,
     options,
+    iconOnly = false,
     disabled = false,
     choose,
   }: {
     label: string
     value: string
     options: string[][]
+    iconOnly?: boolean
     disabled?: boolean
     choose: (next: string) => void
   } = $props()
@@ -33,7 +35,7 @@
   function commit(key: string) {
     if (!expanded || disabled) return
     close()
-    if (key !== value) choose(key)
+    if (key !== value || iconOnly) choose(key)
   }
 
   // The trigger owns keyboard focus. Arrow keys only preview an item; a
@@ -65,6 +67,8 @@
 
 <button
   class="choice"
+  class:icon-only={iconOnly}
+  title={iconOnly ? label : undefined}
   type="button"
   bind:this={trigger}
   role="combobox"
@@ -78,7 +82,7 @@
   onkeydown={keydown}
   onclick={toggle}
 >
-  <span class="ellipsis">{options[selected]?.[1]}</span>
+  {#if !iconOnly}<span class="ellipsis">{options[selected]?.[1]}</span>{/if}
   <ChevronDown size={14} />
 </button>
 {#if expanded}
@@ -131,6 +135,12 @@
   }
   .choice[aria-expanded='true'] {
     background: var(--hover);
+  }
+  .choice.icon-only {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    padding: 0;
   }
   .choice[aria-disabled='true'] {
     cursor: default;

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { untrack, type Snippet } from 'svelte'
+  import type { DocumentTab } from './documentTab.svelte'
   import type { Preview } from './documentTypes'
   import { invoke } from '@tauri-apps/api/core'
   import { FolderOpen, RotateCw, Copy, Check, WrapText, Hash } from 'lucide-svelte'
@@ -8,7 +9,9 @@
   import { fileLanguage } from './syntax'
   import { lineCount, numberedSource, wrapLimit } from './numberedSource'
 
-  let { path, cwd, expandPanel }: { path: string; cwd: string; expandPanel: Snippet } = $props()
+  let { tab, cwd, expandPanel }: { tab: DocumentTab; cwd: string; expandPanel: Snippet } = $props()
+  const path = $derived(tab.path)
+  const active = $derived(ui.app.side === tab)
   let file = $state.raw<Preview>()
   let error = $state('')
   let reload = $state(0)
@@ -35,7 +38,7 @@
     if (code && Number.isSafeInteger(line) && line >= 1 && line <= code.count) target = { line }
   }
   function goToLine(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || ui.app.panel || ui.app.side !== 'document') return
+    if (!active || event.defaultPrevented || event.isComposing || ui.app.panel) return
     if (
       event.ctrlKey &&
       !event.altKey &&
@@ -72,9 +75,24 @@
   $effect(() => {
     void reload
     let stale = false
-    const initial = ui.app.takePreview(path)
+    const initial = tab.takePreview()
+    const line = tab.request.line
+    // A second link to an unchanged file should leave the current preview,
+    // wrapping and reading position intact unless it asks for a line.
+    const previous = untrack(() => file)
+    if (
+      initial &&
+      previous?.kind === initial.kind &&
+      previous.content === initial.content &&
+      !untrack(() => error)
+    ) {
+      if (line) {
+        source = true
+        target = { line }
+      }
+      return
+    }
     file = initial
-    const line = ui.app.documentLine
     target = line ? { line } : undefined
     source = !!line
     wrap = undefined
@@ -156,7 +174,7 @@
     >
       <FolderOpen size={15} />
     </button>
-    {#if ui.app.side === 'document'}{@render expandPanel()}{/if}
+    {#if active}{@render expandPanel()}{/if}
   </div>
   <div class="body" class:code={!!code} class:pdf={file?.kind === 'pdf'} bind:this={area}>
     {#if error}<p>{documentError(error)}</p>

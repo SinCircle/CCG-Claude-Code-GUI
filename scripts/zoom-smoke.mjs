@@ -181,13 +181,13 @@ await desktopSmoke(async ({ page, cwd, profile }) => {
   await check('Image zoom')
 
   await page.locator('.thread .file-link').filter({ hasText: 'zoom-check.pdf' }).click()
-  const canvas = page.locator('#view-document .sheet canvas')
+  const canvas = page.locator('[id^="view-document-"]:not([hidden]) .sheet canvas')
   const original = await canvas.evaluate((el) => el.width)
-  const controls = page.locator('#view-document .pages')
+  const controls = page.locator('[id^="view-document-"]:not([hidden]) .pages')
   await controls.locator('button').last().click()
   await controls.getByText('125%', { exact: true }).waitFor()
   await page.waitForFunction(
-    (w) => document.querySelector('#view-document .sheet canvas')?.width > w * 1.2,
+    (w) => document.querySelector('[id^="view-document-"]:not([hidden]) .sheet canvas')?.width > w * 1.2,
     original,
   )
   await controls.getByText('125%', { exact: true }).click()

@@ -68,12 +68,14 @@ export function numberedSource(node: HTMLPreElement, options: Options) {
 
   // A wrapped logical line runs to the next marker. For large, unwrapped
   // documents each marker represents a run of equal-height lines.
+  let pendingCenter = false
   function locate(center = false) {
     current?.classList.remove('current')
     current?.removeAttribute('data-located')
     current = undefined
     const line = options.target?.line
     if (!line || line > options.count) {
+      pendingCenter = false
       delete node.dataset.targetLine
       return
     }
@@ -81,7 +83,11 @@ export function numberedSource(node: HTMLPreElement, options: Options) {
     const index = Math.floor((line - 1) / stride)
     const marker = markers[index]
     const body = node.parentElement
-    if (!marker || !body || !node.clientHeight) return
+    if (!marker || !body || !node.clientHeight) {
+      // A slow read can finish while another file is selected.
+      pendingCenter ||= center
+      return
+    }
     const rect = marker.getBoundingClientRect()
     const box = node.getBoundingClientRect()
     const offset = ((line - 1) % stride) * rect.height
@@ -99,9 +105,10 @@ export function numberedSource(node: HTMLPreElement, options: Options) {
     node.dataset.targetLine = String(line)
     node.style.setProperty('--line-y', y - box.top + 'px')
     node.style.setProperty('--line-height', height + 'px')
-    if (center)
+    if (center || pendingCenter)
       body.scrollTop +=
         y - body.getBoundingClientRect().top - Math.max(0, (body.clientHeight - height) / 2)
+    pendingCenter = false
   }
   function click(event: MouseEvent) {
     const el = event.target

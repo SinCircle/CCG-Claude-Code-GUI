@@ -1003,12 +1003,22 @@ try {
     assert.ok(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight < 26))
   }
   await page.setViewportSize({ width: 1280, height: 740 })
-  await send(status('compacting'))
+  await send({ ...status('compacting'), compact_output_chars: 0 })
   await tools.filter({ hasText: 'Compacting…' }).waitFor()
+  assert.doesNotMatch(await progress.innerText(), /tokens/)
+  await at(106)
+  await send({ ...status('compacting'), compact_output_chars: 8687 })
+  await progress.filter({ hasText: '2.2k tokens' }).waitFor()
+  assert.match(await progress.getAttribute('title'), /Estimated token count/)
+  await at(136)
+  await send({ ...status('compacting'), compact_output_chars: 17493 })
+  await progress.filter({ hasText: '4.4k tokens' }).waitFor()
   await checkProgress(140)
+  assert.match(await tools.textContent(), /Compacting…\s*·\s*4\.4k tokens · 2m 20s/)
   await send(status('requesting'))
   await tools.filter({ hasText: 'Compacting…' }).waitFor({ state: 'hidden' })
   await checkProgress(149)
+  assert.match(await progress.innerText(), /195\.2k tokens/)
   await checkProgress(150, true)
 
   // The request heartbeat normally comes a fraction of a second after Send.
@@ -1107,6 +1117,35 @@ try {
   await send(finishTool('web', true))
   await timer.waitFor({ state: 'detached' })
   await tools.locator('[data-tool="WebFetch"]:not(.active)').waitFor()
+
+  // A compact with no CLI output samples must not show the previous reply's usage.
+  await send({ type: 'result', subtype: 'success', result: 'Done' })
+  await page.setViewportSize({ width: 380, height: 740 })
+  await send(
+    { type: 'user', message: { content: '/compact' } },
+    status('requesting'),
+    status('compacting'),
+  )
+  await at(323)
+  await row.filter({ hasText: '30s' }).waitFor()
+  assert.equal(await row.getAttribute('title'), '30s')
+  await send({ ...status('compacting'), compact_output_chars: 8687 })
+  await row.filter({ hasText: '2.2k tokens · 30s' }).waitFor()
+  assert.match(await thread.locator('.status').textContent(), /正在压缩上下文…\s*·\s*2\.2k tokens · 30s/)
+  await send({
+    type: 'system',
+    subtype: 'compact_boundary',
+    compact_metadata: { trigger: 'manual', pre_tokens: 74029, post_tokens: 10494 },
+  })
+  await thread
+    .locator('.notice')
+    .filter({ hasText: /^上下文已压缩$/ })
+    .waitFor()
+  await setLanguage('en')
+  await thread
+    .locator('.notice')
+    .filter({ hasText: /^Context compacted$/ })
+    .waitFor()
   assert.deepEqual(errors, [])
   console.log('Activity transitions, narrow layout, background wake-up, tool and idle timing passed')
 } finally {

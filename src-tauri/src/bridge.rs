@@ -3,6 +3,7 @@
 
 mod compat;
 mod job;
+pub mod plugins;
 pub mod update;
 
 use job::Job;
@@ -414,7 +415,26 @@ fn read_stream(mut reader: impl BufRead, emit: &impl Fn(Value)) -> io::Result<()
                                     ))
                                 })
                                 .collect();
+                            // Forward policy flags and declarative event names only. Never
+                            // forward command text, HTTP headers or other settings secrets.
+                            let policy = data["sources"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|s| {
+                                    matches!(
+                                        s["source"].as_str(),
+                                        Some("policySettings" | "managedSettings")
+                                    )
+                                })
+                                .map(|s| &s["settings"]);
+                            let managed = policy.map(|p| json!({
+                                "only":p["allowManagedHooksOnly"].as_bool(),
+                                "disabled":p["disableAllHooks"].as_bool(),
+                                "events":p["hooks"].as_object().map(|v|v.keys().collect::<Vec<_>>())
+                            }));
                             *data = json!({
+                                "managedHooks":managed,
                                 "applied": {
                                     "model":data["applied"]["model"],
                                     "effort":data["applied"]["effort"],

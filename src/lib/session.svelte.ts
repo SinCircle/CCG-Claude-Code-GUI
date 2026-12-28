@@ -12,6 +12,7 @@ import {
 import { promptLabel } from './mentions'
 import { forgetImageNames, imageNames, imagePaths, rememberImageNames } from './imageNames'
 import { documentAction, mediaKind, type Preview } from './documentTypes'
+import { DocumentTab } from './documentTab.svelte'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open, confirm } from '@tauri-apps/plugin-dialog'
@@ -100,7 +101,7 @@ export function documentError(reason: unknown) {
 const save = (key: string, value: string) => localStorage.setItem('cf:' + key, value)
 const load = (key: string) => localStorage.getItem('cf:' + key) || ''
 export type SideTab =
-  'agents' | 'workflows' | 'tasks' | 'monitor' | 'question' | 'status' | 'mcp' | 'document'
+  'agents' | 'workflows' | 'tasks' | 'monitor' | 'question' | 'status' | 'mcp' | DocumentTab
 type Panel = '' | 'settings' | 'bypass' | 'commands' | 'rewind' | 'native' | 'context'
 type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer: number }
 const navigation = $state({
@@ -447,7 +448,12 @@ class Workspace {
   recentProjects = $derived(recentProjects(this.indexedSessions, this.cwd, archivedSessions))
   loading = $state(false)
   panel = $state<Panel>('')
-  settingsPage: 'general' | 'prompts' = 'general'
+  settingsRequest = $state.raw<{ page: 'general' | 'prompts' | 'plugins' | 'hooks' }>({
+    page: 'general',
+  })
+  get settingsPage() {
+    return this.settingsRequest.page
+  }
   private sessionError = $state('')
   private fileHint = $state('')
   private fileHintTimer?: number
@@ -577,20 +583,11 @@ class Workspace {
   connectingSend = $state(false)
   bypassDisabled = $state(false)
   private documentSeq = 0
-  private selection = $state.raw<{ path: string; line?: number; initial?: Preview }>({ path: '' })
+  private documentEpoch = 0
+  sideTabs = $state<SideTab[]>([])
+  readonly documents = $derived(this.sideTabs.filter((tab) => tab instanceof DocumentTab))
   get documentPath() {
-    return this.selection.path
-  }
-  get documentLine() {
-    return this.selection.line
-  }
-  // Pass the first read to the viewer once. Restoring a tab or pressing
-  // Reload can only read a file, never launch an app or Explorer.
-  takePreview(path: string) {
-    if (this.selection.path !== path) return
-    const preview = this.selection.initial
-    delete this.selection.initial
-    return preview
+    return this.side instanceof DocumentTab ? this.side.path : ''
   }
   private documentFailure(reason: unknown, message = documentError(reason)) {
     if (reason !== 'not_found') return this.fail(message)
@@ -613,6 +610,7 @@ class Workspace {
     const playable = viewer && mediaKind(path)
     if (initial === 'open' && !playable) return this.openExternal(path)
     const seq = ++this.documentSeq
+    const epoch = this.documentEpoch
     const cwd = this.cwd
     const current = () => seq === this.documentSeq && this === active && cwd === this.cwd
     try {
@@ -621,17 +619,29 @@ class Workspace {
         return
       }
       const preview = await invoke<Preview>('preview_document', { path, cwd })
-      if (!current()) return
+      if (epoch !== this.documentEpoch || this !== active || cwd !== this.cwd) return
       if (viewer && preview.kind === 'image') {
-        await viewer.image(preview, current)
+        if (current()) await viewer.image(preview, current)
         return
       }
       const action = documentAction(path, preview.kind)
+      if (action !== 'preview' && !current()) return
       if (action === 'directory') return this.openDirectory(path)
       if (action === 'reveal') return this.revealDocument(path)
       if (action === 'open') return this.openExternal(path)
-      this.selection = { path: preview.path, line, initial: preview }
-      this.side = 'document'
+      // Reads can finish out of order. Keep both files in click order, but
+      // never let a late response steal focus or undo a newer line jump.
+      const key = normalize(preview.path)
+      let tab = this.documents.find((item) => item.key === key)
+      if (tab) {
+        if (tab.request.seq > seq) return
+        tab.request = { seq, line, initial: preview }
+      } else {
+        tab = new DocumentTab(seq, preview, line)
+        const next = this.sideTabs.findIndex((item) => item instanceof DocumentTab && item.order > seq)
+        this.sideTabs.splice(next < 0 ? this.sideTabs.length : next, 0, tab)
+      }
+      if (current() || !this.side) this.activateTab(tab)
     } catch (reason) {
       if (!current()) return
       if (playable && reason === 'directory') return this.openDirectory(path)
@@ -685,18 +695,23 @@ class Workspace {
       this.documentFailure(reason)
     }
   }
-  sideTabs = $state<SideTab[]>([])
   sideExpanded = $state(false)
   readonly unread = new SvelteSet<SideTab>()
   private notifyTab(id: SideTab) {
     if (this.side !== id && this.sideTabs.includes(id)) this.unread.add(id)
   }
   private activeTab = $state<SideTab | ''>('')
+  private collapsedTab: SideTab | '' = ''
   get side(): '' | SideTab {
     return this.activeTab
   }
   set side(value: '' | SideTab) {
     ++this.documentSeq
+    ++this.documentEpoch
+    this.activateTab(value)
+  }
+  private activateTab(value: '' | SideTab) {
+    this.collapsedTab = ''
     if (value) {
       this.unread.delete(value)
       if (!this.sideTabs.includes(value)) this.sideTabs.push(value)
@@ -708,8 +723,28 @@ class Workspace {
     }
     this.activeTab = value
   }
+  closeTab(tab: SideTab) {
+    const index = this.sideTabs.indexOf(tab)
+    if (index < 0) return
+    this.sideTabs.splice(index, 1)
+    this.unread.delete(tab)
+    if (this.side === tab) this.side = this.sideTabs[index] ?? this.sideTabs[index - 1] ?? ''
+    else if (tab instanceof DocumentTab) ++this.documentEpoch
+  }
+  collapseSide() {
+    if (!this.documents.length) {
+      this.side = ''
+      return
+    }
+    ++this.documentSeq
+    ++this.documentEpoch
+    this.collapsedTab = this.side
+    this.activeTab = ''
+    this.sideExpanded = false
+  }
   toggleSide() {
-    this.side = this.side ? '' : 'question'
+    if (this.side) this.collapseSide()
+    else this.side = this.collapsedTab || 'question'
   }
   workflowId = $state('')
   workflowWorker = $state('')
@@ -728,6 +763,30 @@ class Workspace {
   private prefSeq = 0
   mcp = $state.raw<any[]>([])
   mcpBusy = $state(false)
+  pluginsPending = $state(false)
+  managedHooks = $state.raw<{ events?: string[]; disabled?: boolean; only?: boolean }>()
+  pluginsChanged(global: boolean) {
+    for (const tab of [active, ...parked]) {
+      if (tab.view !== 'chat' || tab.status === 'off') continue
+      if (global || normalize(tab.cwd) === normalize(this.cwd)) tab.pluginsPending = true
+    }
+  }
+  get canReloadPlugins() {
+    return (
+      this.view === 'chat' && this.status === 'ready' && this.idleConnection && !this.awaitingFollowUp
+    )
+  }
+  async reloadPlugins() {
+    if (this !== active || !this.canReloadPlugins) return
+    const generation = this.generation
+    const r = await this.control({ subtype: 'reload_plugins' })
+    if (generation !== this.generation) return
+    if (!Array.isArray(r?.commands)) throw new Error('unsupported')
+    this.caps = { ...this.caps, commands: r.commands, agents: r.agents ?? this.caps.agents }
+    if (Array.isArray(r.mcpServers)) this.mcp = r.mcpServers
+    if (r.error_count > 0) throw new Error('reload_partial')
+    this.pluginsPending = false
+  }
   rewindTarget = $state('')
   rewindPending = $state(false)
   checkpoints = $state.raw<{ id: string; title: string }[]>([])
@@ -1286,8 +1345,9 @@ class Workspace {
       } else void this.disconnect()
       clearTimeout(next.idleTimer)
       ++this.documentSeq
+      ++this.documentEpoch
       this.clearFileHint()
-      delete this.selection.initial
+      for (const tab of this.documents) tab.takePreview()
       if (this.panel === 'settings') this.panel = ''
       active = next
       opening = undefined
@@ -1452,7 +1512,9 @@ class Workspace {
     this.effortRetried = false
     this.contextBusy = false
     this.mcpBusy = false
+    this.pluginsPending = false
     this.tasks = {}
+    this.managedHooks = undefined
     this.awaitingFollowUp = false
     this.interimReply = false
     if (this.sidePending) {
@@ -1593,6 +1655,7 @@ class Workspace {
     try {
       const r = await this.control({ subtype: 'get_settings' })
       if (generation !== this.generation || seq !== this.prefSeq) return
+      this.managedHooks = r?.managedHooks ?? undefined
       this.actualModel = r?.applied?.model || this.actualModel
       this.actualEffort = r?.applied?.ultracode ? 'ultracode' : r?.applied?.effort || ''
       if (r?.applied?.model) this.recordModel()
@@ -2055,6 +2118,8 @@ class Workspace {
     else if (cmd === '/tasks') this.show('tasks')
     else if (cmd === '/monitor' && !arg) this.side = 'monitor'
     else if (cmd === '/mcp') this.show('mcp')
+    else if ((cmd === '/plugin' || cmd === '/plugins') && !arg) this.show('settings', 'plugins')
+    else if (cmd === '/hooks' && !arg) this.show('settings', 'hooks')
     else if (cmd === '/rewind' || cmd === '/undo') this.show('rewind')
     else if (cmd === '/help') this.show('commands')
     else if (cmd === '/clear' || cmd === '/new') {
@@ -2285,6 +2350,7 @@ class Workspace {
         return
       }
       if (main && m.subtype === 'compact_boundary') {
+        if (this.activity === 'compacting') this.activity = ''
         this.context = null
         void this.refreshContext()
       }
@@ -2570,8 +2636,8 @@ class Workspace {
       )
     }
   }
-  show(p: Panel | 'tasks' | 'status' | 'mcp', page: 'general' | 'prompts' = 'general') {
-    if (p === 'settings') this.settingsPage = page
+  show(p: Panel | 'tasks' | 'status' | 'mcp', page: Workspace['settingsPage'] = 'general') {
+    if (p === 'settings' && this.panel !== 'settings') this.settingsRequest = { page }
     if (p === 'rewind') return this.openRewind()
     if (p === 'status' && !this.info) void kernel.refresh()
     if (p === 'tasks' || p === 'status') {
