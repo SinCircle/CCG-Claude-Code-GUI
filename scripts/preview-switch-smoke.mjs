@@ -512,36 +512,45 @@ async function checkToolMotion(header, name, mode) {
 }
 
 async function checkMarkLoop(mark) {
-  // Sample the asset the component actually loaded, independent of frame scheduling.
-  const widths = await mark.evaluate(async (img) => {
+  // Decode the actual asset. Sampling screenshots can miss holds at the loop boundary.
+  const frames = await mark.evaluate(async (img) => {
     await img.decode()
-    const text = await (await fetch(img.currentSrc)).text()
-    const svg = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement
+    const asset = await fetch(img.currentSrc)
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      if (svg.querySelector('animate')) throw new Error('Expected the static Claude logo')
+      const svg = new DOMParser().parseFromString(await asset.text(), 'image/svg+xml')
+      if (!svg.querySelector('svg') || svg.querySelector('animate'))
+        throw Error('Expected a static logo')
       return null
     }
-    svg.style.position = 'fixed'
-    svg.style.visibility = 'hidden'
-    document.body.append(svg)
+    const decoder = new ImageDecoder({ data: await asset.arrayBuffer(), type: 'image/gif' })
     try {
-      svg.pauseAnimations()
-      return Array.from({ length: 121 }, (_, i) => {
-        svg.setCurrentTime(i / 120)
-        return svg.getBBox().width
-      })
+      await decoder.tracks.ready
+      const track = decoder.tracks.selectedTrack
+      if (track.repetitionCount !== Infinity) throw Error('Expected a looping GIF')
+      const ctx = new OffscreenCanvas(18, 18).getContext('2d', { willReadFrequently: true })
+      const steps = []
+      for (let i = 0; i < track.frameCount; i++) {
+        const { image } = await decoder.decode({ frameIndex: i })
+        ctx.clearRect(0, 0, 18, 18)
+        ctx.drawImage(image, 0, 0, 18, 18)
+        const pixels = ctx.getImageData(0, 0, 18, 18).data
+        let area = 0
+        for (let p = 3; p < pixels.length; p += 4) area += pixels[p] / 255
+        steps.push({ duration: image.duration, area })
+        image.close()
+      }
+      return steps
     } finally {
-      svg.remove()
+      decoder.close()
     }
   })
-  if (!widths) return
-  const peak = widths.indexOf(Math.max(...widths))
-  assert.ok(peak > 0 && peak < 120)
-  assert.equal(widths.at(-1), widths[0])
-  for (let i = 1; i < widths.length; i++) {
-    const step = widths[i] - widths[i - 1]
-    assert.ok(i <= peak ? step > 0 : step < 0, `Claude animation stalled or reversed at ${i}/120`)
-    assert.ok(Math.abs(step) < 4, `Claude animation jumped at ${i}/120`)
+  if (!frames) return
+  assert.deepEqual(
+    frames.map((f) => f.duration),
+    Array(7).fill(140_000),
+  )
+  for (const [i, frame] of frames.entries()) {
+    assert.ok(Math.abs(frame.area - frames.at(i - 1).area) > 5, `Repeated Claude pose at frame ${i}`)
   }
 }
 

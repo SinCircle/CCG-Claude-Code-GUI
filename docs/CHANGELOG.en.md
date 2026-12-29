@@ -2,6 +2,10 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.77 Claude thinking icon
+
+- Restored the original frame-by-frame animation. Each frame lasts 140 ms, eliminating the pause as the icon shrinks. Centering, zoom and blur are unchanged when switching between Claude and tool icons.
+
 ## 0.4.76 Turn review, full-text search and draft recovery
 
 - Open Changes next to the elapsed time to review edits by file, see line counts and quote a line in a follow-up. Undo checks the edit history and current file first. Incomplete records or conflicts leave the file untouched. Open detected test runs to inspect the original output.
