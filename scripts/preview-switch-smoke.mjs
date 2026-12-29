@@ -511,6 +511,40 @@ async function checkToolMotion(header, name, mode) {
   assert.equal(state.playing, !state.reduced, JSON.stringify(state))
 }
 
+async function checkMarkLoop(mark) {
+  // Sample the asset the component actually loaded, independent of frame scheduling.
+  const widths = await mark.evaluate(async (img) => {
+    await img.decode()
+    const text = await (await fetch(img.currentSrc)).text()
+    const svg = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (svg.querySelector('animate')) throw new Error('Expected the static Claude logo')
+      return null
+    }
+    svg.style.position = 'fixed'
+    svg.style.visibility = 'hidden'
+    document.body.append(svg)
+    try {
+      svg.pauseAnimations()
+      return Array.from({ length: 121 }, (_, i) => {
+        svg.setCurrentTime(i / 120)
+        return svg.getBBox().width
+      })
+    } finally {
+      svg.remove()
+    }
+  })
+  if (!widths) return
+  const peak = widths.indexOf(Math.max(...widths))
+  assert.ok(peak > 0 && peak < 120)
+  assert.equal(widths.at(-1), widths[0])
+  for (let i = 1; i < widths.length; i++) {
+    const step = widths[i] - widths[i - 1]
+    assert.ok(i <= peak ? step > 0 : step < 0, `Claude animation stalled or reversed at ${i}/120`)
+    assert.ok(Math.abs(step) < 4, `Claude animation jumped at ${i}/120`)
+  }
+}
+
 async function checkThinkingAfterTools(page, embedded = false) {
   const start = Date.now()
   await page.clock.install({ time: new Date(start) })
@@ -602,6 +636,7 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await checkAlignment()
   await send(stream('message_start', { message: { id: 'short' } }), think, delta)
   assert.equal(await mark.count(), 1)
+  await checkMarkLoop(mark)
   await checkAlignment()
   await page.clock.fastForward(500)
   assert.match(await header.innerText(), /Read a.md/)

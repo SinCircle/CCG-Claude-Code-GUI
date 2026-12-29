@@ -7,7 +7,7 @@
 - Local commands such as `/autocompact` show a single muted notice. The previous reply stays visible even if you send the command as a task finishes or reopen the chat later.
 - The taskbar shows `✓ Chat name` when a background chat finishes. It lists up to two chats, prioritizing those that need attention. Turn off notification previews to show only status and counts.
 - Long commands wrap by default. Use the wrap button to scroll horizontally. Copying preserves the original command. Scrollbars no longer cover the controls in narrow windows.
-- Tool icons stay centered on the Claude icon during transitions, with the same zoom and blur effects.
+- The Claude icon now contracts smoothly throughout its one-second loop. Tool icons stay centered on it during transitions, with the same zoom and blur effects.
 
 ## 0.4.74 Tool icons and chart labels
 

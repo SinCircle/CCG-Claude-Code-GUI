@@ -96,7 +96,7 @@ npm run desktop
 
 ## 来源与许可
 
-CCG 由 SinCircle 独立开发，程序不包含 Claude Code。界面标识取自 [Claude 官方资源](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行指示动画取自 [Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。
+CCG 由 SinCircle 独立开发，程序不包含 Claude Code。界面标识取自 [Claude 官方资源](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，思考动画参考 [Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)，用本地 SVG 绘制。
 
 本地便携版的通知音取自 Codex 桌面应用的 `codex-notification.wav`。
 

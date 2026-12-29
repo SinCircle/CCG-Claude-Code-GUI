@@ -405,4 +405,4 @@ CCG 连接本机 CLI 时读取模型、命令、权限和推理强度，窗口�
 
 [CCG 项目主页](https://github.com/SinCircle/CCG-Claude-Code-GUI) · [下载最新版 ccg.exe](https://github.com/SinCircle/CCG-Claude-Code-GUI/releases/latest/download/ccg.exe)
 
-Claude 标识来自 [Claude 官方文档](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，运行状态动图来自 [Anthropic 的 Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)。两项资源均可离线显示。CCG 未获 Anthropic 官方背书。
+Claude 标识来自 [Claude 官方文档](https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons#logo-file)，思考动画参考 [Anthropic 的 Claude Code Action](https://github.com/anthropics/claude-code-action/blob/main/src/github/operations/comments/common.ts#L3-L4)，用本地 SVG 绘制。两项资源均可离线显示。CCG 未获 Anthropic 官方背书。
