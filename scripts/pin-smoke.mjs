@@ -53,15 +53,21 @@ await desktopSmoke(async ({ page, screenshot }) => {
   // Stretch the short fixture title to measure the space available to a long one.
   const title = row(old).locator('.ellipsis')
   await title.evaluate((el) => (el.style.width = '100%'))
-  const right = () => title.evaluate((el) => el.getBoundingClientRect().right)
-  const button = await shortcut.boundingBox()
-  assert.ok(Math.abs((await right()) - button.x - button.width) < 1)
+  // Width animates on search. Measure both edges in the same frame.
+  const gap = (edge) =>
+    title.evaluate((el, edge) => {
+      const pin = el.closest('.session').querySelector('.pin-chat').getBoundingClientRect()
+      return pin[edge] - el.getBoundingClientRect().right
+    }, edge)
+  assert.ok(Math.abs(await gap('right')) < 1)
   await row(old).press('Tab')
   assert.ok(await shortcut.evaluate((el) => el.matches(':focus-visible')))
-  assert.ok((await right()) <= button.x + 1)
+  assert.ok((await gap('left')) >= -1)
   await search.focus()
   await row(old).hover()
-  assert.ok((await right()) <= button.x + 1)
+  await history.locator('.search-status').waitFor({ state: 'hidden' })
+  assert.ok((await gap('left')) >= -1)
+  assert.equal(await row(old).locator('.snippet').count(), 0, 'The preview repeated the full title')
   await title.evaluate((el) => el.style.removeProperty('width'))
   await shortcut.click()
   assert.deepEqual(await pins(), [old])

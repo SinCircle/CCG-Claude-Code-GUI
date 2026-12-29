@@ -63,7 +63,9 @@
     inset: 0 auto 0 0;
     z-index: 2;
     width: var(--history-width);
-    transition: translate var(--history-motion);
+    transition:
+      translate var(--history-motion),
+      width var(--history-motion);
   }
   .history:global([inert]) {
     translate: -100% 0;

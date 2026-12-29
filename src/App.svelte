@@ -82,6 +82,7 @@
   const overlay = $derived(historyIsDrawer(width))
   const drawer = $derived(history && overlay)
   let sidebar = $state.raw<ReturnType<typeof History>>()
+  const sidebarLayout = $derived(sidebar?.layout())
   let settingsOrigin: HTMLElement | null = null
   $effect.pre(() => {
     if (settings) {
@@ -316,7 +317,7 @@
     ) {
       e.preventDefault()
       if (drawer) void closeHistory()
-      app.find = { term: app.find?.term ?? '', index: app.find?.index ?? 0 }
+      app.find ??= { term: '', index: 0 }
       void tick().then(() => {
         const input = document.querySelector<HTMLInputElement>('.find-chat input')
         input?.focus()
@@ -353,6 +354,8 @@
   inert={appUpdate.committing}
   class:invisible={app.booting && !onboarding.active}
   class:withHistory={history}
+  class:resizingHistory={sidebarLayout?.dragging}
+  style:--history-width={sidebarLayout && sidebarLayout.width + 'px'}
   class:overlay
   class:config={settings}
 >
@@ -469,7 +472,7 @@
             aria-label={t('收起历史', 'Close history')}
             onclick={closeHistory}
           ></button>{/if}
-        <History bind:this={sidebar} />
+        <History bind:this={sidebar} viewport={width} />
       {/if}
       <div class="workspace" inert={drawer}>
         {#if app.view === 'history'}
@@ -572,7 +575,7 @@
     visibility: hidden;
   }
   .layout {
-    --settings-width: var(--history-width);
+    --settings-width: clamp(244px, 25vw, 296px);
     --history-width: clamp(244px, 25vw, 296px);
     --history-action-center: 26px;
     --history-bg: color-mix(in srgb, var(--bg) 42%, var(--hover));
@@ -580,6 +583,11 @@
     height: 100%;
     display: flex;
     flex-direction: column;
+  }
+  .layout.resizingHistory {
+    --history-motion: 0ms;
+    cursor: col-resize;
+    user-select: none;
   }
   @media (max-width: 699px) {
     .layout {
@@ -639,7 +647,9 @@
     background: var(--history-bg);
     box-shadow: inset -1px 0 var(--line);
     translate: -100% 0;
-    transition: translate var(--history-motion);
+    transition:
+      translate var(--history-motion),
+      width var(--history-motion);
   }
   .withHistory:not(.overlay) .left-actions::before {
     translate: none;

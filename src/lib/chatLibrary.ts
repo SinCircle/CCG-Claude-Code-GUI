@@ -63,7 +63,7 @@ export function matchingMetadata(sessions: Session[], term: string) {
 
 export type TextHit = { snippet: string; tool?: string }
 export type RowHit = TextHit & { row: number; outer?: number; key: number }
-export type FindRequest = { term: string; index: number; target?: TextHit }
+export type FindRequest = { term: string; index: number; target?: TextHit; includeProcess?: boolean }
 export function excerpt(s: string, term: string) {
   const at = s.toLowerCase().indexOf(term.toLowerCase())
   if (at < 0) return ''
@@ -71,10 +71,26 @@ export function excerpt(s: string, term: string) {
     end = at + term.length + 44
   return (start ? '…' : '') + s.slice(start, end).replace(/\s+/g, ' ') + (end < s.length ? '…' : '')
 }
-export function findInRows(rows: TimelineRow[], term: string, lang: Lang) {
+export function findInRows(
+  rows: TimelineRow[],
+  term: string,
+  lang: Lang,
+  includeProcess = false,
+  busy = false,
+) {
   const hits: RowHit[] = []
   if (!term.trim()) return hits
+  // Undated replays cannot always fold the work. A subsequent tool still
+  // makes the preceding prose progress, even when no disclosure was drawn.
+  let confirmed = 0
   rows.forEach((outer, row) => {
+    if (!includeProcess) {
+      if (outer.kind === 'process' || outer.kind === 'group') {
+        hits.length = confirmed
+        return
+      }
+      if (outer.kind === 'notice' || outer.error || outer.pending) return
+    }
     for (const item of outer.kind === 'process' ? outer.rows : [outer]) {
       const target = { row, outer: outer.kind === 'process' ? outer.key : undefined, key: item.key }
       if (item.kind === 'group') {
@@ -99,8 +115,27 @@ export function findInRows(rows: TimelineRow[], term: string, lang: Lang) {
         if (snippet) hits.push({ ...target, snippet })
       }
     }
+    if (outer.kind === 'user' || (outer.kind === 'assistant' && outer.completion))
+      confirmed = hits.length
   })
+  if (busy && !includeProcess) hits.length = confirmed
   return hits
+}
+
+// Messages loaded from disk may have been folded or joined differently
+// since the preview was produced. Prefer the actual tool or matching text.
+export function hitIndex(results: RowHit[], request?: FindRequest) {
+  if (!request || !results.length) return 0
+  const { target, index } = request
+  if (target) {
+    const matches = (hit: RowHit) =>
+      target.tool ? hit.tool === target.tool : !hit.tool && hit.snippet === target.snippet
+    if (!results[index] || !matches(results[index])) {
+      const i = results.findIndex(matches)
+      if (i >= 0) return i
+    }
+  }
+  return index % results.length
 }
 
 export function chatMarkdown(s: Session, rows: TimelineRow[], lang: Lang) {

@@ -20,10 +20,12 @@
   import RowIndicator from './RowIndicator.svelte'
   import { disclose, trackReorder } from './motion'
   import Sidebar from './Sidebar.svelte'
-  import { ui, t } from './session.svelte'
+  import SearchProcess from './SearchProcess.svelte'
+  import { historyIsDrawer, ui, t } from './session.svelte'
   import { dailyUpdates } from './dailyUpdates.svelte'
   import { onboarding } from './onboarding.svelte'
   const app = $derived(ui.app)
+  let { viewport }: { viewport: number } = $props()
   import { historyRows, historyPage } from './historyRows'
   import { dragSession } from './sessionDrag'
   import { basename, type Session } from './claude'
@@ -33,6 +35,7 @@
     archiveGroup,
     archivedSessions,
     historyView,
+    historySize,
     isSavedSession,
     pinGroup,
     pinnedSessions,
@@ -67,6 +70,26 @@
   let filters = $state(emptyFilters())
   let filtering = $state(false)
   const filtered = $derived(!!(filters.tag || filters.since || filters.until || filters.project))
+  const wide = $derived(!!term || filtering || filtered)
+  let normalWidth = $state(Number(localStorage.getItem('cf:historyWidth')) || 0)
+  let searchWidth = $state(Number(localStorage.getItem('cf:historySearchWidth')) || 0)
+  const size = $derived(historySize(viewport, historyIsDrawer(viewport), normalWidth, wide, searchWidth))
+  let drag = $state.raw<{ id: number; x: number; width: number }>()
+  export function layout() {
+    return { width: size.width, dragging: !!drag }
+  }
+  function resize(value: number) {
+    const width = Math.round(Math.min(size.max, Math.max(size.min, value)))
+    if (wide) searchWidth = width
+    else normalWidth = width
+  }
+  function saveWidth() {
+    drag = undefined
+    const key = wide ? 'cf:historySearchWidth' : 'cf:historyWidth'
+    const width = wide ? searchWidth : normalWidth
+    if (width) localStorage.setItem(key, String(width))
+    else localStorage.removeItem(key)
+  }
   const projectsList = $derived([...new Set(app.sessions.map((s) => s.cwd))].filter(Boolean))
   const tags = $derived(
     [...new Set(app.sessions.flatMap((s) => chatDetails.get(s.id)?.tags || []))].sort(),
@@ -75,52 +98,87 @@
     filtered ? app.sessions.filter((s) => matchesFilters(s, filters)) : app.sessions,
   )
   const matches = $derived(term ? matchingMetadata(candidates, term) : new Set<string>())
-  let hits = $state.raw(new Map<string, TextHit>())
+  let includeProcess = $state(false)
+  let hits = $state.raw(new Map<string, TextHit[]>())
   let searching = $state(false)
   let incomplete = $state(false)
   const items = $derived(
     term ? candidates.filter((s) => matches.has(s.id) || hits.has(s.id)) : candidates,
   )
   $effect(() => {
-    const needle = term,
-      sessions = candidates
+    const needle = term
+    const process = includeProcess
     hits = new Map()
     searching = !!needle
     incomplete = false
     if (!needle) return
+
+    // Switching workspaces rebuilds app.sessions. Keep hits and misses for this
+    // query so choosing a result never clears the list or restarts a disk scan.
+    const checked = new Map<string, number>()
+    const found = new Map<string, TextHit[]>()
+    let pending: Session[] = []
+    let busy = new Set<string>()
     let cancelled = false
-    const timer = window.setTimeout(async () => {
-      const found = new Map<string, TextHit>()
+    let timer = 0
+    let running = false
+    function record(s: Session, matches?: TextHit[]) {
+      checked.set(s.id, s.updated)
+      if (matches?.length) found.set(s.id, matches)
+      else found.delete(s.id)
+    }
+    async function scan() {
+      timer = 0
+      running = true
       try {
         const { Feed } = await import('./fold/feed')
-        if (cancelled) return
-        const available = new Set(sessions.map((s) => s.id))
-        for (const w of ui.tabs) {
-          if (!available.has(w.rowId) || !w.events.length) continue
-          const hit = findInRows(new Feed().display(w.events, w.busy), needle, w.lang)[0]
-          if (hit) found.set(w.rowId, hit)
-          available.delete(w.rowId)
-        }
-        if (found.size) hits = new Map(found)
-        const ids = [...available].filter(isSavedSession)
-        // Surface recent hits first and stop issuing reads as soon as the query changes.
-        for (let start = 0; start < ids.length && !cancelled;) {
-          const batch = ids.slice(start, start + (start ? 96 : 16))
-          const page = await invoke<Record<string, TextHit>>('search_messages', {
-            query: needle,
-            ids: batch,
-          })
-          if (cancelled) return
-          for (const [id, hit] of Object.entries(page)) found.set(id, hit)
-          if (Object.keys(page).length) hits = new Map(found)
-          start += batch.length
+        while (!cancelled && pending.length) {
+          const rows = pending
+          pending = []
+          const available = new Map(rows.map((s) => [s.id, s]))
+          for (const w of ui.tabs) {
+            const session = available.get(w.rowId)
+            if (!session || !w.events.length) continue
+            const timeline = new Feed().display(w.events, w.busy)
+            record(session, findInRows(timeline, needle, w.lang, process, w.busy).slice(0, 3))
+            available.delete(w.rowId)
+          }
+          if (available.size !== rows.length) hits = new Map(found)
+          const saved = [...available.values()].filter((s) => isSavedSession(s.id))
+          // Yield early results without interrupting a batch on navigation.
+          for (let start = 0; start < saved.length && !cancelled;) {
+            const batch = saved.slice(start, start + (start ? 96 : 16))
+            const page = await invoke<Record<string, TextHit[]>>('search_messages', {
+              query: needle,
+              ids: batch.map((s) => s.id),
+              includeProcess: process,
+            })
+            if (cancelled) return
+            const changed = batch.some((s) => page[s.id]?.length || found.has(s.id))
+            for (const s of batch) record(s, page[s.id])
+            if (changed) hits = new Map(found)
+            start += batch.length
+          }
+          pending = pending.filter((s) => checked.get(s.id) !== s.updated)
         }
       } catch {
         if (!cancelled) incomplete = true
       } finally {
+        running = false
         if (!cancelled) searching = false
       }
-    }, 190)
+    }
+    $effect(() => {
+      // Completion doesn't always change the timestamp used for sorting.
+      const nextBusy = new Set(ui.tabs.filter((w) => w.busy).map((w) => w.rowId))
+      for (const id of busy) if (!nextBusy.has(id)) checked.delete(id)
+      busy = nextBusy
+      pending = candidates.filter((s) => checked.get(s.id) !== s.updated)
+      if (!running && !timer) {
+        if (!pending.length) searching = false
+        else timer = window.setTimeout(scan, 190)
+      }
+    })
     return () => {
       cancelled = true
       clearTimeout(timer)
@@ -146,7 +204,8 @@
     new Set(ui.tabs.filter((w) => w === app || app.sessionState(w.rowId)).map((w) => w.rowId)),
   )
   function keep(id: string) {
-    return kept.has(id)
+    // Never promote a selected match from a later page during a search.
+    return !term && kept.has(id)
   }
   function signals(rows: Session[]) {
     const states = rows.map((s) => app.sessionState(s.id))
@@ -180,6 +239,7 @@
   }
   function filter(value: string) {
     query = value
+    if (!value.trim()) includeProcess = false
     searchClosed = new Set()
     searchLimits = {}
     resetList()
@@ -239,15 +299,17 @@
     observer.observe(node)
     return { destroy: () => observer.disconnect() }
   }
-  async function choose(s: Session) {
-    const hit = hits.get(s.id),
+  async function choose(s: Session, index = 0) {
+    const hit = hits.get(s.id)?.[index],
       needle = term
+    const process = includeProcess
     await app.choose(s)
-    cursor = ''
-    if (hit && needle && ui.app.isCurrent(s.id)) {
-      ui.app.find = { term: needle, index: 0, target: hit }
+    if (needle !== term || process !== includeProcess || !ui.app.isCurrent(s.id)) return
+    if (hit && needle) {
+      ui.app.find = { term: needle, index, target: hit, includeProcess: process }
       return
     }
+    cursor = ''
     await tick()
     document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
   }
@@ -284,6 +346,19 @@
     </mark>{text.slice(start + term.length)}{/if}
 {/snippet}
 
+{#snippet preview(text: string)}
+  {@const start = text.toLowerCase().indexOf(term.toLowerCase())}
+  <span class="snippet" title={text}>
+    {#if start < 0}
+      <span>{text}</span>
+    {:else}
+      {#if start}<span class="before"><bdi>{text.slice(0, start)}</bdi></span>{/if}
+      <mark>{text.slice(start, start + term.length)}</mark>
+      <span>{text.slice(start + term.length)}</span>
+    {/if}
+  </span>
+{/snippet}
+
 {#snippet spinner(label: string)}
   <span class="state running">
     <RunIcon state="running" {label} />
@@ -293,6 +368,9 @@
 {#snippet session(s: Session, overflow = '')}
   {@const state = app.sessionState(s.id)}
   {@const removing = ui.removing(s.id)}
+  {@const previews = hits.get(s.id)}
+  {@const firstInTitle = previews?.[0]?.snippet === s.title}
+  {@const hasPreview = previews && (!firstInTitle || previews.length > 1)}
   <div
     class="session sidebar-row"
     class:active={app.isCurrent(s.id)}
@@ -303,7 +381,7 @@
   >
     <button
       class="main"
-      class:matched={!!hits.get(s.id)}
+      class:matched={!!hasPreview}
       data-session-id={s.id}
       onpointerdown={(event) => dragSession(event, s)}
       aria-current={app.isCurrent(s.id) ? 'page' : undefined}
@@ -312,11 +390,9 @@
     >
       <span class="row-text">
         <span class="ellipsis">{@render highlight(s.title || t('未命名会话', 'Untitled'))}</span>
-        {#if hits.get(s.id)}<span class="snippet">
-            {@render highlight(hits.get(s.id)!.snippet)}
-          </span>{/if}
+        {#if previews && !firstInTitle}{@render preview(previews[0].snippet)}{/if}
       </span>
-      {#if chatDetails.get(s.id)?.tags.length && !hits.get(s.id)}
+      {#if chatDetails.get(s.id)?.tags.length && !hasPreview}
         {@const labels = chatDetails.get(s.id)!.tags}
         {@const visible =
           labels.find(
@@ -346,6 +422,17 @@
         </span>
       {/if}
     </button>
+    {#if previews}
+      {#each previews.slice(1) as hit, i}
+        <button
+          class="extra-hit"
+          onpointerdown={(event) => dragSession(event, s)}
+          onclick={() => choose(s, i + 1)}
+        >
+          {@render preview(hit.snippet)}
+        </button>
+      {/each}
+    {/if}
     {#if isSavedSession(s.id)}
       {@const restore = archivedSessions.has(s.id)}
       {@const pinned = pinnedSessions.has(s.id)}
@@ -456,6 +543,35 @@
   bind:query={() => query, filter}
   onkeydown={keys}
 >
+  <button
+    class="history-resize"
+    class:dragging={!!drag}
+    aria-label={t('调整历史栏宽度', 'Resize history sidebar')}
+    title={t('拖动调整宽度，双击还原', 'Drag to resize, double-click to reset')}
+    onpointerdown={(e) => {
+      if (e.button !== 0 || drag) return
+      e.preventDefault()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      drag = { id: e.pointerId, x: e.clientX, width: e.currentTarget.parentElement!.offsetWidth }
+    }}
+    onpointermove={(e) => {
+      if (drag?.id === e.pointerId) resize(drag.width + e.clientX - drag.x)
+    }}
+    onlostpointercapture={(e) => {
+      if (drag?.id === e.pointerId) saveWidth()
+    }}
+    ondblclick={() => {
+      if (wide) searchWidth = 0
+      else normalWidth = 0
+      saveWidth()
+    }}
+    onkeydown={(e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      e.preventDefault()
+      resize(size.width + (e.key === 'ArrowRight' ? 24 : -24))
+      saveWidth()
+    }}
+  ></button>
   <div class="heading">
     <Segmented
       variant="modes"
@@ -467,6 +583,15 @@
       ] as const}
       onchange={changeMode}
     />
+    {#if term}
+      <SearchProcess
+        enabled={includeProcess}
+        toggle={() => {
+          includeProcess = !includeProcess
+          resetList()
+        }}
+      />
+    {/if}
     <button
       class="filter-toggle"
       class:enabled={filtered || filtering}
@@ -603,8 +728,25 @@
 </Sidebar>
 
 <style>
-  .heading .filter-toggle {
-    margin-left: auto;
+  .history-resize {
+    position: absolute;
+    z-index: 3;
+    inset: 0 -5px 0 auto;
+    width: 7px;
+    touch-action: none;
+    cursor: col-resize;
+    border-radius: 0;
+    background: transparent;
+  }
+  .history-resize:is(:hover, :focus-visible, .dragging)::after {
+    content: '';
+    width: 2px;
+    height: 100%;
+    background: var(--subtle);
+    opacity: 0.45;
+  }
+  .heading :global(.modes) {
+    margin-right: auto;
   }
   .heading .enabled {
     background: var(--hover);
@@ -647,21 +789,46 @@
   .main.matched {
     height: auto;
     min-height: var(--row-height);
-    padding-block: 6px;
+    padding-top: 6px;
+    align-items: start;
   }
   .session:has(.matched) {
     height: auto;
+    padding-bottom: 6px;
+  }
+  .extra-hit {
+    justify-content: start;
+    text-align: left;
+    width: 100%;
+    padding: 2px var(--status-inset) 0 34px;
+  }
+  .session:has(.extra-hit) :is(.main, .extra-hit):is(:hover, :focus-visible) .snippet {
+    color: var(--ink);
   }
   .snippet {
+    display: flex;
+    min-width: 0;
     font: 12px/17px var(--sans);
     color: var(--muted);
-    white-space: normal;
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
+    white-space: pre;
+  }
+  .snippet > * {
     overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Truncate context from the outside so the match survives narrow drawers. */
+  .snippet .before {
+    direction: rtl;
+    max-width: 36%;
+    flex: none;
+  }
+  .snippet .before bdi::after {
+    /* Keep the trailing space next to the keyword when clipping from the left. */
+    content: '\200e';
+  }
+  .snippet mark {
+    flex: none;
+    max-width: 64%;
   }
   mark {
     background: color-mix(in srgb, #e5ae2a 35%, transparent);
@@ -857,9 +1024,9 @@
   .main:hover {
     background: none;
   }
-  .flat .main,
-  .pinned .main,
-  .archive .main,
+  .flat :is(.main, .extra-hit),
+  .pinned :is(.main, .extra-hit),
+  .archive :is(.main, .extra-hit),
   .archive .more,
   .items > .more {
     padding-left: 10px;

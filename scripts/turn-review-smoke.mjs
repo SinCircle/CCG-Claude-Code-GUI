@@ -72,6 +72,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   await chip.click()
   await page.keyboard.press('Control+f')
   const find = page.locator('.find-chat input')
+  await page.locator('.find-chat .search-process').click()
   await find.fill('export.ts')
   await page.locator('.thread .tool.find-target').waitFor()
   console.log('located', await page.locator('.find-chat').innerText())
@@ -82,6 +83,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const search = page.locator('.history .searchbox input')
   for (const term of ['青柠报表', 'export.ts']) {
     await search.fill(term)
+    if (term === 'export.ts') await page.locator('.history .search-process').click()
     await page.locator('.history .snippet mark').filter({ hasText: term }).first().waitFor()
     console.log(term, await page.locator('.history .snippet').first().innerText())
   }

@@ -2,8 +2,11 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
-## 0.4.77 Claude thinking icon
+## 0.4.77 Chat search, history sidebar and Claude thinking icon
 
+- `Ctrl+K` and `Ctrl+F` search user messages and final replies by default. Turn on “Include intermediate steps” to search progress updates, tool file names, commands and errors.
+- Each chat shows up to three single-line previews. Select one to jump to the message without losing your place in the results. Gold highlights mark matches without a vertical line.
+- Drag the sidebar edge to resize it or double-click to reset. The sidebar widens during search and remembers separate widths for browsing and searching.
 - Restored the original frame-by-frame animation. Each frame lasts 140 ms, eliminating the pause as the icon shrinks. Centering, zoom and blur are unchanged when switching between Claude and tool icons.
 
 ## 0.4.76 Turn review, full-text search and draft recovery

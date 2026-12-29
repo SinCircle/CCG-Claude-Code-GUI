@@ -4,10 +4,16 @@
   import { onMount, tick } from 'svelte'
   import { ArrowDown, ChevronUp, ChevronDown, Search, X } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
+  import SearchProcess from './SearchProcess.svelte'
   const app = $derived(ui.app)
+  let findIndex = $state(0)
   function moveMatch(by: number) {
     if (!app.find || !app.findCount) return
-    app.find = { term: app.find.term, index: (app.find.index + by + app.findCount) % app.findCount }
+    app.find = {
+      term: app.find.term,
+      includeProcess: app.find.includeProcess,
+      index: (findIndex + by + app.findCount) % app.findCount,
+    }
   }
   function stopFind() {
     app.find = undefined
@@ -191,7 +197,12 @@
         value={app.find.term}
         placeholder={t('查找当前会话', 'Find in chat')}
         aria-label={t('查找当前会话', 'Find in chat')}
-        oninput={(e) => (app.find = { term: e.currentTarget.value, index: 0 })}
+        oninput={(e) =>
+          (app.find = {
+            term: e.currentTarget.value,
+            index: 0,
+            includeProcess: app.find?.includeProcess,
+          })}
         onkeydown={(e) => {
           if (e.isComposing) return
           if (e.key === 'Enter') {
@@ -205,12 +216,15 @@
         }}
       />
       <span aria-live="polite">
-        {app.findCount
-          ? (app.find.index % app.findCount) + 1 + ' / ' + app.findCount
-          : app.find.term
-            ? '0'
-            : ''}
+        {app.findCount ? findIndex + 1 + ' / ' + app.findCount : app.find.term ? '0' : ''}
       </span>
+      <SearchProcess
+        enabled={!!app.find.includeProcess}
+        toggle={() => {
+          if (app.find)
+            app.find = { term: app.find.term, index: 0, includeProcess: !app.find.includeProcess }
+        }}
+      />
       <button
         aria-label={t('上一条', 'Previous match')}
         disabled={!app.findCount}
@@ -237,6 +251,7 @@
               cwd={app.cwd}
               find={app.find}
               bind:findCount={app.findCount}
+              bind:findIndex
               shortcuts={!app.panel && !app.sideExpanded}
               oninspect={() => {
                 pinned = false
@@ -342,6 +357,8 @@
   .find-chat {
     display: flex;
     align-items: center;
+    flex: none;
+    height: 34px;
     gap: 4px;
     font: 12px var(--sans);
     color: var(--muted);
@@ -404,6 +421,10 @@
     z-index: 1;
     pointer-events: none;
     background: linear-gradient(var(--bg), transparent);
+  }
+  .surface.fadedTop:has(> .find-chat)::before {
+    /* The search field and its margins sit above the transcript. */
+    top: 43px;
   }
   /* Anchor the controls to the chat pane. Only the transcript scrolls,
      with its scrollbar extending alongside the whole input area. */

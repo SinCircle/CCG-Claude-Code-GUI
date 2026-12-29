@@ -18,7 +18,7 @@
   import { directTools, disclosureKeys, processLabel, reportingReply } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
-  import { findInRows, type FindRequest } from '../chatLibrary'
+  import { findInRows, hitIndex, type FindRequest } from '../chatLibrary'
   import { followHit } from './findMessage'
   import TurnReview from './TurnReview.svelte'
 
@@ -26,6 +26,7 @@
     events,
     find,
     findCount = $bindable(0),
+    findIndex = $bindable(0),
     waitingSteers = [],
     queuedInputs,
     runningCommands = [],
@@ -49,6 +50,7 @@
     events: any[]
     find?: FindRequest
     findCount?: number
+    findIndex?: number
     waitingSteers?: readonly any[]
     queuedInputs?: ReadonlySet<string>
     runningCommands?: readonly Job[]
@@ -90,25 +92,31 @@
   }
   let opened = $state.raw(new Set<number>())
   let root: HTMLElement
-  const results = $derived(find?.term.trim() ? findInRows(rows, find.term.trim(), lang) : [])
+  const term = $derived(find?.term.trim() || '')
+  const includeProcess = $derived(!!find?.includeProcess)
+  const results = $derived(term ? findInRows(rows, term, lang, includeProcess, busy) : [])
+  const position = $derived(hitIndex(results, find))
   const hasResults = $derived(results.length > 0)
   $effect(() => {
-    if (!embedded) findCount = results.length
+    if (!embedded) {
+      findCount = results.length
+      findIndex = position
+    }
   })
   // Reposition only for an explicit search action, not for every streamed token.
   $effect(() => {
     const request = find
     if (!request?.term.trim() || embedded || !hasResults) return
     return untrack(() => {
-      const hit =
-        (request.target?.tool ? results.find((r) => r.tool === request.target?.tool) : undefined) ??
-        results[request.index % results.length]
+      const hit = results[position]
       oninspect?.()
       if (hit.row < start) omitted = Math.max(0, hit.row - 12)
-      const next = new Set(opened)
-      if (hit.outer != null) next.add(hit.outer)
-      if (hit.tool) next.add(hit.key)
-      opened = next
+      if (hit.outer != null || hit.tool) {
+        const next = new Set(opened)
+        if (hit.outer != null) next.add(hit.outer)
+        if (hit.tool) next.add(hit.key)
+        opened = next
+      }
       return followHit(root, hit, request.term.trim())
     })
   })
@@ -351,12 +359,6 @@
 {@render footer?.(goal)}
 
 <style>
-  .timeline :global(.find-target) {
-    box-shadow: -3px 0 color-mix(in srgb, #d8a42d 80%, transparent);
-  }
-  .timeline :global(.tool.find-target) {
-    box-shadow: none;
-  }
   .timeline :global(.tool.find-target .tool-row) {
     background: color-mix(in srgb, #d8a42d 10%, transparent);
     border-radius: 6px;

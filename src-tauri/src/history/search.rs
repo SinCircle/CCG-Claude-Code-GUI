@@ -31,56 +31,166 @@ fn excerpt(text: &str, term: &str, tool: Option<&str>) -> Option<Hit> {
         tool: tool.map(str::to_owned),
     })
 }
-fn first(rows: &[Value], term: &str) -> Option<Hit> {
+const PREVIEW_LIMIT: usize = 3;
+
+fn tool_hit(block: &Value, term: &str) -> Option<Hit> {
+    match block["type"].as_str()? {
+        "tool_use" => ["file_path", "path", "notebook_path", "command"]
+            .into_iter()
+            .find_map(|key| excerpt(block["input"][key].as_str()?, term, block["id"].as_str())),
+        "tool_result" if block["is_error"] == true => {
+            let tool = block["tool_use_id"].as_str();
+            let body = &block["content"];
+            if let Some(text) = body.as_str() {
+                return excerpt(text, term, tool);
+            }
+            body.as_array()?
+                .iter()
+                .find_map(|part| excerpt(part["text"].as_str()?, term, tool))
+        }
+        _ => None,
+    }
+}
+
+fn user_text(body: &Value) -> Option<String> {
+    let text = match body.as_str() {
+        Some(s) => s.trim().to_owned(),
+        None => body
+            .as_array()?
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned(),
+    };
+    if text.is_empty()
+        || [
+            "<local-command-",
+            "<task-notification>",
+            "<system-reminder>",
+            "<ide_",
+            "[Request interrupted by user",
+            "This session is being continued from a previous conversation",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+    {
+        return None;
+    }
+    // Match the slash command shown in the bubble, not the CLI envelope.
+    if text.starts_with("<command-name>") || text.starts_with("<command-message>") {
+        let name = text
+            .split_once("<command-name>")?
+            .1
+            .split_once("</command-name>")?
+            .0;
+        let args = text
+            .split_once("<command-args>")
+            .and_then(|(_, a)| a.split_once("</command-args>"))
+            .map_or("", |(a, _)| a);
+        return Some(format!("{name} {args}").trim().to_owned());
+    }
+    Some(text)
+}
+
+// Keep only a few previews per chat. Until the next real prompt, a later
+// tool can still turn assistant prose into an intermediate progress update.
+fn previews(rows: &[Value], term: &str, include_process: bool) -> Vec<Hit> {
+    let mut hits = Vec::<Hit>::new();
+    let mut confirmed = 0;
+    let mut seen = HashSet::new();
     for row in rows {
-        if !matches!(row["type"].as_str(), Some("assistant" | "user"))
-            || row["isMeta"] == true
+        if confirmed == PREVIEW_LIMIT || (include_process && hits.len() == PREVIEW_LIMIT) {
+            break;
+        }
+        if row["isMeta"] == true
+            || row["isSynthetic"] == true
+            || row["isCompactSummary"] == true
             || row["isSidechain"] == true
+            || row["parent_tool_use_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
         {
             continue;
         }
-        let content = &row["message"]["content"];
-        if let Some(s) = content.as_str() {
-            if let Some(hit) = excerpt(s, term, None) {
-                return Some(hit);
+        let (user, body, id) = match row["type"].as_str() {
+            Some("user") => (true, &row["message"]["content"], row["uuid"].as_str()),
+            Some("assistant") => (false, &row["message"]["content"], row["uuid"].as_str()),
+            Some("attachment")
+                if row["attachment"]["type"] == "queued_command"
+                    && row["attachment"]["commandMode"] == "prompt" =>
+            {
+                (
+                    true,
+                    &row["attachment"]["prompt"],
+                    row["attachment"]["source_uuid"]
+                        .as_str()
+                        .or(row["uuid"].as_str()),
+                )
+            }
+            _ => continue,
+        };
+        if id.is_some_and(|id| !seen.insert(id)) {
+            continue;
+        }
+        let blocks = body.as_array().map_or(&[][..], Vec::as_slice);
+        if !include_process {
+            if row["message"]["stop_reason"] == "tool_use"
+                || row["ccgPendingWork"].is_string()
+                || blocks.iter().any(|b| {
+                    matches!(
+                        b["type"].as_str(),
+                        Some("tool_use" | "tool_result" | "server_tool_use")
+                    )
+                })
+            {
+                hits.truncate(confirmed);
+                if !user {
+                    continue;
+                }
+            }
+            if row["isApiErrorMessage"] == true
+                || row["error"] == true
+                || row["message"]["model"] == "<synthetic>"
+            {
+                continue;
             }
         }
-        for block in content.as_array().into_iter().flatten() {
-            match block["type"].as_str() {
-                Some("text") => {
-                    if let Some(hit) = block["text"].as_str().and_then(|s| excerpt(s, term, None)) {
-                        return Some(hit);
+        if user {
+            if let Some(text) = user_text(body) {
+                if hits.len() < PREVIEW_LIMIT {
+                    if let Some(hit) = excerpt(&text, term, None) {
+                        hits.push(hit);
                     }
                 }
-                Some("tool_use") => {
-                    for key in ["file_path", "path", "notebook_path", "command"] {
-                        if let Some(hit) = block["input"][key]
-                            .as_str()
-                            .and_then(|s| excerpt(s, term, block["id"].as_str()))
-                        {
-                            return Some(hit);
-                        }
-                    }
+                confirmed = hits.len();
+            }
+        } else if hits.len() < PREVIEW_LIMIT {
+            if let Some(hit) = body.as_str().and_then(|s| excerpt(s, term, None)) {
+                hits.push(hit);
+            }
+        }
+        for block in blocks {
+            if hits.len() == PREVIEW_LIMIT {
+                break;
+            }
+            let hit = if !user && block["type"] == "text" {
+                block["text"].as_str().and_then(|s| excerpt(s, term, None))
+            } else if include_process {
+                tool_hit(block, term)
+            } else {
+                None
+            };
+            if let Some(hit) = hit {
+                if hit.tool.is_none() || !hits.iter().any(|h| h.tool == hit.tool) {
+                    hits.push(hit);
                 }
-                Some("tool_result") if block["is_error"] == true => {
-                    let tool = block["tool_use_id"].as_str();
-                    let content = &block["content"];
-                    if let Some(hit) = content.as_str().and_then(|s| excerpt(s, term, tool)) {
-                        return Some(hit);
-                    }
-                    for part in content.as_array().into_iter().flatten() {
-                        if let Some(hit) =
-                            part["text"].as_str().and_then(|s| excerpt(s, term, tool))
-                        {
-                            return Some(hit);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
     }
-    None
+    hits
 }
 
 // A fast negative check avoids deserializing every large conversation for a rare word.
@@ -115,7 +225,12 @@ pub(super) fn candidate(path: &Path, term: &str) -> io::Result<bool> {
     }
     Ok(false)
 }
-fn search(root: &Path, ids: Vec<String>, term: &str) -> io::Result<HashMap<String, Hit>> {
+fn search(
+    root: &Path,
+    ids: Vec<String>,
+    term: &str,
+    include_process: bool,
+) -> io::Result<HashMap<String, Vec<Hit>>> {
     let mut hits = HashMap::new();
     let wanted: HashSet<_> = ids.into_iter().filter(|s| is_id(s)).collect();
     let mut paths = HashMap::new();
@@ -153,8 +268,9 @@ fn search(root: &Path, ids: Vec<String>, term: &str) -> io::Result<HashMap<Strin
             continue;
         }
         if let Ok(rows) = transcript(&path) {
-            if let Some(hit) = first(&rows, term) {
-                hits.insert(id, hit);
+            let matches = previews(&rows, term, include_process);
+            if !matches.is_empty() {
+                hits.insert(id, matches);
             }
         }
     }
@@ -164,13 +280,14 @@ fn search(root: &Path, ids: Vec<String>, term: &str) -> io::Result<HashMap<Strin
 pub async fn search_messages(
     ids: Vec<String>,
     query: String,
-) -> Result<HashMap<String, Hit>, String> {
+    include_process: Option<bool>,
+) -> Result<HashMap<String, Vec<Hit>>, String> {
     let term = query.trim().to_lowercase();
     if term.is_empty() || term.chars().count() > 512 || ids.len() > 128 {
         return Err("invalid_search".into());
     }
     let root = projects()?;
-    blocking(move || search(&root, ids, &term)).await
+    blocking(move || search(&root, ids, &term, include_process.unwrap_or(false))).await
 }
 
 #[cfg(test)]
@@ -183,15 +300,43 @@ mod tests {
             json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","is_error":true,"content":[{"type":"text","text":"Missing column"}]}]}}),
             json!({"type":"user","isMeta":true,"message":{"content":"never-index"}}),
         ];
-        assert!(first(&rows, "青柠报表")
-            .unwrap()
+        for term in ["青柠报表", "export.ts", "missing column", "never-index"] {
+            assert!(previews(&rows, term, false).is_empty());
+        }
+        assert!(previews(&rows, "青柠报表", true)[0]
             .snippet
             .contains("青柠报表"));
         assert_eq!(
-            first(&rows, "export.ts").unwrap().tool.as_deref(),
+            previews(&rows, "export.ts", true)[0].tool.as_deref(),
             Some("e")
         );
-        assert!(first(&rows, "missing column").is_some());
-        assert!(first(&rows, "never-index").is_none());
+        assert_eq!(
+            previews(&rows, "missing column", true)[0].tool.as_deref(),
+            Some("e")
+        );
+        assert!(previews(&rows, "never-index", true).is_empty());
+    }
+
+    #[test]
+    fn default_previews_follow_real_prompts_and_reports() {
+        let rows = vec![
+            json!({"type":"user","message":{"content":"关键词 用户"}}),
+            json!({"type":"assistant","message":{"content":"关键词 进行中"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"x","input":{"command":"关键词 命令"}}]}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","content":"关键词 工具输出"}]}}),
+            json!({"type":"user","isCompactSummary":true,"message":{"content":"关键词 压缩"}}),
+            json!({"type":"assistant","parent_tool_use_id":"x","message":{"content":"关键词 子线程"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"关键词 答复"}]}}),
+            json!({"type":"user","message":{"content":"<local-command-stdout>关键词 输出</local-command-stdout>"}}),
+            json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","source_uuid":"u","prompt":"关键词 补充"}}),
+            json!({"type":"user","uuid":"u","message":{"content":"关键词 补充"}}),
+            json!({"type":"assistant","message":{"content":"关键词 再答"}}),
+        ];
+        let found = previews(&rows, "关键词", false);
+        let snippets: Vec<_> = found.iter().map(|h| h.snippet.as_str()).collect();
+        assert_eq!(snippets, ["关键词 用户", "关键词 答复", "关键词 补充"]);
+        assert_eq!(previews(&rows, "补充", false).len(), 1);
+        assert!(previews(&rows, "工具输出", true).is_empty());
+        assert!(previews(&rows, "再答", false).len() == 1);
     }
 }

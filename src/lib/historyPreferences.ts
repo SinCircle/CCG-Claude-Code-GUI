@@ -7,6 +7,22 @@ const key = 'cf:historyView'
 export const pinGroup = '@pinned'
 export const archiveGroup = '@archived'
 
+// A narrow window clamps the rendered width, never the saved preference.
+export function historySize(
+  viewport: number,
+  drawer: boolean,
+  normal: number,
+  wide: boolean,
+  search: number,
+) {
+  const max = Math.max(0, Math.min(640, viewport - (drawer ? 48 : 460)))
+  const min = Math.min(244, max)
+  const clamp = (value: number) => Math.round(Math.max(min, Math.min(max, value)))
+  const base = clamp(normal || Math.min(296, viewport * 0.25))
+  const expanded = search || Math.max(base + 96, Math.min(480, viewport * 0.36))
+  return { min, max, width: wide ? clamp(expanded) : base }
+}
+
 export function isSavedSession(id: string) {
   return !!id && !id.startsWith('draft:')
 }

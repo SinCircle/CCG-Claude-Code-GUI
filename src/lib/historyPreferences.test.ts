@@ -3,6 +3,7 @@ import {
   archiveGroup,
   archivedSessions,
   forgetSystemPrompt,
+  historySize,
   pinGroup,
   pinnedSessions,
   readHistory,
@@ -17,6 +18,15 @@ import { historyPage, historyRows, recentProjects } from './historyRows'
 import { search } from './claude'
 
 describe('history sidebar', () => {
+  it('expands for results, keeps the chat usable and restores separate saved widths', () => {
+    expect(historySize(1024, false, 0, false, 0).width).toBe(256)
+    expect(historySize(1024, false, 0, true, 0).width).toBe(369)
+    expect(historySize(1024, false, 285, true, 423).width).toBe(423)
+    expect(historySize(1024, false, 285, false, 423).width).toBe(285)
+    expect(historySize(800, false, 498, true, 510).width).toBe(340)
+    expect(historySize(500, true, 270, true, 546).width).toBe(452)
+    expect(historySize(1920, false, 580, true, 0).width).toBe(640)
+  })
   it('offers the five newest distinct other projects with non-archived sessions', () => {
     const rows = ['D:/A', 'D:/B', 'D:/X', 'd:\\b', 'D:/C', 'D:/D', 'D:/E', 'D:/F', 'D:/G'].map(
       (cwd, i) => ({ id: String(i), cwd, title: cwd, updated: 10 - i }),

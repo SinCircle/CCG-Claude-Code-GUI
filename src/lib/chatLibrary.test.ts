@@ -3,6 +3,7 @@ import {
   chatDetails,
   chatMarkdown,
   findInRows,
+  hitIndex,
   labelSession,
   matchesFilters,
   matchingMetadata,
@@ -74,7 +75,8 @@ describe('local library', () => {
     }
   })
   it('finds tools and actual error output inside a disclosure', () => {
-    const hits = findInRows(rows, 'Export.TS', 'en')
+    expect(findInRows(rows, 'Export.TS', 'en')).toEqual([])
+    const hits = findInRows(rows, 'Export.TS', 'en', true)
     expect(hits.map((r) => r.tool)).toEqual(['e', 'e2'])
     expect(hits[0]).toMatchObject({ key: 2, outer: -1, row: 1 })
     expect(findInRows(rows, '青柠', 'zh')[0].row).toBe(0)
@@ -83,9 +85,27 @@ describe('local library', () => {
         [{ kind: 'group', key: 2, actions: [{ ...test, error: true, output: 'No such file' }] }],
         'such file',
         'en',
+        true,
       )[0].tool,
     ).toBe('t')
-    expect(findInRows(rows, '12 passed', 'en')).toEqual([])
+    expect(findInRows(rows, '12 passed', 'en', true)).toEqual([])
+  })
+  it('defaults to user prompts and reports even on undated, unfolded transcripts', () => {
+    const transcript: TimelineRow[] = [
+      { kind: 'user', key: 1, text: '查找 ①' },
+      { kind: 'assistant', key: 2, text: '查找 临时说明' },
+      { kind: 'group', key: 3, actions: [edit] },
+      { kind: 'assistant', key: 4, text: '查找 ②' },
+      { kind: 'notice', key: 5, text: '查找 内部提示' },
+      { kind: 'user', key: 6, text: '查找 ③' },
+      { kind: 'assistant', key: 7, text: '查找 失败', error: true },
+    ]
+    const results = findInRows(transcript, '查找', 'zh')
+    expect(results.map((h) => h.key)).toEqual([1, 4, 6])
+    expect(hitIndex(results, { term: '查找', index: 1, target: results[2] })).toBe(2)
+    expect(findInRows(transcript, '查找', 'zh', true)).toHaveLength(6)
+    expect(findInRows(rows, 'Fixed.', 'en', false, true)).toEqual([])
+    expect(findInRows([work, ...rows], 'Fixed.', 'en')[0].key).toBe(3)
   })
   it('separates projects, sessions and provisional drafts, including images and side-only drafts', () => {
     const draft = { id: 'draft:1', cwd: 'D:/Alpha', text: '', side: '', files: [] }
