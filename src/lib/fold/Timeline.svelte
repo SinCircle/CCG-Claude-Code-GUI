@@ -331,8 +331,13 @@
     flex: none;
   }
   .timeline > :global(section > .fold-body) {
+    /* Keep the overlay scrollbar's hit area outside the wrap and copy
+       buttons without narrowing the command when the list starts scrolling. */
+    margin-inline-end: -14px;
+    padding-inline-end: 14px;
     overflow-x: hidden;
     overflow-y: auto;
+    scrollbar-gutter: stable;
   }
   .timeline > :global(section > .fold-body.more-above) {
     --fold-top: 12px;

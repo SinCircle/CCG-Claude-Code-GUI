@@ -383,9 +383,19 @@ try {
   await focus(false)
   assert.deepEqual(await titles(), normal)
   await page.evaluate(() => window.fixture.finish())
+  const finished = '✓ Title test'
+  await page.waitForFunction((title) => window.fixture.titles.at(-1) === title, finished)
+  const preview = (value) =>
+    page.evaluate(async (enabled) => {
+      const { notificationPreview } = await import('/src/lib/appPreferences.svelte.ts')
+      notificationPreview.value = enabled
+    }, value)
+  await preview(false)
   await page.waitForFunction(() => window.fixture.titles.at(-1) === '1 session completed')
+  await preview(true)
+  await page.waitForFunction((title) => window.fixture.titles.at(-1) === title, finished)
   await focus(true)
-  assert.deepEqual(await titles(), [...normal, '1 session completed', normal.at(-1)])
+  assert.deepEqual(await titles(), [...normal, finished, '1 session completed', finished, normal.at(-1)])
 
   // A real submitted turn remains active in the parked chat while the new chat is idle.
   await reset()

@@ -5,7 +5,7 @@
   import WrapToggle from './WrapToggle.svelte'
 
   let { command, lang, review = false }: { command: string; lang: Lang; review?: boolean } = $props()
-  let wrap = $state(false)
+  let wrap = $state(true)
 </script>
 
 <div class="command" class:review data-copy-block>

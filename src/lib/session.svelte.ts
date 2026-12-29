@@ -120,6 +120,7 @@ let recycling = $state.raw<{ ids: Set<string>; targets: Set<Workspace>; project:
 // changes. A search, a refresh or a cancelled dialog must never do so.
 let retiring = $state(false)
 let historySeq = 0
+let noticeSequence = 0
 let sequence = 0
 let viewKey = 0
 const connections = new Map<number, Workspace>()
@@ -131,6 +132,7 @@ let parked = $state.raw<Workspace[]>([])
 let exiting = false
 class Workspace {
   notice = $state<SessionNotice>('')
+  noticeOrder = 0
   folderTab = $state(false)
   get waitingForInput() {
     return !!this.approvals.length
@@ -182,6 +184,7 @@ class Workspace {
   }
 
   private notify(event: Exclude<SessionNotice, ''>, answer?: string) {
+    this.noticeOrder = ++noticeSequence
     this.notice = event
     if (!desktop || !this.notifications) return
     const request = this.approvals[0]?.request
@@ -2385,7 +2388,13 @@ class Workspace {
       // complete the conversation, never a task or an empty task snapshot.
       if (this.tasks !== previous && this !== active) this.releaseIdle()
       if (
-        !['task_started', 'task_progress', 'task_notification', 'compact_boundary'].includes(m.subtype)
+        ![
+          'task_started',
+          'task_progress',
+          'task_notification',
+          'compact_boundary',
+          'local_command',
+        ].includes(m.subtype)
       )
         return
       // A snapshot can be the only event linking a later receipt to its tool.
@@ -2478,6 +2487,7 @@ class Workspace {
         (frame?.delta?.type === 'text_delta' && frame.delta.text?.trim()) ||
         (frame?.content_block?.type === 'text' && frame.content_block.text?.trim()) ||
         (m.type === 'assistant' &&
+          m.message?.model !== '<synthetic>' &&
           (typeof content === 'string' ||
             (Array.isArray(content) && content.some((b) => b?.type === 'text'))))
       if (prose && this.pendingWork) {
@@ -2705,7 +2715,7 @@ class Workspace {
 }
 let active = $state.raw(new Workspace())
 const tabs = $derived([active, ...parked])
-const status = $derived(sessionStatus(tabs, navigation.lang))
+const status = $derived(sessionStatus(tabs, navigation.lang, notificationPreview.value))
 export const ui = {
   get retiring() {
     return retiring

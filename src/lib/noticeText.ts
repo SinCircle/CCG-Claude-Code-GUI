@@ -105,6 +105,12 @@ function subject(value: unknown) {
   return text
 }
 
+// The taskbar can expose the title of a different chat. Apply the same
+// redaction as a desktop notification, without consulting its transcript.
+export function noticeTopic(title: string, cwd: string, limit: number) {
+  return clip(subject(title) || subject(fileName(cwd)), limit)
+}
+
 export function noticeText(
   { event, lang, title, cwd, prompt, request, answer, error }: Notice,
   preview = true,

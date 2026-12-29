@@ -23,6 +23,16 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
     'src/lib/conversation/markdown-incremental-render.test.ts\n  echo done'
   const powershell = 'Get-Content -LiteralPath "' + path + '"\n  Write-Output done'
   const source = readFileSync(file, 'utf8')
+    // The shared fixture uses the same instant for every row. A historical
+    // process needs a measurable duration before it can be expanded.
+    .split('\n')
+    .map((line, i) => {
+      if (!line) return line
+      const row = JSON.parse(line)
+      if (row.timestamp) row.timestamp = new Date(Date.parse(row.timestamp) + i * 1000).toISOString()
+      return JSON.stringify(row)
+    })
+    .join('\n')
     .replace('"src/Timeline.svelte"', JSON.stringify(path))
     .replace(
       '"command":"npm run test"',
@@ -143,7 +153,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
     const code = tool.locator(selector)
     const wrap = tool.locator('.wrap-toggle')
     assert.equal(await code.textContent(), expected)
-    assert.equal(await wrap.getAttribute('aria-pressed'), 'false')
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'true')
     const layout = () =>
       code.evaluate((el) => {
         const range = document.createRange()
@@ -156,9 +166,13 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
           page: thread.scrollWidth - thread.clientWidth,
         }
       })
-    const original = await layout()
-    assert.equal(original.lines, 2)
-    assert.ok(original.excess > 0 && original.page <= 1)
+    const wrapped = await layout()
+    assert.ok(wrapped.lines > 2 && wrapped.excess <= 1 && wrapped.page <= 1)
+    await wrap.click()
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'false')
+    const unwrapped = await layout()
+    assert.equal(unwrapped.lines, 2)
+    assert.ok(unwrapped.excess > 0 && unwrapped.page <= 1)
     assert.ok(
       await code.evaluate((el) => {
         el.scrollLeft = el.scrollWidth
@@ -166,11 +180,10 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
       }),
     )
     await wrap.click()
-    const wrapped = await layout()
-    assert.ok(wrapped.lines > 2 && wrapped.excess <= 1 && wrapped.page <= 1)
-    await wrap.click()
+    assert.equal(await wrap.getAttribute('aria-pressed'), 'true')
     assert.equal(await code.textContent(), expected)
-    assert.deepEqual(await layout(), original)
+    assert.deepEqual(await layout(), wrapped)
+    assert.equal(await code.evaluate((el) => el.scrollLeft), 0)
   }
   await verifyCommand(bash, '.command pre', command)
   await bash.evaluate((el) => el.scrollIntoView({ block: 'center' }))

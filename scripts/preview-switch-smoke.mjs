@@ -586,8 +586,23 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await checkToolMotion(header, 'Read', 'coasting')
   assert.match(await header.innerText(), /Read a.md/)
   const title = await header.locator('.label').elementHandle()
+  // Measure the painted centre, not just the fixed-size slot. These offsets
+  // are from the Read loop and the 18px Claude mark, including during scale.
+  const checkAlignment = async () => {
+    const centres = await header.locator('.glyph').evaluate((el) => {
+      const slot = el.getBoundingClientRect()
+      return [...el.querySelectorAll('img, [data-tool="Read"]')].map((node) => {
+        const rect = node.getBoundingClientRect()
+        const centre = node.matches('img') ? 9.35 / 18 : 7.9 / 16
+        return rect.left + rect.width * centre - slot.left
+      })
+    })
+    assert.ok(centres.length && centres.every((x) => Math.abs(x - 9.35) < 0.05), String(centres))
+  }
+  await checkAlignment()
   await send(stream('message_start', { message: { id: 'short' } }), think, delta)
   assert.equal(await mark.count(), 1)
+  await checkAlignment()
   await page.clock.fastForward(500)
   assert.match(await header.innerText(), /Read a.md/)
   await send(stop, stream('message_stop'))
@@ -612,6 +627,7 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.equal(await header.locator('.response-wait').count(), 0)
   assert.match(await header.innerText(), /Reading c.md/)
   assert.equal(await header.locator('.face:not([inert]) [data-tool="Read"]').count(), 1)
+  await checkAlignment()
   // The stream clock is mocked, but the Web Animations outro runs in real time.
   await header.locator('.glyph img').waitFor({ state: 'detached' })
   await send(stream('message_stop'), result('c'))

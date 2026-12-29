@@ -2,7 +2,7 @@
   import { WrapText } from 'lucide-svelte'
   import type { Lang } from './feed'
 
-  let { lang, wrap = $bindable(false) }: { lang: Lang; wrap: boolean } = $props()
+  let { lang, wrap = $bindable() }: { lang: Lang; wrap: boolean } = $props()
   const zh = $derived(lang === 'zh')
 </script>
 

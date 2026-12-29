@@ -42,7 +42,7 @@
     oninspect?: () => void
   } = $props()
   let open = $state(false)
-  let wrap = $state(false)
+  let wrap = $state(true)
   let full = $state(false)
   const zh = $derived(lang === 'zh')
   const backgroundLabel = $derived(zh ? '后台运行中' : 'Running in background')

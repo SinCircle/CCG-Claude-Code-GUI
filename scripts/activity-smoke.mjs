@@ -1146,6 +1146,28 @@ try {
     .locator('.notice')
     .filter({ hasText: /^Context compacted$/ })
     .waitFor()
+  // A local command can arrive just as the preceding answer finishes. It
+  // should look like the compact notice, without replacing that answer.
+  const output = 'Auto-compact window for ccs-claude-deepseek--deepseek-flash set to 300k tokens'
+  await send(
+    { type: 'result', subtype: 'success', result: '' },
+    { type: 'user', timestamp: stamp(0), message: { content: 'Check the build' } },
+    { type: 'assistant', timestamp: stamp(1000), message: { content: [calls[0]] } },
+    { type: 'assistant', timestamp: stamp(5000), message: { content: 'Build passed.' } },
+    { type: 'user', priority: 'next', message: { content: '/autocompact 300k' } },
+    { type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: output }] } },
+    { type: 'result', subtype: 'success', result: output, num_turns: 0, duration_ms: 400000 },
+  )
+  const notice = thread.locator('.notice').filter({ hasText: output })
+  await notice.waitFor()
+  await thread.locator('.process + article .prose').filter({ hasText: 'Build passed.' }).waitFor()
+  assert.equal(await thread.getByText(output, { exact: true }).count(), 1)
+  const style = (el) => [getComputedStyle(el).color, getComputedStyle(el).fontSize]
+  assert.deepEqual(
+    await notice.evaluate(style),
+    await thread.locator('.notice').filter({ hasText: 'Context compacted' }).evaluate(style),
+  )
+  assert.ok(await notice.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
   assert.deepEqual(errors, [])
   console.log('Activity transitions, narrow layout, background wake-up, tool and idle timing passed')
 } finally {

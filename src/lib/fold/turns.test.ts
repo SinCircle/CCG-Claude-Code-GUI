@@ -38,6 +38,90 @@ const synthetic = (text: string) => ({
   message: { model: '<synthetic>', content: [{ type: 'text', text }] },
 })
 
+const command = '/autocompact 300k'
+const receipt = 'Auto-compact window for Sonnet set to 300k tokens'
+
+it('keeps the answer above a local command submitted as a late steer, even before its result', () => {
+  const feed = new Feed()
+  const events = [
+    user('start'),
+    say('checking'),
+    read('a'),
+    done('a'),
+    say('answer'),
+    user(command, true),
+  ].map(archived)
+  expect(summary(feed.display(events, true))).toContain('answer')
+  const acknowledged = [...events, synthetic(receipt)]
+  const completed = [...acknowledged, { ...result(receipt, 400000), num_turns: 0 }]
+  for (const rows of [
+    feed.display(acknowledged, true),
+    feed.display(completed, false),
+    new Feed().display(completed, false),
+  ]) {
+    expect(summary(rows)).toEqual(['start', 'process', 'answer', command, receipt])
+    expect(summary((rows[1] as ProcessRow).rows)).toEqual(['checking', 'group'])
+    expect(rows[2].kind).toBe('assistant')
+    expect(rows[4].kind).toBe('notice')
+  }
+})
+
+it('resolves a queued local command without borrowing its duration or closing active workers', () => {
+  const prior = [
+    user('start'),
+    read('a'),
+    done('a'),
+    say('answer'),
+    { ...result('answer', 18000), ccgContinues: true },
+  ]
+  const feed = new Feed()
+  const live = feed.display(prior, true)
+  const events = [...prior, user(command, true), synthetic(receipt)]
+  const end = { ...result(receipt, 40), num_turns: 0 }
+  feed.display(events, true)
+  const rows = feed.display([...events, end], false)
+  expect(summary(rows)).toEqual(['start', 'process', 'answer', command, receipt])
+  expect(rows[1]).toMatchObject({ duration: 18000 })
+  expect(live[2]).toMatchObject({ pending: 'continuation' })
+  expect(summary(feed.display([...events, { ...end, ccgContinues: true }], true))).toEqual([
+    'start',
+    'group',
+    'answer',
+    command,
+    receipt,
+  ])
+})
+
+it('shows local output once across stream, zero-turn results and both transcript formats', () => {
+  const content = `<local-command-stdout>${receipt}</local-command-stdout>`
+  for (const events of [
+    [synthetic(receipt), result(receipt)],
+    [{ ...result(receipt), num_turns: 0 }],
+    [{ type: 'system', subtype: 'local_command', content }],
+    [{ type: 'system', subtype: 'local_command', content }, synthetic(receipt), result(receipt)],
+    [user(content), result(receipt)],
+  ]) {
+    const rows = new Feed().display(
+      [user(command), ...events, user('next'), say(receipt), result(receipt)],
+      false,
+    )
+    expect(summary(rows)).toEqual([command, receipt, 'next', receipt])
+    expect(rows.map((row) => row.kind)).toEqual(['user', 'notice', 'user', 'assistant'])
+  }
+})
+
+it('never promotes a system receipt over model prose or consumes a real slash skill reply', () => {
+  const rows = new Feed().display(
+    [user('/review'), say('answer'), synthetic(receipt), result('answer')],
+    false,
+  )
+  expect(summary(rows)).toEqual(['/review', 'answer', receipt])
+  expect(rows.at(-1)?.kind).toBe('notice')
+  expect(new Feed().display([user('/review'), result(receipt)], false).at(-1)?.kind).toBe('assistant')
+  const child = { ...synthetic(receipt), parent_tool_use_id: 'tool' }
+  expect(summary(new Feed().display([user(command), child], false))).toEqual([command])
+})
+
 it('moves only the CLI goal receipt to the footer, outside the work fold', () => {
   const feed = new Feed()
   const events: any[] = [user('/goal 完善世界观'), synthetic('Goal set: 完善世界观')]

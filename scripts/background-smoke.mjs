@@ -17,8 +17,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const close = page.locator('header .sys .close')
   const history = page.locator('.history')
   const dots = history.locator('.session .unread-dot')
-  const complete = '1 个会话已完成'
-  const approval = '1 个会话需要操作'
+  const complete = (name) => '✓ ' + name
   const start = await page.evaluate(() => performance.timeOrigin)
   const native = (key) =>
     page.evaluate(
@@ -59,10 +58,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   async function checkRead(title) {
     await checkCaption(title)
     await dots.waitFor({ state: 'detached' })
-    await until(
-      async () => !/个会话(运行中|已完成|需要操作)/.test(await native('title')),
-      'Stale native status',
-    )
+    await until(async () => (await native('title')) === (title || basename(cwd)), 'Stale native status')
     assert.doesNotMatch(await native('title'), / — CCG$/)
   }
   // In the isolated profile the Rust commands emit these events instead of
@@ -162,6 +158,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   }
 
   await input.waitFor()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.keyboard.press('Control+,')
   await page.getByText('简体中文', { exact: true }).click()
   await page.keyboard.press('Escape')
@@ -204,14 +201,14 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await until(async () => !(await native('is_visible')), 'X did not hide the main window')
   assert.equal(await native('title'), basename(cwd), 'Hiding a running task changed the title')
   await until(
-    async () => (await native('title')).includes(complete),
+    async () => (await native('title')) === complete(slowTitle),
     'Task did not finish while hidden',
     30000,
   )
   const slowKey = checkNotice(await checkNotifications(1, true), '已完成', slowTitle, false)
   assert.equal(await native('is_visible'), false, 'Completion should not pop open the window')
   await relaunch()
-  await checkStatus(complete)
+  await checkStatus(complete(slowTitle))
   assert.equal(await slow.locator('.run-icon').count(), 0)
   await slow.locator('.state.done .unread-dot').waitFor()
   assert.equal(await stateX(slow), right)
@@ -277,7 +274,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await checkProjectSlot(false)
   await focusWindow()
   writeFileSync(join(cwd, 'parked-chat-ready'), '')
-  await checkStatus(complete)
+  await checkStatus(complete(parkedTitle))
   await projectSpin.waitFor({ state: 'detached' })
   await folder.locator('.unread-dot').waitFor()
   assert.equal(await native('title'), basename(cwd))
@@ -291,7 +288,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const waitingTitle = 'CCG_TEST 请创建一个示例文件。'
   const waiting = await background(waitingTitle)
   await waiting.locator('.state.attention svg').waitFor()
-  await checkStatus(approval + ' · ' + complete)
+  await checkStatus('! ' + waitingTitle.slice(0, 17) + '… · ✓ ' + parkedTitle.slice(0, 17) + '…')
   assert.equal(await stateX(waiting), right)
   assert.equal((await waiting.locator('.state').innerText()).trim(), '')
   assert.equal(await waiting.locator('.unread-dot').count(), 0, 'Do not duplicate the action icon')
@@ -340,7 +337,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   assert.equal(await foreground(), false)
   assert.equal(await native('title'), minimizedTitle, 'Minimizing a running task changed the title')
   await until(
-    async () => (await native('title')) === complete,
+    async () => (await native('title')) === complete(minimizedTitle),
     'Missing completion while minimized',
     25000,
   )

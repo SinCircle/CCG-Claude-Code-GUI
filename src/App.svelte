@@ -163,7 +163,7 @@
   const name = $derived(basename(project))
   const sessionTitle = $derived(app.title.trim())
   const caption = $derived(sessionTitle || name || (app.view === 'chat' ? t('新会话', 'New chat') : ''))
-  const winTitle = $derived(notice && !ui.foreground ? notice : caption || 'CCG')
+  const winTitle = $derived(notice && !ui.foreground ? ui.status.windowNotice : caption || 'CCG')
   function switchFolder(step: number) {
     const i = folders.indexOf(app)
     const next = folders[(i + step + folders.length) % folders.length]

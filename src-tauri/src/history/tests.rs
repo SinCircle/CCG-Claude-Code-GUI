@@ -427,6 +427,45 @@ fn no_sidechain_or_request_payloads_on_replay() {
 }
 
 #[test]
+fn replay_keeps_only_public_command_output_on_the_selected_branch() {
+    let temp = Temp::new();
+    let path = temp.0.join("log");
+    let rows = [
+        json!({"type":"user","uuid":"root","message":{"content":"question"}}),
+        json!({"type":"assistant","uuid":"answer","parentUuid":"root","message":{"content":"answer"}}),
+        json!({"type":"user","uuid":"cmd","parentUuid":"answer","message":{"content":"/autocompact 300k"}}),
+        json!({"type":"system","subtype":"local_command","uuid":"out","parentUuid":"cmd","content":"<local-command-stdout>Updated</local-command-stdout>","commandRun":{"args":"private"}}),
+        json!({"type":"system","subtype":"local_command","uuid":"stale","parentUuid":"root","content":"<local-command-stdout>private</local-command-stdout>"}),
+    ];
+    let log = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, &log).unwrap();
+    let replay = transcript(&path).unwrap();
+    assert_eq!(replay.len(), 4);
+    assert_eq!(replay[3]["content"], rows[3]["content"]);
+    assert!(!serde_json::to_string(&replay).unwrap().contains("private"));
+
+    let mut log = log;
+    for row in [
+        json!({"type":"system","subtype":"local_command","uuid":"raw","parentUuid":"out","content":"private"}),
+        json!({"type":"system","subtype":"local_command","uuid":"meta","parentUuid":"raw","isMeta":true,"content":"<local-command-stdout>private</local-command-stdout>"}),
+        json!({"type":"user","uuid":"retry","parentUuid":"meta","message":{"content":"/model"}}),
+        json!({"type":"system","subtype":"local_command","uuid":"err","parentUuid":"retry","content":"<local-command-stderr>Oops</local-command-stderr>"}),
+    ] {
+        log.push('\n');
+        log.push_str(&row.to_string());
+    }
+    fs::write(&path, log).unwrap();
+    let replay = transcript(&path).unwrap();
+    assert_eq!(replay.len(), 6);
+    assert_eq!(replay[5]["uuid"], "err");
+    assert!(!serde_json::to_string(&replay).unwrap().contains("private"));
+}
+
+#[test]
 fn goal_replay_follows_the_branch_and_keeps_the_last_check_without_hook_details() {
     let temp = Temp::new();
     let path = temp.0.join("log");

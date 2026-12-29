@@ -606,6 +606,20 @@ fn compact_tail(v: &Value, by_id: &HashMap<&str, usize>) -> Option<usize> {
     resolve(&segment["tailUuid"]).or_else(|| resolve(&segment["tail_uuid"]))
 }
 
+// Local commands can also log raw invocations and internal metadata. Only
+// replay the same stdout/stderr envelopes that the UI accepts from the CLI.
+fn command_output(row: &Value) -> bool {
+    row["type"] == "system"
+        && row["subtype"] == "local_command"
+        && row["isMeta"] != true
+        && row["content"].as_str().is_some_and(|s| {
+            let s = s.trim();
+            (s.starts_with("<local-command-stdout>") && s.ends_with("</local-command-stdout>"))
+                || (s.starts_with("<local-command-stderr>")
+                    && s.ends_with("</local-command-stderr>"))
+        })
+}
+
 // A replay uses the latest leaf, not every row in the append-only file. Rewind
 // creates sibling branches. Parallel tool results are also siblings (each
 // references its own tool call), so following parentUuid alone loses results.
@@ -636,9 +650,9 @@ fn active_branch(rows: &[Value]) -> HashSet<usize> {
             }
             cursor = Some(i);
             previous = cursor;
-        } else if v["type"] == "active_goal" {
-            // A final check can follow other hook records. Only extend the
-            // current branch, never switch to a stale or detached check.
+        } else if v["type"] == "active_goal" || command_output(v) {
+            // A final check or command receipt can follow other records.
+            // Only extend the current branch, never switch to a stale one.
             let mut ancestor = parent;
             while let Some(j) = ancestor {
                 if Some(j) == cursor {
@@ -822,6 +836,7 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
             "system" | "progress" | "attachment" => {
                 if v["attachment"]["type"] != "queued_command" && v["subtype"] != "compact_boundary"
                 {
+                    let output = command_output(&v);
                     if let Some(obj) = v.as_object_mut() {
                         obj.retain(|key, _| {
                             matches!(
@@ -832,7 +847,7 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
                                     | "parentUuid"
                                     | "logicalParentUuid"
                                     | "timestamp"
-                            )
+                            ) || (output && key == "content")
                         });
                     }
                 }
@@ -858,6 +873,7 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
             && (row["type"] == "user"
                 || row["type"] == "assistant"
                 || row["type"] == "active_goal"
+                || command_output(&row)
                 || row["subtype"] == "compact_boundary"
                 || row["attachment"]["type"] == "queued_command")
         {

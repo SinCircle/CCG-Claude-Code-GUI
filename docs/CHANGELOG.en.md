@@ -2,6 +2,13 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.75 Command notices, taskbar titles and word wrap
+
+- Local commands such as `/autocompact` show a single muted notice. The previous reply stays visible even if you send the command as a task finishes or reopen the chat later.
+- The taskbar shows `✓ Chat name` when a background chat finishes. It lists up to two chats, prioritizing those that need attention. Turn off notification previews to show only status and counts.
+- Long commands wrap by default. Use the wrap button to scroll horizontally. Copying preserves the original command. Scrollbars no longer cover the controls in narrow windows.
+- Tool icons stay centered on the Claude icon during transitions, with the same zoom and blur effects.
+
 ## 0.4.74 Tool icons and chart labels
 
 - When a tool finishes, its timer disappears immediately. The status icon slows down smoothly while Claude waits for the next step and stops when the turn ends.

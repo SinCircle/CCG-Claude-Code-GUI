@@ -495,25 +495,45 @@ export class Feed {
     }
   }
 
+  // The CLI emits a synthetic assistant message live and a wrapped local
+  // command on disk. Neither is a new answer, even when sent mid-turn.
+  private commandNotice(text: string, error = false) {
+    text = text.trim()
+    if (!text) return
+    const set = /^Goal set: ([\s\S]+)$/.exec(text)
+    if (set && !error) {
+      this.goal = set[1].trim()
+      this.lastReply = text
+      return
+    }
+    if (!error && /^(Goal cleared: |No goal set\b)/.test(text)) this.goal = ''
+    const i = this.rows.length - 1
+    const last = this.rows[i]
+    if (last?.kind === 'notice' && !last.completion && last.text === text && last.error === error) return
+    if (last?.kind === 'user' && last.steer && last.text.startsWith('/')) {
+      // A local command did not steer the model. Keep it next to its output.
+      this.rows[i] = { ...last, steer: false }
+      this.changed = Math.min(this.changed, i)
+    }
+    this.text('notice', text, undefined, error)
+  }
+
+  private commandOutput(text: string) {
+    const output = text.match(/^<local-command-std(out|err)>([\s\S]*)<\/local-command-std\1>$/)
+    if (!output) return false
+    this.commandNotice(output[2], output[1] === 'err')
+    return true
+  }
+
   private assistant(parent: string, event: any, content: any[]) {
-    // Local stream-json acknowledges /goal with a synthetic assistant block.
-    // Only move the receipt, never a quotation or the model's own prose.
     if (
       event.message.model === '<synthetic>' &&
-      content.length === 1 &&
-      content[0]?.type === 'text' &&
-      typeof content[0].text === 'string' &&
+      content.every((b) => b?.type === 'text' && typeof b.text === 'string') &&
       !this.standaloneAgent &&
       mainTurnEvent(event)
     ) {
-      const text = content[0].text
-      const set = /^Goal set: ([\s\S]+)$/.exec(text)
-      if (set) {
-        this.goal = set[1].trim()
-        this.lastReply = text
-        return
-      }
-      if (/^(Goal cleared: |No goal set\b)/.test(text)) this.goal = ''
+      this.commandNotice(content.map((b) => b.text).join('\n'))
+      return
     }
     const stream = this.streams.get(parent)
     const matches = stream && (!stream.id || !event.message?.id || event.message.id === stream.id)
@@ -580,11 +600,7 @@ export class Feed {
       text.startsWith('This session is being continued from a previous conversation')
     )
       return
-    const stdout = text.match(/^<local-command-std(out|err)>([\s\S]*)<\/local-command-std\1>$/)
-    if (stdout) {
-      if (stdout[2].trim()) this.text('notice', stdout[2], undefined, stdout[1] === 'err')
-      return
-    }
+    if (this.commandOutput(text)) return
     text = commandText(text)
     if (e.isReplay && this.rows.some((r) => r.kind === 'user' && r.text === text)) return
     const queued = e.type === 'attachment'
@@ -705,6 +721,7 @@ export class Feed {
         if (
           typeof e.result === 'string' &&
           e.result.trim() !== this.lastReply.trim() &&
+          !(last?.kind === 'notice' && last.text.trim() === e.result.trim()) &&
           !(
             this.turnEnded &&
             /^(?:Interrupted|已中断|\[Request interrupted by user(?: for tool use)?\])$/.test(
@@ -712,11 +729,36 @@ export class Feed {
             )
           )
         ) {
-          this.prose('', e.result, undefined, e)
+          // A zero-turn slash command may have only a final result.
+          if (
+            e.num_turns === 0 &&
+            last?.kind === 'user' &&
+            last.text.startsWith('/') &&
+            !this.standaloneAgent
+          )
+            this.commandNotice(e.result)
+          else this.prose('', e.result, undefined, e)
         }
         if (this.rows.length) {
           const i = this.rows.length - 1
           const tail = this.rows[i]
+          // A queued slash command kept the preceding answer provisional.
+          // Once the CLI confirms no model turn and no remaining work, fold
+          // the earlier tools using that answer's own completion time.
+          if (tail.kind === 'notice' && e.num_turns === 0 && !e.ccgContinues && !e.ccgPendingWork) {
+            const command = this.rows[i - 1]
+            const reply = this.rows[i - 2]
+            if (
+              command?.kind === 'user' &&
+              command.text.startsWith('/') &&
+              reply?.kind === 'assistant' &&
+              reply.completion &&
+              reply.pending === 'continuation'
+            ) {
+              this.rows[i - 2] = { ...reply, pending: undefined }
+              this.changed = Math.min(this.changed, i - 2)
+            }
+          }
           this.changed = Math.min(this.changed, i)
           this.rows[i] = {
             ...tail,
@@ -819,6 +861,13 @@ export class Feed {
             ...(e.subtype === 'task_notification' && { done: true }),
             ...(e.status === 'failed' && { error: true }),
           })
+        } else if (
+          e.subtype === 'local_command' &&
+          mainTurnEvent(e) &&
+          !e.isMeta &&
+          typeof e.content === 'string'
+        ) {
+          this.commandOutput(e.content.trim())
         } else if (e.subtype === 'compact_boundary' && (this.standaloneAgent || mainTurnEvent(e))) {
           const notice = this.text('notice', 'compact_boundary')
           if ((e.compact_metadata ?? e.compactMetadata)?.trigger === 'manual') {
