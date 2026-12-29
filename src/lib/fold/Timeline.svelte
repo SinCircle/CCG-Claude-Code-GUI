@@ -18,9 +18,14 @@
   import { directTools, disclosureKeys, processLabel, reportingReply } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
+  import { findInRows, type FindRequest } from '../chatLibrary'
+  import { followHit } from './findMessage'
+  import TurnReview from './TurnReview.svelte'
 
   let {
     events,
+    find,
+    findCount = $bindable(0),
     waitingSteers = [],
     queuedInputs,
     runningCommands = [],
@@ -42,6 +47,8 @@
     children,
   }: {
     events: any[]
+    find?: FindRequest
+    findCount?: number
     waitingSteers?: readonly any[]
     queuedInputs?: ReadonlySet<string>
     runningCommands?: readonly Job[]
@@ -82,6 +89,29 @@
     return text
   }
   let opened = $state.raw(new Set<number>())
+  let root: HTMLElement
+  const results = $derived(find?.term.trim() ? findInRows(rows, find.term.trim(), lang) : [])
+  const hasResults = $derived(results.length > 0)
+  $effect(() => {
+    if (!embedded) findCount = results.length
+  })
+  // Reposition only for an explicit search action, not for every streamed token.
+  $effect(() => {
+    const request = find
+    if (!request?.term.trim() || embedded || !hasResults) return
+    return untrack(() => {
+      const hit =
+        (request.target?.tool ? results.find((r) => r.tool === request.target?.tool) : undefined) ??
+        results[request.index % results.length]
+      oninspect?.()
+      if (hit.row < start) omitted = Math.max(0, hit.row - 12)
+      const next = new Set(opened)
+      if (hit.outer != null) next.add(hit.outer)
+      if (hit.tool) next.add(hit.key)
+      opened = next
+      return followHit(root, hit, request.term.trim())
+    })
+  })
   // Avoid parsing an entire archived project's Markdown on resume.
   // Freeze the cutoff as new events come in so reading older turns stays stable.
   let omitted = $state<number | undefined>()
@@ -195,6 +225,7 @@
     {#if row.error}
       {@const retry = row === rows.at(-1) && !editing && !busy ? onretry : undefined}
       <FailureNotice
+        rowKey={row.key}
         {lang}
         text={row.text}
         kind={row.failure}
@@ -205,14 +236,19 @@
             rows.findLastIndex((r) => r.kind === 'user')}
       />
     {:else}
-      <div class="notice" out:foldTurn|global={row.key}>
+      <div class="notice" data-message={row.key} out:foldTurn|global={row.key}>
         {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
       </div>
     {/if}
   {:else}
     {@const userText =
       row.kind === 'user' ? mentions(row.text, true, row.images?.length, row.imageNames) : undefined}
-    <article class:user={row.kind === 'user'} class:error={row.error} out:foldTurn|global={row.key}>
+    <article
+      data-message={row.key}
+      class:user={row.kind === 'user'}
+      class:error={row.error}
+      out:foldTurn|global={row.key}
+    >
       {#if row.kind === 'user'}
         {#if row.images?.length}
           <ImageStrip files={row.images} names={row.imageNames} paths={row.imagePaths} {lang} />
@@ -251,7 +287,7 @@
   {/if}
 {/snippet}
 
-<div class="timeline" class:embedded use:foldTargets={() => folded}>
+<div class="timeline" bind:this={root} class:embedded use:foldTargets={() => folded}>
   {#if start}
     <button type="button" class="earlier" onclick={showEarlier}>
       {zh ? '加载更早的消息' : 'Show earlier messages'}
@@ -280,6 +316,16 @@
           <span class="label ellipsis">{label}</span>
           <span class="arrow"><ChevronDown size={13} /></span>
         </button>
+        {#if !embedded}<TurnReview
+            {row}
+            {lang}
+            {cwd}
+            {open}
+            onopen={() => {
+              if (open) toggle(row.key)
+              oninspect?.()
+            }}
+          />{/if}
         {#if open}
           {@const tools = directTools(row)}
           <div class="fold-body process-body" class:direct={!!tools} use:localScroll transition:disclose>
@@ -305,6 +351,20 @@
 {@render footer?.(goal)}
 
 <style>
+  .timeline :global(.find-target) {
+    box-shadow: -3px 0 color-mix(in srgb, #d8a42d 80%, transparent);
+  }
+  .timeline :global(.tool.find-target) {
+    box-shadow: none;
+  }
+  .timeline :global(.tool.find-target .tool-row) {
+    background: color-mix(in srgb, #d8a42d 10%, transparent);
+    border-radius: 6px;
+  }
+  :global(::highlight(ccg-message)) {
+    background: color-mix(in srgb, #ecb52e 45%, transparent);
+    color: inherit;
+  }
   .timeline {
     display: flex;
     flex-direction: column;
@@ -329,6 +389,25 @@
   }
   .timeline > :global(section > .summary) {
     flex: none;
+  }
+  /* On narrow split panes keep the full duration above the review actions. */
+  @container (width >= 320px) {
+    .timeline > .process:has(> :global(.review-tools)) {
+      display: grid;
+      /* A long path inside the full-width process body must not size the header. */
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+  }
+  /* The chevron slot doubles as the gap between adjacent disclosures. */
+  .process > .summary:has(+ :global(.review-tools)),
+  .process > :global(.review-tools > .fold-toggle) {
+    align-self: start;
+    gap: 0;
+    padding-inline-end: 2px;
+  }
+  .process > .process-body {
+    grid-column: 1/-1;
   }
   .timeline > :global(section > .fold-body) {
     /* Keep the overlay scrollbar's hit area outside the wrap and copy

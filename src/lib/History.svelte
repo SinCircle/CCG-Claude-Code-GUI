@@ -13,6 +13,7 @@
     SquarePen,
     RotateCw,
     ArrowLeft,
+    ListFilter,
   } from 'lucide-svelte'
   import Segmented from './Segmented.svelte'
   import RunIcon from './RunIcon.svelte'
@@ -25,7 +26,9 @@
   const app = $derived(ui.app)
   import { historyRows, historyPage } from './historyRows'
   import { dragSession } from './sessionDrag'
-  import { basename, search, type Session } from './claude'
+  import { basename, type Session } from './claude'
+  import { invoke } from '@tauri-apps/api/core'
+  import { chatDetails, matchingMetadata, matchesFilters, findInRows, type TextHit } from './chatLibrary'
   import {
     archiveGroup,
     archivedSessions,
@@ -59,7 +62,70 @@
   export function focusSearch(select = false) {
     sidebar.focusSearch(select)
   }
-  const items = $derived(query.trim() ? search(app.sessions, query) : app.sessions)
+  const term = $derived(query.trim())
+  const emptyFilters = () => ({ project: '', since: '', until: '', tag: '' })
+  let filters = $state(emptyFilters())
+  let filtering = $state(false)
+  const filtered = $derived(!!(filters.tag || filters.since || filters.until || filters.project))
+  const projectsList = $derived([...new Set(app.sessions.map((s) => s.cwd))].filter(Boolean))
+  const tags = $derived(
+    [...new Set(app.sessions.flatMap((s) => chatDetails.get(s.id)?.tags || []))].sort(),
+  )
+  const candidates = $derived(
+    filtered ? app.sessions.filter((s) => matchesFilters(s, filters)) : app.sessions,
+  )
+  const matches = $derived(term ? matchingMetadata(candidates, term) : new Set<string>())
+  let hits = $state.raw(new Map<string, TextHit>())
+  let searching = $state(false)
+  let incomplete = $state(false)
+  const items = $derived(
+    term ? candidates.filter((s) => matches.has(s.id) || hits.has(s.id)) : candidates,
+  )
+  $effect(() => {
+    const needle = term,
+      sessions = candidates
+    hits = new Map()
+    searching = !!needle
+    incomplete = false
+    if (!needle) return
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      const found = new Map<string, TextHit>()
+      try {
+        const { Feed } = await import('./fold/feed')
+        if (cancelled) return
+        const available = new Set(sessions.map((s) => s.id))
+        for (const w of ui.tabs) {
+          if (!available.has(w.rowId) || !w.events.length) continue
+          const hit = findInRows(new Feed().display(w.events, w.busy), needle, w.lang)[0]
+          if (hit) found.set(w.rowId, hit)
+          available.delete(w.rowId)
+        }
+        if (found.size) hits = new Map(found)
+        const ids = [...available].filter(isSavedSession)
+        // Surface recent hits first and stop issuing reads as soon as the query changes.
+        for (let start = 0; start < ids.length && !cancelled;) {
+          const batch = ids.slice(start, start + (start ? 96 : 16))
+          const page = await invoke<Record<string, TextHit>>('search_messages', {
+            query: needle,
+            ids: batch,
+          })
+          if (cancelled) return
+          for (const [id, hit] of Object.entries(page)) found.set(id, hit)
+          if (Object.keys(page).length) hits = new Map(found)
+          start += batch.length
+        }
+      } catch {
+        if (!cancelled) incomplete = true
+      } finally {
+        if (!cancelled) searching = false
+      }
+    }, 190)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  })
   $effect.pre(() => {
     if (!ui.retiring || !list) return
     const move = trackReorder(list)
@@ -174,8 +240,14 @@
     return { destroy: () => observer.disconnect() }
   }
   async function choose(s: Session) {
+    const hit = hits.get(s.id),
+      needle = term
     await app.choose(s)
     cursor = ''
+    if (hit && needle && ui.app.isCurrent(s.id)) {
+      ui.app.find = { term: needle, index: 0, target: hit }
+      return
+    }
     await tick()
     document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
   }
@@ -205,6 +277,13 @@
   }
 </script>
 
+{#snippet highlight(text: string)}
+  {@const start = term ? text.toLowerCase().indexOf(term.toLowerCase()) : -1}
+  {#if start < 0}{text}{:else}{text.slice(0, start)}<mark>
+      {text.slice(start, start + term.length)}
+    </mark>{text.slice(start + term.length)}{/if}
+{/snippet}
+
 {#snippet spinner(label: string)}
   <span class="state running">
     <RunIcon state="running" {label} />
@@ -224,13 +303,31 @@
   >
     <button
       class="main"
+      class:matched={!!hits.get(s.id)}
       data-session-id={s.id}
       onpointerdown={(event) => dragSession(event, s)}
       aria-current={app.isCurrent(s.id) ? 'page' : undefined}
       title={s.title + '\n' + s.cwd}
       onclick={() => choose(s)}
     >
-      <span class="ellipsis">{s.title || t('未命名会话', 'Untitled')}</span>
+      <span class="row-text">
+        <span class="ellipsis">{@render highlight(s.title || t('未命名会话', 'Untitled'))}</span>
+        {#if hits.get(s.id)}<span class="snippet">
+            {@render highlight(hits.get(s.id)!.snippet)}
+          </span>{/if}
+      </span>
+      {#if chatDetails.get(s.id)?.tags.length && !hits.get(s.id)}
+        {@const labels = chatDetails.get(s.id)!.tags}
+        {@const visible =
+          labels.find(
+            (tag) => term && tag.toLowerCase().includes(term.toLowerCase().replace(/^#/, '')),
+          ) ||
+          filters.tag ||
+          labels[0]}
+        <span class="chat-tag ellipsis" title={labels.join(' · ')}>
+          {@render highlight('#' + visible)}
+        </span>
+      {/if}
       {#if removing}
         {@render spinner(t('正在移到回收站', 'Moving to Recycle Bin'))}
       {:else if state === 'running'}
@@ -371,6 +468,16 @@
       onchange={changeMode}
     />
     <button
+      class="filter-toggle"
+      class:enabled={filtered || filtering}
+      aria-expanded={filtering}
+      title={t('筛选会话', 'Filter chats')}
+      aria-label={t('筛选会话', 'Filter chats')}
+      onclick={() => (filtering = !filtering)}
+    >
+      <ListFilter size={15} />
+    </button>
+    <button
       title={t('刷新', 'Refresh')}
       aria-disabled={app.historyLoading}
       onclick={() => !app.historyLoading && app.refresh()}
@@ -378,6 +485,41 @@
       <RotateCw size={14} />
     </button>
   </div>
+  {#if filtering}
+    <div class="chat-filters">
+      <select
+        bind:value={filters.project}
+        title={filters.project}
+        aria-label={t('筛选项目', 'Filter project')}
+      >
+        <option value="">{t('全部项目', 'All projects')}</option>
+        {#each projectsList as path}<option value={path}>{basename(path)} · {path}</option>{/each}
+      </select>
+      <select bind:value={filters.tag} aria-label={t('筛选标签', 'Filter tags')}>
+        <option value="">{t('全部标签', 'All tags')}</option>
+        {#each tags as tag}<option value={tag}>#{tag}</option>{/each}
+      </select>
+      <label>
+        {t('更新自', 'From')}<input type="date" max={filters.until} bind:value={filters.since} />
+      </label>
+      <label>
+        {t('更新至', 'Until')}<input type="date" min={filters.since} bind:value={filters.until} />
+      </label>
+      {#if filtered}<button
+          onclick={() => {
+            filters = emptyFilters()
+            resetList()
+          }}
+        >
+          {t('清除筛选', 'Clear filters')}
+        </button>{/if}
+    </div>
+  {/if}
+  {#if incomplete || searching}<div class="search-status" role="status">
+      {incomplete
+        ? t('部分正文未能检索', 'Some messages could not be searched')
+        : t('正在搜索正文…', 'Searching messages…')}
+    </div>{/if}
   {#if app.scope}
     <button
       class="scope"
@@ -438,11 +580,11 @@
         {/if}
       </div>
     {/if}
-    {#if !items.length}
+    {#if !items.length && !searching}
       <div class="empty" class:wait={app.historyLoading} in:disclose={!ui.retiring}>
         {app.historyLoading
           ? t('正在读取…', 'Loading…')
-          : query
+          : query || filtered
             ? t('没有匹配的会话', 'No matching chats')
             : t('暂无会话', 'No chats yet')}
       </div>
@@ -461,6 +603,77 @@
 </Sidebar>
 
 <style>
+  .heading .filter-toggle {
+    margin-left: auto;
+  }
+  .heading .enabled {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .chat-filters,
+  .search-status {
+    margin: 0 14px 8px;
+    display: grid;
+    gap: 6px;
+    color: var(--muted);
+    font: 12px var(--sans);
+    min-width: 0;
+  }
+  .chat-filters :is(input, select) {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 4px 6px;
+    font: inherit;
+    color: var(--ink);
+    min-width: 0;
+    width: 100%;
+  }
+  .chat-filters label {
+    display: grid;
+    grid-template-columns: 46px 1fr;
+    align-items: center;
+  }
+  .row-text {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .row-text .ellipsis {
+    display: block;
+  }
+  .main.matched {
+    height: auto;
+    min-height: var(--row-height);
+    padding-block: 6px;
+  }
+  .session:has(.matched) {
+    height: auto;
+  }
+  .snippet {
+    font: 12px/17px var(--sans);
+    color: var(--muted);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  mark {
+    background: color-mix(in srgb, #e5ae2a 35%, transparent);
+    color: inherit;
+    border-radius: 2px;
+  }
+  .chat-tag {
+    flex: none;
+    max-width: 37%;
+    font-size: 11px;
+    color: var(--muted);
+  }
   footer {
     margin: 0 11px;
     padding: 7px 0 10px;
@@ -571,8 +784,16 @@
     &.project .state:last-child {
       opacity: 0;
     }
-    &.session:has(.row-action) .ellipsis {
-      margin-right: var(--status-width);
+    /* Make room for the button once. A snippet starts below the button, so
+       its line breaks must not change on hover or keyboard focus. */
+    &.session:has(.row-action) .main {
+      &.matched .ellipsis,
+      &:not(.matched) > :last-child:not(.state) {
+        margin-right: var(--status-width);
+      }
+      &:not(.matched) > .state {
+        margin-left: var(--status-width);
+      }
     }
   }
   .session:has(.state) .row-action {

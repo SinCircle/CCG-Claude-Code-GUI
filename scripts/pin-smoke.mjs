@@ -23,6 +23,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
   const old = '整理 examples 项目的文档'
 
   await page.locator('.composer textarea').waitFor()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.keyboard.press('Control+k')
   await row(current).waitFor()
   assert.equal(await section.count(), 0)

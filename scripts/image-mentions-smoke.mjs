@@ -96,16 +96,22 @@ await desktopSmoke(async ({ page, screenshot }) => {
       ids,
     )
     assert.ok(
-      await references.evaluateAll((nodes) =>
-        nodes.every((el) => {
+      await references.evaluateAll((nodes) => {
+        // WebView2 rounds a 1px border to physical pixels at fractional scaling.
+        const ruler = document.createElement('span')
+        ruler.style.cssText = 'position:absolute;border-bottom:1px solid transparent'
+        document.body.append(ruler)
+        const onePixel = getComputedStyle(ruler).borderBottomWidth
+        ruler.remove()
+        return nodes.every((el) => {
           const style = getComputedStyle(el.querySelector('.reference-label'))
           return (
             el.classList.contains('file-link') &&
             style.borderBottomStyle === 'solid' &&
-            style.borderBottomWidth === '1px'
+            style.borderBottomWidth === onePixel
           )
-        }),
-      ),
+        })
+      }),
     )
     assert.ok(
       await cards.evaluateAll((nodes) =>
@@ -167,10 +173,10 @@ await desktopSmoke(async ({ page, screenshot }) => {
           ?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
     )
   await input.waitFor()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.keyboard.press('Control+,')
   await page.getByText('简体中文', { exact: true }).click()
   await page.keyboard.press('Escape')
-  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.mouse.move(2, 2)
   await input.fill('请对比和的构图。')
   await pasteBefore('和', sizes[0], 1)

@@ -4,6 +4,21 @@ use std::{fs, path::PathBuf};
 struct Temp(PathBuf);
 
 #[test]
+fn markdown_export_preserves_other_extensions_and_roundtrips_unicode() {
+    let dir = Temp::new();
+    let original = dir.0.join("chat.jsonl");
+    fs::write(&original, "original").unwrap();
+    assert!(files::save_markdown(&original, "# Wrong").is_err());
+    assert_eq!(fs::read_to_string(&original).unwrap(), "original");
+    let target = dir.0.join("青柠报表.md");
+    let export = "# 青柠报表\n\n## Claude\n\nDone\n";
+    files::save_markdown(&target, export).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), export);
+    files::save_markdown(&target, "# Updated").unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "# Updated");
+}
+
+#[test]
 fn stylesheet_exports_keep_their_own_limit_and_never_replace_an_implicit_name() {
     let dir = Temp::new();
     let short = dir.0.join("fog.css");

@@ -6,6 +6,7 @@
 
   let {
     text,
+    rowKey,
     kind = '',
     lang,
     onretry,
@@ -13,6 +14,7 @@
     worked = false,
   }: {
     text: string
+    rowKey?: number
     kind?: string
     lang: Lang
     onretry?: () => void
@@ -36,7 +38,7 @@
   })
 </script>
 
-<div class="notice error" data-copy-block>
+<div class="notice error" data-message={rowKey} data-copy-block>
   <div class="heading">
     <CircleAlert size={15} aria-hidden="true" />
     <div class="reason" role="status">

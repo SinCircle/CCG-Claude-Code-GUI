@@ -312,6 +312,28 @@ pub fn export_style(app: tauri::AppHandle, css: String) -> Result<bool, String> 
     Ok(true)
 }
 
+#[tauri::command(async)]
+pub fn export_chat(app: tauri::AppHandle, title: String, markdown: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let label: String = title
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -_".contains(*c))
+        .take(64)
+        .collect();
+    let Some(file) = app
+        .dialog()
+        .file()
+        .set_file_name(format!("CCG - {}.md", label.trim()))
+        .add_filter("Markdown", &["md"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|_| "invalid_path")?;
+    files::save_markdown(&path, &markdown)?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn delete_prompt_file(key: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {

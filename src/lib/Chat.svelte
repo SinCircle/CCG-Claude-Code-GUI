@@ -2,9 +2,17 @@
   import { promptLabel } from './mentions'
   import { chatWidth, messageSize } from './appPreferences.svelte'
   import { onMount, tick } from 'svelte'
-  import { ArrowDown, X } from 'lucide-svelte'
+  import { ArrowDown, ChevronUp, ChevronDown, Search, X } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
+  function moveMatch(by: number) {
+    if (!app.find || !app.findCount) return
+    app.find = { term: app.find.term, index: (app.find.index + by + app.findCount) % app.findCount }
+  }
+  function stopFind() {
+    app.find = undefined
+    document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
+  }
   import ActivityBar from './ActivityBar.svelte'
   import Composer from './Composer.svelte'
   import { dockSwap, disclose, leaveStatus, surface } from './motion'
@@ -176,6 +184,50 @@
   style:--width={chatWidth.value + 'px'}
   style:--message-size={messageSize.value + 'px'}
 >
+  {#if app.find}
+    <div class="find-chat" role="search">
+      <Search size={14} />
+      <input
+        value={app.find.term}
+        placeholder={t('查找当前会话', 'Find in chat')}
+        aria-label={t('查找当前会话', 'Find in chat')}
+        oninput={(e) => (app.find = { term: e.currentTarget.value, index: 0 })}
+        onkeydown={(e) => {
+          if (e.isComposing) return
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            moveMatch(e.shiftKey ? -1 : 1)
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            stopFind()
+          }
+        }}
+      />
+      <span aria-live="polite">
+        {app.findCount
+          ? (app.find.index % app.findCount) + 1 + ' / ' + app.findCount
+          : app.find.term
+            ? '0'
+            : ''}
+      </span>
+      <button
+        aria-label={t('上一条', 'Previous match')}
+        disabled={!app.findCount}
+        onclick={() => moveMatch(-1)}
+      >
+        <ChevronUp size={15} />
+      </button>
+      <button
+        aria-label={t('下一条', 'Next match')}
+        disabled={!app.findCount}
+        onclick={() => moveMatch(1)}
+      >
+        <ChevronDown size={15} />
+      </button>
+      <button aria-label={t('关闭查找', 'Close search')} onclick={stopFind}><X size={15} /></button>
+    </div>
+  {/if}
   <div bind:this={feed} class="scroll" class:pinned class:fadedBottom onscroll={edges}>
     <div class="content" bind:this={content}>
       <!-- Replacing the first prompt can temporarily leave a started chat empty. -->
@@ -183,6 +235,8 @@
         <div class="thread">
           {#await getTimeline() then component}{@const Timeline = component.default}<Timeline
               cwd={app.cwd}
+              find={app.find}
+              bind:findCount={app.findCount}
               shortcuts={!app.panel && !app.sideExpanded}
               oninspect={() => {
                 pinned = false
@@ -285,6 +339,36 @@
 </div>
 
 <style>
+  .find-chat {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font: 12px var(--sans);
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    padding: 4px 6px 4px 10px;
+    border-radius: 11px;
+    margin: 3px 16px 6px auto;
+    width: min(calc(100% - 32px), 360px);
+  }
+  .find-chat input {
+    flex: 1;
+    min-width: 0;
+    font: 13px var(--sans);
+    color: var(--ink);
+    border: none;
+    background: none;
+    outline: none;
+  }
+  .find-chat button {
+    width: 23px;
+    height: 23px;
+    border-radius: 6px;
+  }
+  .find-chat button:hover {
+    background: var(--hover);
+  }
   .surface {
     position: relative;
     flex: 1;

@@ -6,6 +6,7 @@
     ArchiveRestore,
     ExternalLink,
     FileText,
+    Download,
     ClipboardPaste,
     CodeXml,
     Copy,
@@ -28,6 +29,9 @@
     Undo2,
   } from 'lucide-svelte'
   import { ui, t } from './session.svelte'
+  import ChatDetails from './ChatDetails.svelte'
+  import type { Session } from './claude'
+  let editingChat = $state.raw<Session>()
   import {
     archivedSessions,
     isSavedSession,
@@ -314,6 +318,14 @@
             () => setPinned(session.id, !pinned),
           )
         }
+        if (saved && session) {
+          add('organize', Pencil, t('重命名与标签…', 'Rename and tag…'), () => {
+            editingChat = session
+          })
+          add('export', Download, t('导出为 Markdown…', 'Export Markdown…'), () =>
+            app.exportChat(session),
+          )
+        }
         add('copy-title', Copy, t('复制标题', 'Copy title'), write(title), '', !title)
       }
       if (cwd) {
@@ -478,6 +490,8 @@
     return () => controller.abort()
   })
 </script>
+
+{#if editingChat}<ChatDetails session={editingChat} close={() => (editingChat = undefined)} />{/if}
 
 {#if popup}
   {#key popup}

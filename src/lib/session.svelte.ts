@@ -1,6 +1,7 @@
 import { kernel } from './kernel.svelte'
 import { onboarding, type InstructionChat } from './onboarding.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
+import { chatDetails, labelSession, setDetails, chatMarkdown, type FindRequest } from './chatLibrary'
 import {
   archivedSessions,
   isSavedSession,
@@ -9,7 +10,19 @@ import {
   setArchived,
   setPinned,
 } from './historyPreferences'
-import { promptLabel } from './mentions'
+import { mentions, promptLabel } from './mentions'
+import {
+  draftKey,
+  draftSessions,
+  flushDrafts,
+  lastDraft,
+  loadDrafts,
+  readDraft,
+  rememberActive,
+  sameFiles,
+  storeDraft,
+  type Draft,
+} from './drafts'
 import { forgetImageNames, imageNames, imagePaths, rememberImageNames } from './imageNames'
 import { documentAction, mediaKind, type Preview } from './documentTypes'
 import { DocumentTab } from './documentTab.svelte'
@@ -63,6 +76,7 @@ import {
   messageFor,
   takeAnswered,
   newId,
+  basename,
   respond,
   type Session,
   type Model,
@@ -115,6 +129,7 @@ const navigation = $state({
   scope: '',
 })
 let savedSessions = $state.raw<Session[]>([])
+const librarySessions = $derived(savedSessions.map(labelSession))
 let recycling = $state.raw<{ ids: Set<string>; targets: Set<Workspace>; project: string }>()
 // Only the render that commits a successful removal should animate pagination
 // changes. A search, a refresh or a cancelled dialog must never do so.
@@ -129,6 +144,8 @@ const connections = new Map<number, Workspace>()
 type ModelSelection = { model: string; effort: string }
 const projectModels = new Map<string, ModelSelection>()
 let parked = $state.raw<Workspace[]>([])
+let restored = $state.raw<Session[]>([])
+let draftsReady = $state(false)
 let exiting = false
 class Workspace {
   notice = $state<SessionNotice>('')
@@ -256,23 +273,25 @@ class Workspace {
           !(await confirm(
             kernel.installing
               ? t(
-                  'Claude Code 正在安装。退出会中断安装和当前任务，并丢弃草稿。仍要退出吗？',
-                  'Quitting will interrupt installation and active tasks and discard drafts. Quit CCG?',
+                  'Claude Code 正在安装。退出会中断安装和当前任务。仍要退出吗？',
+                  'Quitting will interrupt installation and active tasks. Quit CCG?',
                 )
               : kernel.updating
                 ? t(
-                    'Claude Code 正在更新。退出将中断更新和当前任务，并丢弃草稿。仍要退出吗？',
-                    'Quitting will interrupt the Claude Code update and active tasks and discard drafts. Quit CCG?',
+                    'Claude Code 正在更新。退出将中断更新和当前任务。仍要退出吗？',
+                    'Quitting will interrupt the Claude Code update and active tasks. Quit CCG?',
                   )
                 : t(
-                    '完全退出将停止运行中的任务并丢弃未发送的草稿。仍要退出吗？',
-                    'Quitting stops active tasks and discards unsent drafts. Quit CCG?',
+                    '退出会停止当前任务并清空发送队列。输入框草稿保存在本机。仍要退出吗？',
+                    'Quitting stops active tasks and clears the send queue. Drafts stay on this device. Quit CCG?',
                   ),
             { title: 'CCG' },
           ))
         )
           return
       }
+      await tick()
+      await flushDrafts()
       await win.destroy()
     } finally {
       exiting = false
@@ -323,6 +342,24 @@ class Workspace {
   booting = $state(true)
   cwd = $state('')
   title = $state('')
+  find = $state.raw<FindRequest>()
+  findCount = $state(0)
+  organize(s: Session, name: string, tags: string[]) {
+    const original = savedSessions.find((row) => row.id === s.id)
+    if (!original) return
+    const title = name.trim() === original.title ? undefined : name.trim()
+    setDetails(s.id, { title, tags })
+    for (const w of [active, ...parked]) if (w.id === s.id) w.title = title || original.title
+  }
+  async exportChat(s: Session) {
+    const tab = [active, ...parked].find((w) => w.rowId === s.id)
+    const [{ Feed }, events] = await Promise.all([
+      import('./fold/feed'),
+      tab?.events.length ? tab.events : invoke<any[]>('read_session', { id: s.id }),
+    ])
+    const markdown = chatMarkdown(s, new Feed().display(events, !!tab?.busy), this.lang)
+    await invoke('export_chat', { title: s.title, markdown })
+  }
   private titleSeed = ''
   private naming = false
   id = $state('')
@@ -332,21 +369,25 @@ class Workspace {
       .split(/[\r\n]/, 1)[0]
       .slice(0, 140)
     if (!title || !this.id) return
-    this.title = title
+    this.title = chatDetails.get(this.id)?.title || title
     const saved = savedSessions.find((s) => s.id === this.id)
     if (saved && (!saved.named || saved.title !== title)) {
       savedSessions = savedSessions.map((s) => (s === saved ? { ...s, title, named: true } : s))
     }
   }
   private async nameFirstTurn() {
-    if (!this.id || !this.titleSeed || this.naming) return
+    if (!this.id || !this.titleSeed || this.naming || chatDetails.get(this.id)?.title) return
     const description = this.titleSeed
     const { id, generation, title } = this
     this.titleSeed = ''
     if (!autoTitle.value) return
     this.naming = true
     const valid = () =>
-      autoTitle.value && id === this.id && generation === this.generation && this.title === title
+      autoTitle.value &&
+      !chatDetails.get(id)?.title &&
+      id === this.id &&
+      generation === this.generation &&
+      this.title === title
     try {
       // Ask the same CLI to name the session without inserting a chat turn.
       const result = await this.control({ subtype: 'generate_session_title', description })
@@ -371,7 +412,7 @@ class Workspace {
     }
   }
   get allSessions() {
-    return savedSessions
+    return librarySessions
   }
   private updated = $state(Date.now())
   get lastActivity() {
@@ -380,6 +421,78 @@ class Workspace {
   // The editor stays live. Only publish its label to history when leaving the
   // workspace or committing an action, never on each composition event.
   private historyDraft = $state('')
+  private draftSlot = 'draft:' + newId()
+  private lastStored?: Draft
+  private get draftId() {
+    return this.started && this.id ? this.id : this.draftSlot
+  }
+  persistInput() {
+    if (!draftsReady || this.view !== 'chat' || !this.cwd) return
+    const { text, files } = this.editing?.previous ?? this.draft
+    const d: Draft = {
+      cwd: this.cwd,
+      id: this.draftId,
+      text,
+      files: files.map((f) => ({ ...f })),
+      side: this.sideDraft,
+    }
+    const old = this.lastStored
+    const key = draftKey(d.cwd, d.id)
+    const hasInput = !!(d.text || d.side || d.files.length)
+    const failed = () =>
+      this.fail(
+        t('草稿未能保存，请检查本机可用空间。', 'Could not save the draft. Check available storage.'),
+      )
+    try {
+      if (this === active) {
+        try {
+          rememberActive(hasInput ? key : '')
+        } catch {
+          failed()
+        }
+      }
+      if (!hasInput && !old) return
+      // Clear storage immediately. publishDraft updates the row at the next
+      // switch or send, so selecting and replacing all text doesn't move it.
+      const previous = old ? draftKey(old.cwd, old.id) : ''
+      const changed = !old || !sameFiles(d.files, old.files)
+      if (old && previous === key && !changed && old.text === d.text && old.side === d.side) return
+      void storeDraft(d, this.started ? this.title : '', previous, changed)?.catch(failed)
+      this.lastStored = hasInput ? d : undefined
+    } catch {
+      failed()
+    }
+  }
+  private async restoreInput(s: Session) {
+    const draft = await readDraft(s.cwd, s.id)
+    if (!draft) return
+    if (!isSavedSession(s.id)) this.draftSlot = s.id
+    this.draft = { text: draft.text, files: draft.files }
+    this.sideDraft = draft.side
+    if (draft.side && !draft.text && !draft.files.length) this.side = 'question'
+    this.publishDraft()
+    const paths = [
+      ...new Set(
+        [...mentions(draft.text).parts.map((p) => p.path), ...draft.files.map((f) => f.path)].filter(
+          (p): p is string => !!p,
+        ),
+      ),
+    ]
+    if (paths.length) {
+      const missing = await invoke<string[]>('missing_draft_paths', { cwd: s.cwd, paths }).catch(
+        () => paths,
+      )
+      if (missing.length) {
+        for (const file of this.draft.files)
+          if (file.path && file.data && missing.includes(file.path)) delete file.path
+        this.fail(
+          t('草稿中的路径已失效或无法核实，请检查后发送。', 'Check these draft paths before sending.') +
+            ' ' +
+            missing.map(basename).slice(0, 3).join(', '),
+        )
+      }
+    }
+  }
   private publishDraft() {
     this.historyDraft = (
       promptLabel(this.draft.text, this.draft.files).trim() ||
@@ -388,7 +501,7 @@ class Workspace {
     ).slice(0, 72)
   }
   get rowId() {
-    return this.id || 'draft:' + this.key
+    return this.id || this.draftSlot
   }
   // The first init replaces a draft ID with the CLI session ID. Keep its
   // history row mounted, including any hover, focus or open context menu.
@@ -408,7 +521,7 @@ class Workspace {
   }
   sessionState(id: string): '' | 'review' | 'running' | 'draft' | 'done' | 'check' {
     const w = [this, ...parked].find((w) => w.rowId === id)
-    if (!w) return ''
+    if (!w) return restored.some((s) => s.id === id) ? 'draft' : ''
     if (w.waitingForInput) return 'review'
     if (w.notice === 'action' || w.sessionError) return 'check'
     if (w.running) return 'running'
@@ -429,7 +542,8 @@ class Workspace {
         updated: w.updated,
         title: w.title || w.historyDraft || t('新会话', 'New chat'),
       }))
-    const list = [...savedSessions]
+    const list = [...librarySessions]
+    for (const row of restored) if (!isSavedSession(row.id)) list.push(row)
     for (const row of local) {
       const index = list.findIndex((s) => s.id === row.id)
       if (index < 0) list.push(row)
@@ -914,6 +1028,12 @@ class Workspace {
       if (e.key === 'cf:lang' && (e.newValue === 'zh' || e.newValue === 'en')) this.lang = e.newValue
     })
     const launchArgs = invoke<Launch>('launch_args')
+    const drafts = loadDrafts()
+      .then(() => {
+        restored = draftSessions()
+        draftsReady = true
+      })
+      .catch(() => this.fail(t('无法读取本机草稿。', 'Local drafts are unavailable.')))
     void invoke<string>('default_workspace', { create: false })
       .then((path) => (navigation.workspace = path || ''))
       .catch(() => {})
@@ -962,6 +1082,7 @@ class Workspace {
     })
     const launch = await launchArgs
     const chat = await welcome
+    await drafts
     if (!chat && launch.mode !== 'continue' && !launch.id) this.booting = false
     if (!chat || launch.mode !== 'global') await this.openLaunch(launch, true)
     if (chat) await active.enter(chat.cwd, chat)
@@ -971,6 +1092,24 @@ class Workspace {
   }
   async openLaunch(launch: Launch, startup = false) {
     const saved = startup ? load('historyVisible') : ''
+    const last =
+      startup && draftsReady && !launch.id && (launch.mode === 'new' || launch.mode === 'global')
+        ? lastDraft()
+        : undefined
+    if (last && (launch.mode === 'global' || normalize(last.cwd) === normalize(launch.cwd))) {
+      await this.refresh()
+      const row = this.indexedSessions.find(
+        (s) => s.id === last.id && normalize(s.cwd) === normalize(last.cwd),
+      )
+      if (row && (await invoke<boolean>('is_project_folder', { path: row.cwd }).catch(() => false))) {
+        await this.enter(row.cwd, row)
+        if (active !== this) {
+          active.folderTab = launch.mode === 'new'
+          active.historyOpen = saved === '1' && !historyIsDrawer(innerWidth)
+          return
+        }
+      }
+    }
     if (launch.mode === 'new' && saved === '1' && !historyIsDrawer(innerWidth)) this.history()
     if (launch.mode === 'new') {
       const key = normalize(launch.cwd)
@@ -1017,7 +1156,7 @@ class Workspace {
         })
         for (const w of [active, ...parked]) {
           const row = savedSessions.find((s) => s.id === w.id)
-          if (row?.named) w.title = row.title
+          if (row?.named || (row && chatDetails.get(row.id)?.title)) w.title = labelSession(row).title
         }
       }
     } catch (e) {
@@ -1137,7 +1276,12 @@ class Workspace {
         .filter((s) => (id === undefined || id === s.id) && normalize(s.cwd) === key)
         .map((s) => s.id),
     )
-    if (!ids.size || [...ids].some((value) => !isSavedSession(value))) return
+    if (
+      !ids.size ||
+      [...ids].some((value) => !isSavedSession(value)) ||
+      restored.some((s) => ids.has(s.id) || (!id && normalize(s.cwd) === key))
+    )
+      return
     const targets = new Set<Workspace>()
     for (const tab of tabs) {
       if (ids.has(tab.forkSource)) return
@@ -1214,6 +1358,11 @@ class Workspace {
       for (const id of ids) {
         setArchived(id, false)
         setPinned(id, false)
+        try {
+          setDetails(id)
+        } catch {
+          /* The underlying chat has already been removed. */
+        }
         saveSystemPrompts(id, [])
       }
       const removed = (tab: Workspace) => ids.has(tab.id) || (ids.size === count && targets.has(tab))
@@ -1303,16 +1452,19 @@ class Workspace {
         opening = next
         next.booting = false
         next.initChat(cwd, previous, same ? undefined : projectModels.get(project))
-        next.id = next.initialId = s?.id || ''
+        const saved = s && isSavedSession(s.id) ? s : undefined
+        next.id = next.initialId = saved?.id || ''
         next.promptKeys = readSystemPrompts(next.id)
         next.updated = s?.updated ?? Date.now()
-        next.title = s?.title || ''
+        next.title = saved?.title || ''
         next.key = ++viewKey
         // Overlap the CLI handshake with history I/O and loading the renderer.
         // The old workspace stays visible until the transcript is ready.
+        if (s && draftsReady) await next.restoreInput(s)
+        if (seq !== this.launchSeq || active !== this) return
         if (prompt) next.draft.text = prompt
         else next.prepare()
-        if (s) {
+        if (s && saved) {
           const [events] = await Promise.all([
             invoke<any[]>('read_session', { id: s.id }),
             import('./fold/Timeline.svelte'),
@@ -1353,6 +1505,7 @@ class Workspace {
       for (const tab of this.documents) tab.takePreview()
       if (this.panel === 'settings') this.panel = ''
       active = next
+      if (s && restored.length) restored = restored.filter((row) => row.id !== s.id)
       opening = undefined
       // Explicit navigation acknowledges the selected tab even when WebView2
       // has not yet delivered the native focus event after tray activation.

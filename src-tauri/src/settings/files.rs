@@ -153,6 +153,9 @@ fn read_limited(path: &Path, limit: usize) -> Result<Option<String>, String> {
 }
 
 pub(super) fn recycle(path: &Path) -> Result<(), String> {
+    recycle_checked(path, None)
+}
+pub(crate) fn recycle_checked(path: &Path, expected: Option<&str>) -> Result<(), String> {
     let path = local(path)?;
     let root = path.ancestors().last().ok_or(INVALID)?;
     if unsafe { GetDriveTypeW(HSTRING::from(root.as_os_str()).as_ptr()) } != DRIVE_FIXED {
@@ -160,6 +163,9 @@ pub(super) fn recycle(path: &Path) -> Result<(), String> {
     }
     let _lock = lock_dirs(path.parent().ok_or(INVALID)?, false)?.ok_or("not_found")?;
     let _file = open(&path)?.ok_or("not_found")?;
+    if expected.is_some() && read(&path)?.as_deref() != expected {
+        return Err("conflict".into());
+    }
     crate::history::recycle_files(&[path]).map_err(|_| "recycle_failed".into())
 }
 
@@ -170,6 +176,17 @@ pub(crate) fn write(path: &Path, original: Option<&str>, content: &str) -> Resul
 // A portable stylesheet may contain one 8 MiB image encoded as Base64.
 // Keep the smaller limit on Claude configuration and workspace files.
 pub(super) const STYLE_LIMIT: usize = 12 * 1024 * 1024;
+pub(super) fn save_markdown(path: &Path, markdown: &str) -> Result<(), String> {
+    const LIMIT: usize = 32 * 1024 * 1024;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    {
+        return Err("invalid_path".into());
+    }
+    let original = read_limited(path, LIMIT)?;
+    write_limited(path, original.as_deref(), markdown, LIMIT)
+}
 pub(super) fn save_style(path: &Path, css: &str) -> Result<(), String> {
     let name = path.file_name().and_then(|s| s.to_str()).ok_or(INVALID)?;
     if !name.to_ascii_lowercase().ends_with(".ccg.css") {

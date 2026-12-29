@@ -175,7 +175,12 @@
   {/if}
 {/snippet}
 
-<div class="tool" data-tool-name={item.name} style:margin-left={Math.min(item.depth, 5) * 15 + 'px'}>
+<div
+  class="tool"
+  data-call={item.toolUseId}
+  data-tool-name={item.name}
+  style:margin-left={Math.min(item.depth, 5) * 15 + 'px'}
+>
   {#if !compact}
     <div class="tool-row" data-copy-block>
       <button

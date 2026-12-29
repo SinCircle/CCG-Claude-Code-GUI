@@ -43,6 +43,10 @@ CCG 是免安装的 Windows x64 客户端，运行需要 Microsoft Edge WebView2
 
 </details>
 
+## 0.4.76 本轮改动、全文搜索与草稿恢复
+
+点击「本轮改动」按文件查看差异、引用代码行或撤销改动。用 `Ctrl+K` 跨会话搜索正文、文件名和报错，用 `Ctrl+F` 查找当前会话。重启后可继续编辑主对话和侧聊草稿。右击会话可重命名、添加标签或导出 Markdown。
+
 ## 0.4.75 系统提示、任务栏通知与命令换行
 
 `/autocompact` 等本地命令的回执以灰色小字显示，上一条回复保留在正文中。后台会话完成时，任务栏标题显示 `✓ 会话名`。长命令默认自动换行。修复 Claude 思考图标收缩时的停顿，切换工具图标时保持居中。
@@ -102,7 +106,8 @@ CCG 是免安装的 Windows x64 客户端，运行需要 Microsoft Edge WebView2
 | <kbd>Esc</kbd> | 关闭当前菜单、拒绝待审批请求或中断任务 |
 | 连按两次 <kbd>Esc</kbd> | 空闲且输入框为空时打开回退菜单 |
 | <kbd>Ctrl</kbd> + <kbd>O</kbd> | 展开或收起工具记录 |
-| <kbd>Ctrl</kbd> + <kbd>K</kbd> | 搜索会话 |
+| <kbd>Ctrl</kbd> + <kbd>K</kbd> | 搜索会话、正文、文件名与工具错误 |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd> | 查找当前会话，包括尚未显示的历史 |
 | <kbd>Ctrl</kbd> + <kbd>N</kbd> | 新建会话 |
 | <kbd>Ctrl</kbd> + <kbd>H</kbd> | 显示或隐藏历史侧栏 |
 | <kbd>Ctrl</kbd> + <kbd>,</kbd> | 打开设置 |

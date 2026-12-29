@@ -95,6 +95,22 @@ fn is_project_folder(path: &str) -> bool {
     project_folder(path).is_ok()
 }
 
+#[tauri::command(async)]
+fn missing_draft_paths(cwd: String, paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, path)| {
+            let full = std::path::Path::new(&cwd).join(&path);
+            (i >= 128
+                || !full.is_absolute()
+                || crate::documents::resolve(&cwd, &path).is_err()
+                || !full.exists())
+            .then_some(path)
+        })
+        .collect()
+}
+
 #[test]
 fn project_drop_requires_an_existing_absolute_directory() {
     let root = env!("CARGO_MANIFEST_DIR");
@@ -214,6 +230,9 @@ fn main() {
             history::usage::claude_usage,
             history::assigned_title,
             history::read_session,
+            history::search::search_messages,
+            history::review::review_changes,
+            history::review::undo_change,
             history::session_reference,
             history::recycle_session,
             history::recycle_project,
@@ -236,6 +255,7 @@ fn main() {
             settings::save_claude_file,
             settings::import_prompt_file,
             settings::export_style,
+            settings::export_chat,
             settings::delete_prompt_file,
             history::project_files,
             bridge::start_cli,
@@ -266,6 +286,7 @@ fn main() {
             documents::reveal_document,
             explorer_menu::set_explorer_menu,
             is_project_folder,
+            missing_draft_paths,
             explore,
             image_data,
             native::native_start,

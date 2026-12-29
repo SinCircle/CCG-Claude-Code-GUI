@@ -2,6 +2,13 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.76 Turn review, full-text search and draft recovery
+
+- Open Changes next to the elapsed time to review edits by file, see line counts and quote a line in a follow-up. Undo checks the edit history and current file first. Incomplete records or conflicts leave the file untouched. Open detected test runs to inspect the original output.
+- Search messages, file names and errors across chats with `Ctrl+K`. Filter by project, date or tag and select a match to jump to the message. `Ctrl+F` also finds earlier messages that have yet to load in the current chat.
+- Main and side chat drafts, including pasted images, stay on this device and reappear after a restart. Sending or clearing a draft removes it. Restoring a draft never sends it.
+- Right-click a chat to rename it, add tags or export Markdown. Custom names take precedence over automatic titles and leave the original history intact.
+
 ## 0.4.75 Command notices, taskbar titles and word wrap
 
 - Local commands such as `/autocompact` show a single muted notice. The previous reply stays visible even if you send the command as a task finishes or reopen the chat later.

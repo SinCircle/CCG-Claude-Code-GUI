@@ -189,6 +189,21 @@ async function nextBlock(messages) {
           m.role === 'assistant' &&
           m.content?.some?.((block) => block.type === 'tool_use' && block.name === name),
       )
+  if (gui && request.includes('CCG_REVIEW_CASE')) {
+    const file_path = join(cwd, 'export.ts')
+    const calls = turns
+      .slice(0, i)
+      .flatMap((m) => m.content?.filter?.((b) => b.type === 'tool_use') || [])
+    const steps = [
+      ['Read', { file_path }],
+      ['Edit', { file_path, old_string: 'initial', new_string: 'middle' }],
+      ['Edit', { file_path, old_string: 'middle', new_string: 'final' }],
+      ['Write', { file_path: join(cwd, 'added.ts'), content: 'export const added = true\n' }],
+    ]
+    const next = steps[calls.length]
+    if (next) return { type: 'tool_use', id: 'toolu_' + randomUUID(), name: next[0], input: next[1] }
+    return { type: 'text', text: '青柠报表已经更新。' }
+  }
   if (gui && request.includes('CCG_READ_IDLE_TEST')) {
     if (!called('Read')) {
       return {

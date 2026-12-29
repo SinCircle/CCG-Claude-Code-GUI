@@ -70,6 +70,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
   }
 
   await input.waitFor()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   await page.keyboard.press('Control+,')
   await page.getByText('简体中文', { exact: true }).click()
   await page.keyboard.press('Escape')

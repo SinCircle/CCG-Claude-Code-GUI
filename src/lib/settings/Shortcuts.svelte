@@ -6,6 +6,7 @@
       rows: [
         [t('新会话', 'New chat'), 'Ctrl N'],
         [t('搜索会话', 'Search chats'), 'Ctrl K'],
+        [t('查找当前会话', 'Find in chat'), 'Ctrl F'],
         [t('会话历史', 'Chat history'), 'Ctrl H'],
         [t('打开侧聊或收起右栏', 'Open side chat or close panel'), 'Ctrl B'],
         [t('设置', 'Settings'), 'Ctrl ,'],

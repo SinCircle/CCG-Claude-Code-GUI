@@ -26,6 +26,9 @@
   import { ui, t, desktop, historyIsDrawer } from './lib/session.svelte'
   import { kernel } from './lib/kernel.svelte'
   const app = $derived(ui.app)
+  $effect(() => {
+    for (const tab of ui.tabs) tab.persistInput()
+  })
   const firstRun = desktop && onboarding.firstRun ? onboarding.start() : undefined
   let configuring = $state(false)
   let welcome = $state.raw<ReturnType<typeof Welcome>>()
@@ -303,6 +306,24 @@
       return
     }
     if (e.shiftKey) return
+    if (
+      k === 'f' &&
+      app.view === 'chat' &&
+      !app.sideExpanded &&
+      !app.editing &&
+      !document.querySelector('dialog[open]') &&
+      !(e.target as Element)?.closest?.('.side-panel, .document-view')
+    ) {
+      e.preventDefault()
+      if (drawer) void closeHistory()
+      app.find = { term: app.find?.term ?? '', index: app.find?.index ?? 0 }
+      void tick().then(() => {
+        const input = document.querySelector<HTMLInputElement>('.find-chat input')
+        input?.focus()
+        input?.select()
+      })
+      return
+    }
     if (k === 'b' && app.view === 'chat') {
       e.preventDefault()
       toggleSide()

@@ -250,10 +250,30 @@ try {
     await history.locator('.pinned .main').filter({ hasText: recent[1] }).waitFor()
     assert.equal(await mode('projects').getAttribute('aria-pressed'), 'true')
     assert.equal(await folder(alpha).getAttribute('aria-expanded'), 'false')
+    const page = history.page()
+    await history.locator('.pinned .main').filter({ hasText: recent[1] }).click()
+    await page.locator('.composer textarea').fill('draft across restarts')
+    await page.keyboard.press('Control+b')
+    await page.locator('.side-chat textarea').fill('side draft across restarts')
+    await sleep(180)
   }, true)
-  console.log(
-    'PASS: shared pins, history mode, pinned and project section collapse survived full restarts.',
-  )
+  await launch(async ({ history }) => {
+    const page = history.page()
+    const input = page.locator('.composer textarea')
+    await input.waitFor()
+    assert.equal(await input.inputValue(), 'draft across restarts')
+    const side = page.locator('.side-chat textarea')
+    if (!(await side.isVisible())) await page.keyboard.press('Control+b')
+    assert.equal(await side.inputValue(), 'side draft across restarts')
+    assert.equal(
+      await page.locator('.thread .prompt').filter({ hasText: 'draft across restarts' }).count(),
+      0,
+    )
+    await side.fill('')
+    await input.fill('')
+    await sleep(180)
+  })
+  console.log('PASS: pins, history layout, main and side drafts survived full restarts.')
 } finally {
   assert.equal(dirname(root), temp)
   assert.ok(basename(root).startsWith('ccg-history-restart-'))

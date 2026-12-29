@@ -56,11 +56,12 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
       const frames = []
       const start = performance.now()
       let reversed = false
+      const processBody = () => button.parentElement.querySelector(':scope > .process-body')
       button.click()
       do {
         await new Promise(requestAnimationFrame)
         const ms = performance.now() - start
-        const body = button.nextElementSibling
+        const body = processBody()
         const height = body?.getBoundingClientRect().height || 0
         const duration = body
           ?.getAnimations()
@@ -72,7 +73,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
           reversed = true
         }
       } while (performance.now() - start < 360)
-      return { frames, open: button.getAttribute('aria-expanded'), mounted: !!button.nextElementSibling }
+      return { frames, open: button.getAttribute('aria-expanded'), mounted: !!processBody() }
     }, reverse)
   }
   await page.emulateMedia({ reducedMotion: 'no-preference' })

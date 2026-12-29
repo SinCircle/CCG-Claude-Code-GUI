@@ -35,6 +35,8 @@ npm run desktop
 - `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-explorer-menu.ps1` 在内存中模拟资源管理器菜单注册和恢复。
 - `powershell.exe -NoProfile -File scripts/test-cli-install.ps1` 离线验证安装流程、发布者签名和校验失败处理。
 - `node scripts/reference-smoke.mjs` 在无头 Edge 中检查文件图标、选文引用、会话拖放与消息回放。
+- `node scripts/library-smoke.mjs` 覆盖本地检索、早期消息定位、项目日期筛选、重命名与标签、置顶和归档。`node scripts/draft-smoke.mjs` 验证主聊、侧聊及图片草稿，`node scripts/history-restart.mjs` 复用临时配置跨进程测试。
+- `node scripts/turn-review-smoke.mjs` 在隔离项目中通过回环模型执行两次编辑和一次新建，检查差异合并、行号引用、外部冲突和按文件撤销。上述桌面脚本均可将测试程序路径作为第一个参数。
 - `node scripts/source-preview-smoke.mjs` 检查带行号的文件引用、文本高亮、自动换行和长文件预览。
 - `node scripts/project-removal-smoke.mjs` 用模拟会话检查单条和整组删除、草稿保护、回收失败、分页补位、项目换位及删除后快速切换，不会操作系统回收站。
 - `node scripts/copy-smoke.mjs` 在无头 Edge 中使用内存剪贴板检查图片、PDF 画布、选文、命令、长输出和报错信息的右键复制。

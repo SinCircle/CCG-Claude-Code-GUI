@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 mod recycle;
+pub mod review;
+pub mod search;
 pub mod usage;
 mod workflow;
 pub(crate) use recycle::recycle_files;
@@ -734,12 +736,19 @@ fn limit_tool(v: &mut Value) {
 }
 
 pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
+    transcript_for(path, None)
+}
+
+// Original file contents are only needed when an explicit review is opened.
+// Keep them out of ordinary replay, search, and the renderer's session cache.
+fn transcript_for(path: &Path, calls: Option<&HashSet<String>>) -> io::Result<Vec<Value>> {
     let mut reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
     let mut rows = Vec::new();
     let mut cost_state = Value::Null;
     let mut rewound_to = None;
     let mut line = Vec::new();
     let mut incomplete = false;
+    let mut review_budget = 16 * 1024 * 1024usize;
     loop {
         line.clear();
         let n = Read::by_ref(&mut reader)
@@ -779,7 +788,15 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
             }
             "user" | "assistant" => {
                 rewound_to = None;
+                let selected = calls.is_some_and(|ids| {
+                    v["message"]["content"].as_array().is_some_and(|parts| {
+                        parts
+                            .iter()
+                            .any(|b| b["tool_use_id"].as_str().is_some_and(|s| ids.contains(s)))
+                    })
+                });
                 if let Some(obj) = v.as_object_mut() {
+                    obj.remove("ccg_receipt");
                     if let Some(result) = obj.remove("toolUseResult") {
                         if let Some(agent) = result["agentId"].as_str() {
                             obj.insert("agentId".into(), Value::String(agent.to_owned()));
@@ -787,6 +804,13 @@ pub(crate) fn transcript(path: &Path) -> io::Result<Vec<Value>> {
                         if obj["type"] == "user" {
                             if let Some(receipt) = workflow::receipt(&result) {
                                 obj.insert("tool_use_result".into(), receipt);
+                            }
+                            if selected
+                                && result["filePath"].is_string()
+                                && line.len() <= review_budget
+                            {
+                                review_budget -= line.len();
+                                obj.insert("ccg_receipt".into(), result);
                             }
                         }
                     }
