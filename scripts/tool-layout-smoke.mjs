@@ -130,9 +130,15 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
     assert.equal(await tool.locator('.tool-row .copy button').count(), 0)
     assert.equal(await tool.locator('.data header button').count(), 1)
     await tool.locator('.body').evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
-    const arrow = await tool.locator('.line > .arrow').boundingBox()
-    const icon = await tool.locator('.line > .icon').boundingBox()
-    const action = await tool.locator('.line').boundingBox()
+    // The transcript can still be scrolling. Measure the whole row in one frame.
+    const [arrow, icon, action] = await tool
+      .locator('.line')
+      .evaluate((row) =>
+        [row.querySelector(':scope > .arrow'), row.querySelector(':scope > .icon'), row].map((el) =>
+          el.getBoundingClientRect().toJSON(),
+        ),
+      )
+    assert.ok(arrow.width > 0 && icon.width > 0)
     assert.ok(arrow.x >= action.x && arrow.x + arrow.width <= icon.x)
     assert.ok(Math.abs(arrow.y - icon.y) < 0.5)
   }
