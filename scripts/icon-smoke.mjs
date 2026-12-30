@@ -362,7 +362,11 @@ try {
             mask(document.querySelector('article svg[data-tool="' + name + '"][data-ms="' + ms + '"]'))
           const start = at(0)
           const seams = [1800, 3600, 5400].map((ms) => diff(start, at(ms)))
-          return { name, seams, motion: diff(at(1800), at(2400)) }
+          // WebFetch advances one entire chevron every 600 ms. Check its
+          // half-step as well as the seam between successive chevrons.
+          if (name === 'WebFetch' && diff(at(1800), at(2400)) !== 0)
+            throw Error('WebFetch changed spacing between arrows')
+          return { name, seams, motion: diff(at(1800), at(name === 'WebFetch' ? 2100 : 2400)) }
         })
         const coverage = masks('Retry').map((mask) => {
           const sectors = new Set()
@@ -389,8 +393,15 @@ try {
   const contacts = await sheet(audit, [...labels.keys()], cycle, true)
   console.log('Ink in outer 0.5 CSS px (ms:pixel count)', contacts)
   await audit.close()
-  await page.setViewportSize({ width: 826, height: 490 })
-  const { coverage, difference, loops } = await sheet(page, focus, [...cycle, 1800, 2400, 3600, 5400])
+  await page.setViewportSize({ width: 870, height: 490 })
+  const { coverage, difference, loops } = await sheet(page, focus, [
+    ...cycle,
+    1800,
+    2100,
+    2400,
+    3600,
+    5400,
+  ])
   console.log('Retry ring sectors', coverage, 'Terminal pixel differences', difference)
   assert.ok(
     coverage.every((n) => n >= 16),

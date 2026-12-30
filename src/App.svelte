@@ -4,7 +4,7 @@
   import { listen } from '@tauri-apps/api/event'
   import { traySessions } from './lib/sessionStatus'
   import { trackReferenceSelection } from './lib/ReferenceIcon.svelte'
-  import { fileDrops } from './lib/fileDrop'
+  import { fileDrops, fileDrags } from './lib/fileDrop'
   import { appUpdate } from './lib/appUpdate.svelte'
   import { dailyUpdates } from './lib/dailyUpdates.svelte'
   import { onboarding } from './lib/onboarding.svelte'
@@ -206,6 +206,7 @@
     void tick().then(() => sidebar?.focusSearch(true))
   }
   onMount(trackReferenceSelection)
+  onMount(() => (desktop ? fileDrags() : undefined))
   onMount(loadAppearance)
   onMount(() => {
     const stopUpdates = desktop

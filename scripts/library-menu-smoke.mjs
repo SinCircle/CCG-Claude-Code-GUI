@@ -12,7 +12,8 @@ try {
   await server.listen()
   browser = await chromium.launch({ channel: 'msedge', headless: true })
   const page = await browser.newPage({
-    reducedMotion: 'reduce',
+    reducedMotion: 'no-preference',
+    deviceScaleFactor: 1.5,
     locale: 'en-US',
     viewport: { width: 870, height: 680 },
   })
@@ -87,6 +88,34 @@ try {
     await app.refresh()
   })
   const item = page.locator('.history .main[data-session-id="session-77"]')
+  // Sample both ends of the popup from first paint, including the first
+  // time its icons are mounted and a later opening at a different anchor.
+  for (const anchor of [item, page.locator('.composer textarea'), item]) {
+    await page.evaluate(() => {
+      window.iconFrames = []
+      const sample = () => {
+        const icons = document.querySelectorAll('.context-menu svg')
+        if (icons.length) {
+          window.iconFrames.push(
+            [icons[0], icons[icons.length - 1]].flatMap((icon) => {
+              const { x, y, width, height } = icon.getBoundingClientRect()
+              return [x, y, width, height]
+            }),
+          )
+        }
+        if (window.iconFrames.length < 24) requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    })
+    await anchor.click({ button: 'right' })
+    await page.waitForFunction(() => window.iconFrames.length === 24)
+    const frames = await page.evaluate(() => window.iconFrames)
+    assert.ok(frames[0][2] > 0)
+    for (const frame of frames) assert.deepEqual(frame, frames[0])
+    await page.keyboard.press('Escape')
+    await page.locator('.context-menu').waitFor({ state: 'detached' })
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await item.click({ button: 'right' })
   await page.locator('[data-action="export"]').click()
   await page.waitForFunction(() => !!window.saved)
@@ -113,11 +142,18 @@ try {
   assert.ok(closed[0] >= 12 && closed[0] <= 18)
   assert.equal(closed[0], closed[1])
   assert.equal(closed[2], 0)
+  assert.equal(await page.locator('.review-tools .arrow').count(), 0)
+  assert.equal(await page.locator('.process > button.review-tools').count(), 1)
   await test.click()
-  await page.locator('.test-result pre').filter({ hasText: '12 passed' }).waitFor()
+  await page.locator('#view-review .test-result pre').filter({ hasText: '12 passed' }).waitFor()
+  assert.equal(await page.locator('.thread .review-panel').count(), 0)
+  await page.locator('.review-toggle').click()
+  assert.equal(await page.locator('#tab-review').count(), 1)
   assert.deepEqual(await spacing(), closed)
   assert.equal(await test.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
   await page.locator('.process > .summary').click()
+  assert.equal(await page.locator('#view-review .test-result').isVisible(), true)
+  await page.locator('[data-close="review"]').click()
   await page.locator('.test-result').waitFor({ state: 'detached' })
   console.log('English Markdown payload, real menu and command evidence OK')
 } finally {

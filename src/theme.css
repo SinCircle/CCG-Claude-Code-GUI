@@ -238,11 +238,49 @@ kbd {
 .reference-icon[data-selected] {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
-/* Keep WebView2's Fluent overlay and system visibility preferences. Custom
-   scrollbar pseudo-elements would replace it with a space-taking scrollbar.
-   A stable gutter only takes effect on runtimes with classic scrollbars. */
-:where(.scroll, .log, .data, .floating, .mirror, textarea, [role='listbox'], [role='menu']) {
+/* Reserve the same gutter before and after a pane starts overflowing. */
+:where(
+  .scroll,
+  .log,
+  .data,
+  .floating,
+  .mirror,
+  textarea,
+  [role='listbox'],
+  [role='menu'],
+  .sidebar .items,
+  .changes:not(.compact),
+  .pie
+) {
   scrollbar-gutter: stable;
+}
+/* Fluent overlay expands over the last line on hover, even at native "thin".
+   Keep a fixed hit area and only change the ink. Leave forced colours native. */
+@media (forced-colors: none) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-clip: padding-box;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    min-height: 28px;
+    min-width: 28px;
+  }
+  :is(:hover, :focus-visible)::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--muted) 42%, transparent);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--muted) 65%, transparent);
+  }
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--muted);
+  }
 }
 /* Process, tool-group and thought headers use the same baseline and hit area. */
 .timeline .summary {

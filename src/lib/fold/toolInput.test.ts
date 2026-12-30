@@ -148,7 +148,7 @@ describe('tool visibility', () => {
     expect(body).toContain('data-tool="Read"')
     expect(body).not.toMatch(/class="[^"]*tool-icon[^"]*active/)
     expect(body).not.toMatch(/Working|Thinking|private|Reading/)
-    for (const status of ['Waiting for you', 'Retrying · Rate limit']) {
+    for (const status of ['Waiting for you', 'Retrying 1 Rate limited']) {
       expect(activity(status)).toContain(status)
       expect(activity(status)).not.toContain('Read a.ts')
     }
@@ -273,7 +273,10 @@ describe('tool visibility', () => {
             }
       const body = show(name, input)
       expect(body).not.toContain(path)
-      expect(body).toContain('after')
+      const code = [...body.matchAll(/<code\b[^>]*>(.*?)<\/code>/gs)].map((m) =>
+        m[1].replace(/<[^>]+>/g, ''),
+      )
+      expect(code).toEqual(name === 'Edit' || name === 'MultiEdit' ? ['before', 'after'] : ['after'])
       expect(show(name, input, true)).toContain(path)
     },
   )

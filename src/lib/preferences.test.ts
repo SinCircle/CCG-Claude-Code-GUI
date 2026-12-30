@@ -84,15 +84,16 @@ describe('last selected permission', () => {
 describe('retry reason', () => {
   it('explains CLI error statuses and connection failures', () => {
     expect(retryReason({ attempt: 2, error_status: 529, error: 'api_error' }, 'zh')).toBe(
-      '正在重试 · 2 · 529 服务过载',
+      '正在重试 2 529 服务过载',
     )
-    expect(retryReason({ attempt: 1, error: 'rate_limit' }, 'en')).toBe('Retrying · 1 · Rate limited')
-    expect(retryReason({ error: 'ECONNRESET' }, 'zh')).toContain('网络连接异常')
+    expect(retryReason({ attempt: 2, error_status: 502 }, 'en')).toBe('Retrying 2 502 Bad gateway')
+    expect(retryReason({ attempt: 1, error: 'rate_limit' }, 'en')).toBe('Retrying 1 Rate limited')
+    expect(retryReason({ error: 'ECONNRESET' }, 'zh')).toBe('正在重试 网络连接异常')
   })
   it('does not show a fabricated cause or sensitive free-form diagnostics', () => {
-    expect(retryReason({ attempt: 3, error: 'unknown' }, 'en')).toBe('Retrying · 3')
+    expect(retryReason({ attempt: 3, error: 'unknown' }, 'en')).toBe('Retrying 3')
     expect(retryReason({ attempt: 3, error: { message: 'Detailed message: secret' } }, 'en')).toBe(
-      'Retrying · 3',
+      'Retrying 3',
     )
   })
 })

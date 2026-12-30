@@ -2,7 +2,7 @@
   import { basename } from './claude'
   import { tick } from 'svelte'
   import { panelSlide } from './motion'
-  import { Maximize2, Minimize2, MessageCirclePlus, X } from 'lucide-svelte'
+  import { FlaskConical, Maximize2, Minimize2, MessageCirclePlus, X } from 'lucide-svelte'
   import FileIcon from './FileIcon.svelte'
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import { ui, t, type SideTab } from './session.svelte'
@@ -10,7 +10,8 @@
   import { DocumentTab, documentFolders } from './documentTab.svelte'
   import Choice from './settings/Choice.svelte'
   const app = $derived(ui.app)
-  const labels = $derived(tabLabels())
+  const testsOnly = $derived(!!app.review && !app.review.fallback.length)
+  const labels = $derived(tabLabels(testsOnly))
   const folders = $derived(documentFolders(app.documents))
   const tabId = (tab: SideTab) => (typeof tab === 'string' ? tab : tab.id)
   const name = (tab: SideTab) => (typeof tab === 'string' ? labels[tab] : basename(tab.path))
@@ -221,6 +222,8 @@
                 <span class="symbol" class:unread>
                   {#if tab instanceof DocumentTab}
                     <FileIcon path={tab.path} />
+                  {:else if tab === 'review' && testsOnly}
+                    <FlaskConical size={14} />
                   {:else}
                     {@const Icon =
                       tab === 'tasks' && app.taskSection === 'commands'
@@ -282,6 +285,12 @@
           {#await import('./DocumentView.svelte') then component}
             <component.default {tab} cwd={app.cwd} {expandPanel} />
           {:catch}<p>{t('无法打开文件预览', 'Cannot load file preview')}</p>{/await}
+        {:else if id === 'review' && app.review}
+          {#await import('./fold/ReviewPanel.svelte') then component}
+            {#key app.review}
+              <component.default evidence={app.review} />
+            {/key}
+          {:catch}<p>{t('无法打开本轮记录', 'Unable to load turn review')}</p>{/await}
         {:else if id === 'workflows'}
           {#await import('./Workflows.svelte') then component}
             <component.default />

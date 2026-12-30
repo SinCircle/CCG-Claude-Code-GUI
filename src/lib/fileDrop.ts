@@ -2,10 +2,14 @@ import { invoke } from '@tauri-apps/api/core'
 import type { DragDropEvent } from '@tauri-apps/api/window'
 import { t, ui } from './session.svelte'
 import { currentComposer, dropInto } from './composerDrop'
+import { isDirectoryPath } from './documentTypes'
+
+let exporting = false
 
 function blocked() {
   const { app } = ui
   return (
+    exporting ||
     app.booting ||
     app.loading ||
     app.removing ||
@@ -14,6 +18,94 @@ function blocked() {
     app.view === 'native' ||
     document.querySelector('dialog[open]')
   )
+}
+
+// Cancelling HTML dragstart lets WebView2 resume text selection mid-drag.
+// Own only gestures that start on local files. A range started in the
+// surrounding text can still include the whole link.
+export function fileDrags() {
+  const controller = new AbortController()
+  const options = { capture: true, signal: controller.signal }
+  let disarm: (() => void) | undefined
+  let dragged: HTMLElement | null = null
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      disarm?.()
+      dragged = null
+      if (
+        !event.isTrusted ||
+        event.pointerType !== 'mouse' ||
+        event.button !== 0 ||
+        event.shiftKey ||
+        !(event.target instanceof Element)
+      )
+        return
+      const link = event.target.closest<HTMLElement>(
+        ':is(.file-link, .document-path, button[data-zoomable])[data-file-path]',
+      )
+      const path = link?.dataset.filePath
+      if (!link || !path || link.dataset.directory === 'true' || isDirectoryPath(path) || blocked())
+        return
+      // Stop mousedown from placing a text caret or dragging a previous
+      // selection. A click without movement still follows the normal route.
+      event.preventDefault()
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed && selection.containsNode(link, true))
+        selection.removeAllRanges()
+      const { pointerId, clientX, clientY } = event
+      const owner = ui.app
+      const gesture = new AbortController()
+      const { signal } = gesture
+      const finish = () => {
+        gesture.abort()
+        disarm = undefined
+        if (link.hasPointerCapture(pointerId)) link.releasePointerCapture(pointerId)
+      }
+      disarm = finish
+      link.setPointerCapture(pointerId)
+      link.addEventListener(
+        'pointermove',
+        (move) => {
+          if (move.pointerId !== pointerId || !move.isTrusted) return
+          if (!(move.buttons & 1)) return finish()
+          if (Math.max(Math.abs(move.clientX - clientX), Math.abs(move.clientY - clientY)) < 4) return
+          // Release pointer capture before the native drag loop takes over.
+          finish()
+          dragged = link
+          if (blocked() || ui.app !== owner || !link.isConnected || link.dataset.filePath !== path)
+            return
+          exporting = true
+          void owner.transferFile('drag_file', path).finally(() => {
+            exporting = false
+          })
+        },
+        { signal },
+      )
+      // A streamed reply can replace the pressed node and its capture.
+      window.addEventListener('pointerup', finish, { signal })
+      window.addEventListener('pointercancel', finish, { signal })
+      link.addEventListener('lostpointercapture', finish, { signal })
+      window.addEventListener('blur', finish, { signal })
+    },
+    options,
+  )
+  // Releasing over the source after a drag must not also open a preview.
+  window.addEventListener(
+    'click',
+    (event) => {
+      if (event.detail && event.target instanceof Node && dragged?.contains(event.target)) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+      dragged = null
+    },
+    options,
+  )
+  return () => {
+    disarm?.()
+    controller.abort()
+  }
 }
 
 // Tauri reports physical pixels. Hit-test the real element so drawers,

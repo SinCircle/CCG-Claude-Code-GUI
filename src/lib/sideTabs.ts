@@ -1,7 +1,17 @@
-import { Activity, Info, ListChecks, MessageCirclePlus, Plug, UsersRound, Workflow } from 'lucide-svelte'
+import {
+  Activity,
+  FileDiff,
+  Info,
+  ListChecks,
+  MessageCirclePlus,
+  Plug,
+  UsersRound,
+  Workflow,
+} from 'lucide-svelte'
 import { t } from './session.svelte'
 
 export const icons = {
+  review: FileDiff,
   question: MessageCirclePlus,
   agents: UsersRound,
   workflows: Workflow,
@@ -11,7 +21,8 @@ export const icons = {
   mcp: Plug,
 }
 
-export const labels = () => ({
+export const labels = (testsOnly = false) => ({
+  review: testsOnly ? t('测试记录', 'Test runs') : t('本轮改动', 'Changes'),
   document: t('文件预览', 'File preview'),
   question: t('侧聊', 'Side chat'),
   agents: t('子代理', 'Subagents'),

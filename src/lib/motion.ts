@@ -1,7 +1,7 @@
 import { cubicInOut, cubicOut, quadOut } from 'svelte/easing'
 import { fly, slide } from 'svelte/transition'
 
-function instant() {
+export function instant() {
   return document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
@@ -38,10 +38,11 @@ export function showMark(node: HTMLElement) {
   const mark = { start, end: Infinity }
   if (lane) lastMark.set(lane, mark)
   if (!instant() && now - start < 180) {
-    node.animate(
-      { opacity: [0, 1], scale: [0.88, 1] },
-      { duration: 180, delay: start - now, easing: 'cubic-bezier(.22,.72,.2,1)' },
-    )
+    node.animate(lane ? { opacity: [0, 1] } : { opacity: [0, 1], scale: [0.88, 1] }, {
+      duration: 180,
+      delay: start - now,
+      easing: 'cubic-bezier(.22,.72,.2,1)',
+    })
   }
   return {
     destroy() {
@@ -53,7 +54,7 @@ export function showMark(node: HTMLElement) {
 export function showTool(node: HTMLElement) {
   if (instant()) return
   node.animate(
-    { opacity: [0.35, 1], scale: [0.92, 1], filter: ['blur(2px)', 'blur(0)'] },
+    { opacity: [0.35, 1], filter: ['blur(2px)', 'blur(0)'] },
     { duration: 160, easing: 'cubic-bezier(.22,.72,.2,1)' },
   )
 }
@@ -64,8 +65,7 @@ export function swapIcon(_node: HTMLElement) {
     // Show the incoming shape early, even when another switch interrupts
     // this one. Compensate for compositing two translucent silhouettes.
     easing: quadOut,
-    css: (t: number, u: number) =>
-      `opacity:${t * (1 + 0.4 * u)};filter:blur(${2.6 * u * u}px);transform:scale(${1 - 0.08 * u})`,
+    css: (t: number, u: number) => `opacity:${t * (1 + 0.4 * u)};filter:blur(${2.6 * u * u}px)`,
   }
 }
 
@@ -111,28 +111,25 @@ export function leaveStatus(node: HTMLElement) {
   })
 }
 
-// Motion starts at the invoking edge. Use individual transform properties so
-// layout transforms (notably the centered toast) keep their original anchors.
+// Keep popup text and small SVGs on the same pixels from first paint.
+// Hints and toasts retain their independent vertical movement.
 const surfaces = {
-  dialog: { duration: 240, y: 0, scale: 0 },
-  menu: { duration: 196, y: 4, scale: 0.012 },
-  context: { duration: 166, y: 0, scale: 0.018 },
-  hint: { duration: 152, y: 3, scale: 0 },
-  toast: { duration: 196, y: -5, scale: 0 },
-  scrim: { duration: 195, y: 0, scale: 0 },
+  dialog: { duration: 240, y: 0 },
+  menu: { duration: 196, y: 0 },
+  context: { duration: 166, y: 0 },
+  hint: { duration: 152, y: 3 },
+  toast: { duration: 196, y: -5 },
+  scrim: { duration: 195, y: 0 },
 }
 
 export function surface(_node: HTMLElement, kind: keyof typeof surfaces) {
-  const { duration, y, scale } = surfaces[kind]
+  const { duration, y } = surfaces[kind]
   return ({ direction }: { direction: 'in' | 'out' } = { direction: 'in' }) => {
     const entering = direction === 'in'
     return {
       duration: instant() ? 0 : entering ? duration : Math.round(duration * 0.6),
       easing: quadOut,
-      css: (t: number, u: number) =>
-        !y && !scale
-          ? `opacity:${t}`
-          : `opacity:${t}; translate:0 ${y * u * u}px; scale:${1 - scale * u * u}`,
+      css: (t: number, u: number) => (y ? `opacity:${t}; translate:0 ${y * u * u}px` : `opacity:${t}`),
     }
   }
 }

@@ -190,9 +190,13 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     const original = window.fetch
     const calls = []
     const reveals = []
+    const copies = []
+    const drags = []
     const endpoints = new Map([
       [window.__TAURI_INTERNALS__.convertFileSrc('open_document', 'ipc'), calls],
       [window.__TAURI_INTERNALS__.convertFileSrc('reveal_document', 'ipc'), reveals],
+      [window.__TAURI_INTERNALS__.convertFileSrc('copy_file', 'ipc'), copies],
+      [window.__TAURI_INTERNALS__.convertFileSrc('drag_file', 'ipc'), drags],
     ])
     window.fetch = async (url, init) => {
       const log = endpoints.get(String(url))
@@ -202,7 +206,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
         headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
       })
     }
-    return { calls, reveals, restore: () => (window.fetch = original) }
+    return { calls, reveals, copies, drags, restore: () => (window.fetch = original) }
   })
   try {
     const calls = () => intercepted.evaluate((stub) => stub.calls)
@@ -217,11 +221,55 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       const actions = await attributes(menu.locator('[data-action]'), 'data-action')
       assert.equal(actions[0], 'open-default', name)
       assert.ok(!actions.includes('preview-file'), name)
-      assert.ok(actions.includes('reveal-file') && actions.includes('copy-path'), name)
+      assert.ok(actions.includes('reveal-file') && actions.includes('copy-file'), name)
+      assert.ok(actions.includes('copy-filename') && !actions.includes('copy-path'), name)
       await page.keyboard.press('Escape')
       await menu.waitFor({ state: 'hidden' })
     }
     assert.deepEqual(await calls(), expected)
+    assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
+
+    // Intercept the native requests to keep the user's clipboard and desktop untouched.
+    await link(slides).click({ button: 'right' })
+    await menu.locator('[data-action="copy-file"]').click()
+    await menu.waitFor({ state: 'hidden' })
+    await page.waitForFunction((stub) => stub.copies.length === 1, intercepted)
+    assert.deepEqual(await intercepted.evaluate((stub) => stub.copies), [
+      { cwd, path: join(docs, slides) },
+    ])
+
+    const expectedDrags = []
+    const drags = () => intercepted.evaluate((stub) => stub.drags)
+    const selection = () => page.evaluate(() => String(window.getSelection()))
+    async function dragFile(from, name, clickCount = 1) {
+      await from.scrollIntoViewIfNeeded()
+      const box = await from.boundingBox()
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down({ clickCount })
+      await page.mouse.move(x + 2, y)
+      assert.deepEqual(await drags(), expectedDrags)
+      // Continuing to move after dispatch used to start a text selection.
+      await page.mouse.move(x + 24, y, { steps: 9 })
+      assert.equal(await selection(), '')
+      await page.mouse.move(x - 26, y, { steps: 8 })
+      assert.equal(await selection(), '')
+      await page.mouse.up({ clickCount })
+      expectedDrags.push({ cwd, path: join(docs, name) })
+      assert.deepEqual(await drags(), expectedDrags)
+      assert.equal(await selection(), '')
+    }
+    const file = link('session state.js')
+    await dragFile(file, 'session state.js')
+    await file.evaluate((el) => {
+      const text = el.querySelector('.reference-label').lastChild
+      window.getSelection().setBaseAndExtent(text, 3, text, 10)
+    })
+    assert.equal(await selection(), 'sion st')
+    await dragFile(file, 'session state.js')
+    await dragFile(file, 'session state.js', 2)
+    await dragFile(file.locator('.reference-icon'), 'session state.js')
     assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
 
     await link(slides).click({ button: 'right' })
@@ -245,6 +293,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
     await link('custom.ccgnote').click()
     assert.equal(await view.locator('.document-source').textContent(), customText)
+    await dragFile(view.locator('.document-path'), 'custom.ccgnote')
 
     await link('project icon.png').click()
     const image = page.locator('dialog.image-viewer[open] img')
@@ -266,7 +315,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     await target.click({ button: 'right' })
     await openDefault.waitFor()
     assert.ok(await openDefault.isEnabled())
-    for (const id of ['preview-file', 'reveal-file', 'copy-path']) {
+    for (const id of ['preview-file', 'reveal-file', 'copy-file']) {
       await menu.locator('[data-action="' + id + '"]:enabled').waitFor()
     }
     await page.keyboard.press('Escape')
@@ -276,7 +325,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.equal(await js.getAttribute('data-file-path'), join(docs, 'session state.js'))
   assert.equal(await js.innerText(), 'session state.js')
   await js.click({ button: 'right' })
-  for (const id of ['preview-file', 'copy-path', 'reveal-file']) {
+  for (const id of ['preview-file', 'copy-file', 'reveal-file']) {
     await menu.locator('[data-action="' + id + '"]:enabled').waitFor()
   }
   assert.equal(await openDefault.count(), 0)

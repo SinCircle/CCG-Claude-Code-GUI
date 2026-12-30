@@ -26,6 +26,7 @@ import {
 import { forgetImageNames, imageNames, imagePaths, rememberImageNames } from './imageNames'
 import { documentAction, mediaKind, type Preview } from './documentTypes'
 import { DocumentTab } from './documentTab.svelte'
+import type { ReviewSelection } from './fold/review'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open, confirm } from '@tauri-apps/plugin-dialog'
@@ -52,6 +53,7 @@ import { contextUsage } from './context'
 import { isToolUse, mainTurnEvent, StreamProgress } from './streamProgress'
 import { retryCause, retryReason } from './retry'
 import { failureDetail, failureLabel, turnFailed } from './turnFailure'
+import { continuationText, isContinuation, unfinishedTurn } from './turnContinuation'
 import {
   globalBypassConfirmed,
   projectEffort,
@@ -90,6 +92,10 @@ export const historyIsDrawer = (width: number) => width < 800
 export const t = (zh: string, en: string) => (navigation.lang === 'zh' ? zh : en)
 export function documentError(reason: unknown) {
   switch (reason) {
+    case 'clipboard_failed':
+      return t('无法写入剪贴板。', 'Unable to copy to the clipboard.')
+    case 'drag_failed':
+      return t('无法拖出文件。', 'Could not drag this file.')
     case 'not_found':
       return t('找不到文件，请确认路径仍然有效。', 'File not found. Check the path.')
     case 'access_denied':
@@ -115,7 +121,7 @@ export function documentError(reason: unknown) {
 const save = (key: string, value: string) => localStorage.setItem('cf:' + key, value)
 const load = (key: string) => localStorage.getItem('cf:' + key) || ''
 export type SideTab =
-  'agents' | 'workflows' | 'tasks' | 'monitor' | 'question' | 'status' | 'mcp' | DocumentTab
+  'agents' | 'workflows' | 'tasks' | 'monitor' | 'question' | 'status' | 'mcp' | 'review' | DocumentTab
 type Panel = '' | 'settings' | 'bypass' | 'commands' | 'rewind' | 'native' | 'context'
 type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer: number }
 const navigation = $state({
@@ -702,6 +708,12 @@ class Workspace {
   private documentSeq = 0
   private documentEpoch = 0
   sideTabs = $state<SideTab[]>([])
+  review = $state.raw<ReviewSelection | null>(null)
+  openReview(selection: ReviewSelection) {
+    if (this.side === 'review' && this.review?.key === selection.key) return
+    this.review = selection
+    this.side = 'review'
+  }
   readonly documents = $derived(this.sideTabs.filter((tab) => tab instanceof DocumentTab))
   get documentPath() {
     return this.side instanceof DocumentTab ? this.side.path : ''
@@ -790,6 +802,16 @@ class Workspace {
       )
     }
   }
+  async transferFile(action: 'copy_file' | 'drag_file', path: string) {
+    const cwd = this.cwd
+    try {
+      await invoke(action, { path, cwd })
+      return true
+    } catch (reason) {
+      if (this === active && cwd === this.cwd) this.documentFailure(reason)
+      return false
+    }
+  }
   async revealDocument(path: string) {
     const seq = ++this.documentSeq
     try {
@@ -837,6 +859,7 @@ class Workspace {
       this.sideExpanded = false
       this.unread.clear()
       this.sideTabs = []
+      this.review = null
     }
     this.activeTab = value
   }
@@ -844,6 +867,7 @@ class Workspace {
     const index = this.sideTabs.indexOf(tab)
     if (index < 0) return
     this.sideTabs.splice(index, 1)
+    if (tab === 'review') this.review = null
     this.unread.delete(tab)
     if (this.side === tab) this.side = this.sideTabs[index] ?? this.sideTabs[index - 1] ?? ''
     else if (tab instanceof DocumentTab) ++this.documentEpoch
@@ -1642,6 +1666,9 @@ class Workspace {
   note(text: string) {
     this.append({ type: 'ccg_notice', text })
   }
+  private interrupted(text = t('已中断', 'Interrupted')) {
+    this.append({ type: 'ccg_notice', text, ccgInterrupted: true })
+  }
   async disconnect(sideError = '') {
     this.titleSeed = ''
     this.naming = false
@@ -2131,8 +2158,11 @@ class Workspace {
       (m) => mainTurnEvent(m) && ['assistant', 'user', 'result'].includes(m.type),
     )
     if (!turnFailed(last)) return
-    const original = this.events.findLast((m) => m.type === 'user' && m.uuid === id)
-    if (original) this.failedPrompt = { id, prompt: editablePrompt(original, this.lang) }
+    // A failed continuation must never rewind and repeat the original request.
+    const original = this.events.findLast(
+      (m) => mainTurnEvent(m) && (m.uuid === id || isContinuation(m)),
+    )
+    if (original?.uuid === id) this.failedPrompt = { id, prompt: editablePrompt(original, this.lang) }
   }
   get hasFailedPrompt() {
     return !!this.failedPrompt && this.failedPrompt.id === this.checkpoints.at(-1)?.id
@@ -2180,7 +2210,52 @@ class Workspace {
       this.rewindPending = false
     }
   }
-  async turn(prompt: Prompt, steer = false, replaceId?: string) {
+  get canContinue() {
+    return (
+      this.view === 'chat' &&
+      !!this.id &&
+      !!this.checkpoints.length &&
+      this.idleConnection &&
+      !this.awaitingFollowUp &&
+      !this.hasFailedPrompt &&
+      !this.panel &&
+      !this.editing &&
+      !this.fork &&
+      !this.draft.text.trim() &&
+      !this.draft.files.length &&
+      unfinishedTurn(this.events)
+    )
+  }
+  async continueTurn() {
+    if (this !== active || !this.canContinue) return
+    if (this.canReloadPrompts) void this.reloadPrompts()
+    if (this.status !== 'ready') {
+      const id = this.id
+      this.connectingSend = true
+      await this.connect(() => {
+        this.connectingSend = false
+        if (this.id === id) void this.continueTurn()
+      })
+      return
+    }
+    const generation = this.generation
+    this.beginTurn(false)
+    try {
+      // Use the current CLI conversation. This is never a draft, an editable
+      // checkpoint or an outgoing user prompt eligible for recovery on exit.
+      await this.send({
+        ...messageFor({ text: continuationText, files: [] }, newId(), this.id),
+        isSynthetic: true,
+        shouldQuery: true,
+      })
+      if (generation === this.generation) setArchived(this.id, false)
+    } catch (e) {
+      if (generation !== this.generation) return
+      this.fail(e)
+      await this.disconnect()
+    }
+  }
+  private beginTurn(steer: boolean) {
     this.retriedIdleExit = false
     this.publishDraft()
     this.error = ''
@@ -2195,6 +2270,9 @@ class Workspace {
       this.retryEvent = null
       this.progress.reset(this.updated)
     }
+  }
+  async turn(prompt: Prompt, steer = false, replaceId?: string) {
+    this.beginTurn(steer)
     const uuid = newId()
     const generation = this.generation
     const message = messageFor(prompt, uuid, this.id, steer)
@@ -2213,7 +2291,10 @@ class Workspace {
       if (generation !== this.generation) return
       if (replaceId) {
         const index = this.events.findLastIndex((m) => m.type === 'user' && m.uuid === replaceId)
-        if (index >= 0) this.events = this.events.slice(0, index)
+        if (index >= 0) {
+          this.closeTab('review')
+          this.events = this.events.slice(0, index)
+        }
         this.checkpoints = this.checkpoints.slice(0, -1)
       }
       this.failedPrompt = null
@@ -2324,7 +2405,7 @@ class Workspace {
     if (this.status === 'starting' || this.stopping) {
       this.outgoing.clear()
       await this.disconnect()
-      this.note(t('进程已终止。', 'Process stopped.'))
+      this.interrupted(t('进程已终止。', 'Process stopped.'))
       return
     }
     if (!this.busy) return
@@ -2473,7 +2554,7 @@ class Workspace {
       const interrupted = !this.stopping && (this.running || this.connectingSend)
       const sideOnly = this.sidePending && !this.busy && !this.connectingSend && !this.hasTasks()
       this.finishSteers()
-      if (this.stopping) this.note(t('已中断', 'Interrupted'))
+      if (this.stopping) this.interrupted()
       else if (!sideOnly) {
         const last = this.buf.at(-1) ?? this.events.at(-1)
         const afterFailure = m.error && last?.type === 'result' && turnFailed(last)
@@ -2584,7 +2665,7 @@ class Workspace {
       const continues =
         this.busy || m.queued_turn_count > 0 || pending === 'continuation' || this.interimReply
       this.interimReply = false
-      if (stopped) this.note(t('已中断', 'Interrupted'))
+      if (stopped) this.interrupted()
       else
         this.append({
           ...m,
@@ -2780,6 +2861,7 @@ class Workspace {
       if (!prefill.files.length) prefill.text = response.prefillText ?? prefill.text
       this.events = previous
     }
+    this.closeTab('review')
     this.failedPrompt = null
     this.checkpoints = this.checkpointList(this.events)
     this.draft = replacement ?? prefill

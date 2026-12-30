@@ -1,14 +1,27 @@
 <script lang="ts">
-  import { chartColumns, chartScale, type Chart } from './chart'
+  import { chartLayout, chartScale, type Chart } from './chart'
 
-  let { chart, zh, table }: { chart: Chart; zh: boolean; table: boolean } = $props()
+  let {
+    chart,
+    zh,
+    table,
+    full,
+    canSwitch = $bindable(false),
+  }: {
+    chart: Chart
+    zh: boolean
+    table: boolean
+    full: boolean
+    canSwitch?: boolean
+  } = $props()
   const { type, unit, labels, series } = $derived(chart)
   const valueLabel = $derived(zh ? '数值' : 'Value')
-  let width = $state(0)
+  let viewport = $state(0)
+  let scroll = $state(0)
+  let wrapHeight = $state(0)
   let plot = $state<HTMLElement>()
   let active = $state<number>()
   const scale = $derived(chartScale(chart))
-  const height = $derived(width < 380 ? 112 : 132)
   const metrics = $derived.by(() => {
     const ctx = plot && document.createElement('canvas').getContext('2d')
     if (ctx && plot) {
@@ -27,9 +40,39 @@
   })
   const left = $derived(metrics.ticks + 10)
   const bars = $derived(series.filter((s) => (s.mark ?? type) === 'bar'))
-  const { step, slots, angle, axisHeight, wrapped } = $derived(
-    chartColumns(width, left, metrics.labels, !!bars.length),
+  const {
+    width,
+    step,
+    slots,
+    angle,
+    axisHeight,
+    wrapped,
+    canSwitch: axisChoice,
+  } = $derived(
+    chartLayout(
+      viewport,
+      left,
+      metrics.labels,
+      !!bars.length,
+      full,
+      series.length === 1 && bars.length ? metrics.amount : 0,
+    ),
   )
+  const height = $derived(width < 380 ? 112 : 132)
+  $effect(() => {
+    canSwitch = type !== 'pie' && axisChoice && viewport > 0
+    if (!plot) active = undefined
+    if (!plot || width <= viewport) scroll = 0
+  })
+  $effect(() => {
+    if (!plot || !wrapped || !full) return
+    // Measure real line breaks (including CJK and emoji), without clamping.
+    void slots
+    wrapHeight = Math.max(
+      0,
+      ...Array.from(plot.querySelectorAll('.targets span'), (s) => s.clientHeight),
+    )
+  })
   const barWidth = $derived(Math.min(52, (step * 0.62) / Math.max(1, bars.length)))
   const amounts = $derived(series.length === 1 && bars.length === 1 && step > metrics.amount + 8)
   const top = $derived(amounts ? 18 : 10)
@@ -45,13 +88,14 @@
   function short(value: number) {
     return String(value).length <= 7 ? String(value) : value.toExponential(2).replace('e+', 'e')
   }
-  function move(e: KeyboardEvent, i: number) {
+  function move(e: KeyboardEvent) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
     e.preventDefault()
     const button = e.currentTarget as HTMLButtonElement
     const next = e.key === 'ArrowLeft' ? button.previousElementSibling : button.nextElementSibling
     if (next instanceof HTMLButtonElement) next.focus()
   }
+  const flip = $derived(active !== undefined && x(active) - scroll > (viewport + left) / 2)
 </script>
 
 <div class="chart">
@@ -102,118 +146,137 @@
     </div>
   {:else}
     <div
-      class="plot"
-      class:wrapped
-      class:tilted={angle > 0}
-      style:--angle={-angle + 'deg'}
-      style:--axis-height={axisHeight + 'px'}
-      bind:this={plot}
-      role="group"
-      aria-label={chart.title || (zh ? '图表' : 'Chart')}
-      bind:clientWidth={width}
-      onpointerleave={() => (active = undefined)}
+      class="chart-scroll"
+      class:overflowing={width > viewport}
+      bind:clientWidth={viewport}
+      style:--axis-width={left + 'px'}
+      onscroll={(e) => (scroll = e.currentTarget.scrollLeft)}
     >
-      <svg width="100%" height={height + top + bottom} aria-hidden="true">
-        {#each scale.ticks as tick}
-          <text x={left - 10} y={y(tick) + 4} text-anchor="end">{short(tick)}</text>
-          <line
-            x1={left}
-            x2={width}
-            y1={y(tick)}
-            y2={y(tick)}
-            stroke="var(--line)"
-            stroke-opacity={tick ? 0.68 : 1}
-            shape-rendering="crispEdges"
-          />
-        {/each}
-        {#if active !== undefined}
-          <line
-            x1={x(active)}
-            x2={x(active)}
-            y1={top}
-            y2={height + top}
-            stroke="var(--subtle)"
-            stroke-dasharray="3 3"
-            opacity=".55"
-          />
-        {/if}
-        {#each series as s, j}
-          {#if (s.mark ?? type) === 'line'}
-            <polyline
-              fill="none"
-              stroke={color(j)}
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              points={s.values.map((v, i) => x(i) + ',' + y(v)).join(' ')}
+      <div
+        class="plot"
+        class:wrapped
+        class:full
+        class:tilted={angle > 0}
+        style:width={width + 'px'}
+        style:--angle={-angle + 'deg'}
+        style:--axis-height={(wrapped && full ? Math.max(wrapHeight, axisHeight) : axisHeight) + 'px'}
+        bind:this={plot}
+        role="group"
+        aria-label={chart.title || (zh ? '图表' : 'Chart')}
+        onpointerleave={() => (active = undefined)}
+      >
+        <svg class="y-axis" width={left} height={height + top + bottom} aria-hidden="true">
+          {#each scale.ticks as tick}
+            <text x={left - 10} y={y(tick) + 4} text-anchor="end">{short(tick)}</text>
+          {/each}
+        </svg>
+        <svg width="100%" height={height + top + bottom} aria-hidden="true">
+          {#each scale.ticks as tick}
+            <line
+              x1={left}
+              x2={width}
+              y1={y(tick)}
+              y2={y(tick)}
+              stroke="var(--line)"
+              stroke-opacity={tick ? 0.68 : 1}
+              shape-rendering="crispEdges"
+            />
+          {/each}
+          {#if active !== undefined}
+            <line
+              class="hover-only"
+              x1={x(active)}
+              x2={x(active)}
+              y1={top}
+              y2={height + top}
+              stroke="var(--subtle)"
+              stroke-dasharray="3 3"
+              opacity=".55"
             />
           {/if}
-          {#each s.values as v, i}
-            {#if (s.mark ?? type) === 'bar'}
-              <rect
-                x={x(i) + (bars.indexOf(s) - bars.length / 2 + 0.04) * barWidth}
-                y={Math.min(y(v), baseline)}
-                width={barWidth * 0.92}
-                height={Math.abs(y(v) - baseline)}
-                rx={Math.min(3, barWidth / 5)}
-                fill={color(j)}
-                opacity={active === undefined || i === active ? 0.9 : 0.55}
-              />
-              {#if amounts}
-                <text class="amount" x={x(i)} y={y(v) + (v < 0 ? 15 : -7)} text-anchor="middle">
-                  {v}
-                </text>
-              {/if}
-            {:else if step >= 12 || i === active}
-              <circle
-                cx={x(i)}
-                cy={y(v)}
-                r={i === active ? 4.5 : 3.3}
-                stroke="var(--panel)"
-                stroke-width="1.4"
-                fill={color(j)}
-              />
-            {/if}
-          {/each}
-        {/each}
-      </svg>
-      <div class="targets">
-        {#each labels as label, i}
-          {@const slot = slots[i]}
-          <button
-            type="button"
-            style:left={slot.start + 'px'}
-            style:width={slot.end - slot.start + 'px'}
-            aria-label={label + ' ' + series.map((s) => s.name + ' ' + s.values[i] + unit).join(', ')}
-            tabindex={i === (active ?? 0) ? 0 : -1}
-            onpointerenter={() => (active = i)}
-            onclick={() => (active = i)}
-            onfocus={() => (active = i)}
-            onblur={() => (active = undefined)}
-            onkeydown={(e) => move(e, i)}
-          >
-            {#if slot.visible}
-              <span style:left={slot.labelLeft - slot.start + 'px'} style:width={slot.labelWidth + 'px'}>
-                {label}
-              </span>
-            {/if}
-          </button>
-        {/each}
-      </div>
-      {#if active !== undefined}
-        <div
-          class="readout"
-          style:left={x(active) > width / 2 ? 'auto' : x(active) + 9 + 'px'}
-          style:right={x(active) > width / 2 ? width - x(active) + 9 + 'px' : 'auto'}
-        >
-          <strong>{labels[active]}</strong>
           {#each series as s, j}
-            <div>
-              <i style:background={color(j)}></i><span>{s.name}</span><b>{s.values[active]}{unit}</b>
-            </div>
+            {#if (s.mark ?? type) === 'line'}
+              <polyline
+                fill="none"
+                stroke={color(j)}
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                points={s.values.map((v, i) => x(i) + ',' + y(v)).join(' ')}
+              />
+            {/if}
+            {#each s.values as v, i}
+              {#if (s.mark ?? type) === 'bar'}
+                <rect
+                  x={x(i) + (bars.indexOf(s) - bars.length / 2 + 0.04) * barWidth}
+                  y={Math.min(y(v), baseline)}
+                  width={barWidth * 0.92}
+                  height={Math.abs(y(v) - baseline)}
+                  rx={Math.min(3, barWidth / 5)}
+                  fill={color(j)}
+                  opacity={active === undefined || i === active ? 0.9 : 0.55}
+                />
+                {#if amounts}
+                  <text class="amount" x={x(i)} y={y(v) + (v < 0 ? 15 : -7)} text-anchor="middle">
+                    {v}
+                  </text>
+                {/if}
+              {:else if step >= 12 || i === active}
+                <circle
+                  class:hover-only={step < 12}
+                  cx={x(i)}
+                  cy={y(v)}
+                  r={i === active ? 4.5 : 3.3}
+                  stroke="var(--panel)"
+                  stroke-width="1.4"
+                  fill={color(j)}
+                />
+              {/if}
+            {/each}
+          {/each}
+        </svg>
+        <div class="targets">
+          {#each labels as label, i}
+            {@const slot = slots[i]}
+            <button
+              type="button"
+              style:left={slot.start + 'px'}
+              style:width={slot.end - slot.start + 'px'}
+              aria-label={label + ' ' + series.map((s) => s.name + ' ' + s.values[i] + unit).join(', ')}
+              tabindex={i === (active ?? 0) ? 0 : -1}
+              onpointerenter={() => (active = i)}
+              onclick={() => (active = i)}
+              onfocus={() => (active = i)}
+              onblur={() => (active = undefined)}
+              onkeydown={move}
+            >
+              {#if slot.visible}
+                <span
+                  class:outside={slot.center < scroll + left || slot.center > scroll + viewport}
+                  style:left={slot.labelLeft - slot.start + 'px'}
+                  style:width={slot.labelWidth + 'px'}
+                >
+                  {label}
+                </span>
+              {/if}
+            </button>
           {/each}
         </div>
-      {/if}
+        {#if active !== undefined}
+          <div
+            class="readout"
+            style:left={flip ? 'auto' : x(active) + 9 + 'px'}
+            style:right={flip ? width - x(active) + 9 + 'px' : 'auto'}
+          >
+            <strong>{labels[active]}</strong>
+            {#each series as s, j}
+              <div>
+                <i style:background={color(j)}></i><span>{s.name}</span><b>{s.values[active]}{unit}</b>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
   {/if}
 </div>
@@ -235,19 +298,38 @@
     flex: none;
     border-radius: 50%;
   }
+  .chart-scroll {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    margin-top: 10px;
+  }
+  .overflowing {
+    scroll-snap-type: x proximity;
+    scroll-padding-left: var(--axis-width);
+  }
+  .overflowing .targets button {
+    scroll-snap-align: start;
+  }
   .plot {
+    display: grid;
     user-select: none;
     position: relative;
     padding-bottom: var(--axis-height);
-    margin-top: 10px;
     font: var(--meta-font);
     font-variant-numeric: tabular-nums;
     color: var(--subtle);
   }
   .plot svg {
+    grid-area: 1 / 1;
     display: block;
     overflow: visible;
     fill: currentColor;
+  }
+  .y-axis {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--panel);
   }
   .amount {
     fill: var(--ink);
@@ -267,6 +349,9 @@
     cursor: crosshair;
     background: transparent;
   }
+  .targets button:focus-visible {
+    outline-offset: -2px;
+  }
   .targets span {
     position: absolute;
     bottom: 0;
@@ -275,6 +360,10 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow: hidden;
+  }
+  /* Tilted labels extend beyond the hit area of their own column. */
+  .targets .outside {
+    visibility: hidden;
   }
   .tilted .targets span {
     top: calc(100% - var(--axis-height) - 9px + 9px * cos(var(--angle)));
@@ -296,12 +385,18 @@
     text-wrap: balance;
     line-height: 17px;
   }
+  .wrapped.full .targets span {
+    display: block;
+    white-space: normal;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+  }
   .readout {
     position: absolute;
     z-index: 2;
     top: 0;
     width: max-content;
-    max-width: min(260px, calc(50% - 10px));
+    max-width: min(260px, calc((100cqi - var(--axis-width)) / 2 - 10px));
     max-height: 100%;
     overflow: hidden;
     pointer-events: none;

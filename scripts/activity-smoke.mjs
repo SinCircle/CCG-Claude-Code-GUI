@@ -737,6 +737,12 @@ try {
   assert.equal(await worked.count(), 0, 'The launch receipt folded a progress report')
   await commands.waitFor({ timeout: 3000 })
   assert.equal(await commands.getAttribute('aria-label'), 'Background commands 2')
+  // A visible button can still be in the first frame of the footer intro.
+  // Measure disclosure from the settled, collapsed height.
+  await bar.evaluate(async (node) => {
+    await new Promise(requestAnimationFrame)
+    await Promise.all(node.getAnimations().map((a) => a.finished))
+  })
   const reportBox = await progressReport.boundingBox()
   assert.ok((await commands.boundingBox()).y >= reportBox.y + reportBox.height)
   await checkShellMotion(true, true)
@@ -1049,7 +1055,7 @@ try {
   await row.filter({ hasText: 'Waiting for a response · 11s' }).waitFor({ timeout: 3000 })
   assert.equal(await row.getAttribute('title'), '30s\nNo output for 11s')
   await send({ type: 'system', subtype: 'api_retry', attempt: 1, error_status: 429 })
-  await thread.locator('.status').filter({ hasText: 'Retrying' }).waitFor()
+  await thread.locator('.status').filter({ hasText: 'Retrying 1 429 Rate limited' }).waitFor()
   assert.equal(await row.getAttribute('title'), '30s')
 
   // Calls without a shell task use the same slot. Parallel calls retain

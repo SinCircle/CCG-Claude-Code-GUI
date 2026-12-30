@@ -62,14 +62,11 @@
   }
   async function copy() {
     const value = location
-    try {
-      await navigator.clipboard.writeText(value)
+    if (await ui.app.transferFile('copy_file', value)) {
       copied = value
       setTimeout(() => {
         if (copied === value) copied = ''
       }, 1400)
-    } catch {
-      ui.app.fail(t('无法复制路径。', 'Could not copy path.'))
     }
   }
   $effect(() => {
@@ -116,7 +113,7 @@
 
 <div class="preview">
   <div class="tools">
-    <span class="ellipsis" title={location} data-file-path={location}>
+    <span class="ellipsis document-path" title={location} data-file-path={location}>
       <bdi dir="ltr">{location}</bdi>
     </span>
     {#if markdown}<button onclick={() => (source = !source)}>
@@ -164,7 +161,7 @@
     <button class="icon" title={t('重新加载', 'Reload')} onclick={() => reload++}>
       <RotateCw size={14} />
     </button>
-    <button class="icon" title={t('复制路径', 'Copy path')} onclick={copy}>
+    <button class="icon" title={t('复制文件', 'Copy file')} onclick={copy}>
       {#if copied === location}<Check size={14} />{:else}<Copy size={14} />{/if}
     </button>
     <button

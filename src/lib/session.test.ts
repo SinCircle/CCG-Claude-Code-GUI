@@ -262,6 +262,28 @@ it('updates and clears the line target when reopening a document', async () => {
   }
 })
 
+it('reuses one turn review tab alongside existing files and side chat', async () => {
+  const app = await chat()
+  const path = 'D:/project/existing.ts'
+  vi.mocked(invoke).mockResolvedValueOnce({ kind: 'text', content: 'test', path })
+  await app.openDocument(path, 5)
+  const [doc] = app.documents
+  app.side = 'question'
+  const first = { key: 1, fallback: [], tests: [], calls: ['edit1'] }
+  const next = { ...first, key: 2, calls: ['edit2'] }
+  app.openReview(first)
+  app.openReview(first)
+  app.openReview(next)
+  expect(app.sideTabs).toEqual([doc, 'question', 'review'])
+  expect(app.review).toBe(next)
+  expect(app.side).toBe('review')
+  app.closeTab('review')
+  expect(app.review).toBeNull()
+  expect(app.side).toBe('question')
+  expect(app.documents).toEqual([doc])
+  expect(doc.request.line).toBe(5)
+})
+
 it('keeps one tab per resolved path alongside side chat and closes the nearest tab', async () => {
   const app = await chat()
   const open = (path: string, line?: number) => {
@@ -796,6 +818,69 @@ it('leaves approvals and the local queue alone when a receipt belongs to a diffe
 
 const session = { id: 'chat', cwd: 'D:/project', title: 'Example', updated: 12 }
 
+it('continues an interrupted turn once without creating a prompt, checkpoint or draft', async () => {
+  const app = await chat()
+  expect(app.canContinue).toBe(false)
+  await app.turn({ text: 'Run the checks', files: [] })
+  app.consume({ type: 'assistant', message: { content: [{ type: 'text', text: 'Partial reply' }] } })
+  expect(app.canContinue).toBe(false)
+  await app.interrupt()
+  expect(app.canContinue).toBe(false)
+  app.consume({ type: 'result', is_error: true, user_message_uuid: app.checkpoints[0].id })
+  expect(app.canContinue).toBe(true)
+  const originalEvents = app.events.slice()
+  const originalCheckpoints = app.checkpoints.slice()
+  app.draft.text = 'Another prompt'
+  expect(app.canContinue).toBe(false)
+  await app.continueTurn()
+  app.draft = { text: '', files: [{ name: 'notes.md', path: 'D:/notes.md' }] }
+  expect(app.canContinue).toBe(false)
+  app.draft.files = []
+  await Promise.all([app.continueTurn(), app.continueTurn()])
+  const sent = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'send_cli')
+  expect(sent).toHaveLength(2)
+  expect(sent[1][1]).toMatchObject({
+    message: { type: 'user', isSynthetic: true, shouldQuery: true, session_id: 'chat' },
+  })
+  expect(app.events).toEqual(originalEvents)
+  expect(app.checkpoints).toEqual(originalCheckpoints)
+  expect(app.draft).toEqual({ text: '', files: [] })
+  expect(app.busy).toBe(true)
+  expect(app.canContinue).toBe(false)
+  app.consume({ type: 'result', result: 'Everything passed.', subtype: 'success' })
+  expect(app.busy).toBe(false)
+  expect(app.canContinue).toBe(false)
+})
+
+it('keeps a failed hidden continuation out of draft recovery and never rewinds the original prompt', async () => {
+  const app = await chat()
+  const { ui } = await import('./session.svelte')
+  vi.mocked(invoke).mockResolvedValueOnce([
+    { type: 'user', uuid: 'request', message: { content: 'Check my report' } },
+    { type: 'user', message: { content: '[Request interrupted by user]' } },
+    {
+      type: 'user',
+      uuid: 'resume',
+      isMeta: true,
+      message: {
+        content: '[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nContinue from where you left off.',
+      },
+    },
+    { type: 'assistant', isApiErrorMessage: true, message: { content: 'Bad Gateway' } },
+  ])
+  await app.enter(session.cwd, { ...session, id: 'resume-failed' })
+  const reopened = ui.app
+  reopened.status = 'ready'
+  expect(reopened.canRetry).toBe(false)
+  expect(reopened.canContinue).toBe(true)
+  vi.mocked(invoke).mockRejectedValueOnce(new Error('disconnected'))
+  await reopened.continueTurn()
+  expect(reopened.canContinue).toBe(true)
+  expect(reopened.draft.text).toBe('')
+  expect(reopened.checkpoints).toHaveLength(1)
+  expect(reopened.busy).toBe(false)
+})
+
 it('retries the last saved API failure without inserting it into the reopened draft', async () => {
   const app = await chat()
   const { ui } = await import('./session.svelte')
@@ -813,6 +898,7 @@ it('retries the last saved API failure without inserting it into the reopened dr
   await app.enter(saved.cwd, saved)
   const reopened = ui.app
   expect(reopened.canRetry).toBe(true)
+  expect(reopened.canContinue).toBe(false)
   expect(reopened.draft.text).toBe('')
   reopened.status = 'ready'
   reopened.draft.text = 'Another message'

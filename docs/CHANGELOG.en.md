@@ -2,6 +2,15 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.78 Reviewing changes, continuing a task and copying charts
+
+- Changes opens in the side panel with a summary and a separate card for each file. Use the arrows to jump between edits, inspect character-level highlights, quote a line or open the file at the selected change.
+- Lines stay unwrapped by default. Separate blocks scroll horizontally on their own. Each context control takes one line. Retrying a failed edit no longer hides later changes to the same file.
+- When a task is interrupted and the composer is empty, select Continue to pick up where you left off. No extra user message appears in the conversation.
+- Right-click a local file link to copy the file or drag it into File Explorer. Dragging a file is less likely to select the link text.
+- Bar and line charts support up to 256 categories. All horizontal labels appear by default, with an option to show fewer. Copy a chart as a PNG including data beyond the visible area.
+- Show less stays in reach in long project lists. Tool icons, timers and follow-up messages transition more smoothly. Menu icons stay in place when first opened, and retry notices are shorter.
+
 ## 0.4.77 Chat search, history sidebar and Claude thinking icon
 
 - `Ctrl+K` and `Ctrl+F` search user messages and final replies by default. Turn on “Include intermediate steps” to search progress updates, tool file names, commands and errors.

@@ -81,7 +81,10 @@ try {
     // Production CSS quotes family names differently from dev CSS.
     document.documentElement.style.setProperty('--sans', '"Segoe UI", "Microsoft YaHei UI", sans-serif')
     Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: async (text) => (window.copied = text) },
+      value: {
+        writeText: async (text) => (window.copied = text),
+        write: async ([item]) => (window.previewPNG = await item.getType('image/png')),
+      },
     })
     window.render = (text) =>
       (app.events = [
@@ -225,6 +228,104 @@ try {
     assert.equal(result.count, count)
     return result.tilted
   }
+  // Decode the actual clipboard PNG. Counting the coloured bands on a single
+  // row catches both a blank render and an export cropped to the scroller.
+  const readImage = async () => {
+    await page.waitForFunction(() => window.previewPNG)
+    return page.evaluate(async () => {
+      const png = window.previewPNG
+      window.previewPNG = undefined
+      const bitmap = await createImageBitmap(png)
+      const { width, height } = bitmap
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(bitmap, 0, 0)
+      bitmap.close()
+      const { data } = ctx.getImageData(0, 0, width, height)
+      let bands = 0
+      for (let y = 0; y < height; y++) {
+        let count = 0,
+          last = false
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4
+          const accent = data[i] - data[i + 2] > 60
+          if (accent && !last) count++
+          last = accent
+        }
+        bands = Math.max(bands, count)
+      }
+      const digest = await crypto.subtle.digest('SHA-256', data)
+      return { type: png.type, width, height, bands, hash: Array.from(new Uint8Array(digest)) }
+    })
+  }
+  const ranking = {
+    type: 'bar',
+    title: '49 道题难度排序（低→高）',
+    unit: '分',
+    labels: Array.from({ length: 49 }, (_, i) => (i % 8) + 1 + '-' + (i + 1)),
+    values: Array.from({ length: 49 }, (_, i) => (i + 8) / 10),
+  }
+  await show(fence(ranking))
+  const dense = prose.locator('.preview').first()
+  await dense.locator('.targets span').first().waitFor()
+  await dense.evaluate(async (el) => {
+    el.style.maxWidth = '528px'
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  const scroller = dense.locator('.chart-scroll')
+  assert.ok(await dense.locator('.targets span').first().isVisible())
+  await checkAxis(dense, 49)
+  const edges = () =>
+    scroller.evaluate((el) => ({
+      offset: el.scrollLeft,
+      width: el.clientWidth,
+      total: el.scrollWidth,
+      axis: el.querySelector('.y-axis').getBoundingClientRect().left,
+    }))
+  const start = await edges()
+  assert.ok(start.total > start.width && start.offset === 0)
+  assert.ok(await dense.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await dense.getByRole('button', { name: '复制为图片' }).click()
+  const complete = await readImage()
+  assert.equal(complete.type, 'image/png')
+  assert.equal(complete.bands, 49)
+  assert.ok(complete.width >= start.total * 2)
+  await dense.locator('.targets button').nth(47).focus()
+  await page.keyboard.press('ArrowRight')
+  await dense.locator('.readout').waitFor()
+  assert.equal(await dense.locator('.readout strong').innerText(), ranking.labels.at(-1))
+  const end = await edges()
+  assert.ok(Math.abs(end.offset + end.width - end.total) <= 1 && end.axis === start.axis)
+  await dense.locator('.targets span').last().waitFor()
+  await shot('ranking-end', dense)
+  await dense.locator('.targets button').last().click({ button: 'right' })
+  await page.locator('.context-menu [data-action="copy-image"]').click()
+  assert.deepEqual(await readImage(), complete)
+  assert.equal((await edges()).offset, end.offset)
+  await dense.getByRole('button', { name: '精简横轴标签' }).click()
+  const sparse = await edges()
+  assert.equal(sparse.width, sparse.total)
+  assert.equal(await dense.locator('.plot rect').count(), 49)
+  const ticksShown = await dense.locator('.targets span').allTextContents()
+  assert.ok(ticksShown.length < 49)
+  assert.equal(ticksShown[0].trim(), ranking.labels[0])
+  assert.equal(ticksShown.at(-1).trim(), ranking.labels.at(-1))
+  await shot('ranking-sparse', dense)
+  await dense.locator('[data-copy-image]').click()
+  const fitImage = await readImage()
+  assert.equal(fitImage.bands, 49)
+  assert.ok(fitImage.width < complete.width)
+  for (const name of ['数据表', '源码']) {
+    const toggle = dense.getByRole('button', { name })
+    await toggle.click()
+    assert.equal(await dense.locator('.axis-toggle, [data-copy-image]').count(), 0)
+    await toggle.click()
+  }
+  await dense.getByRole('button', { name: '完整显示横轴' }).click()
+  await checkAxis(dense, 49)
+  await dense.evaluate((el) => (el.style.maxWidth = ''))
   // Segoe UI Variable uses a narrower "1" in Canvas than in tabular figures.
   const previousFont = await page.evaluate(() => document.documentElement.style.removeProperty('--sans'))
   const dates = ['12-12→15', '12-15→20', '12-20→24', '12-24→26', '12-26→27', '12-27→28', '12-28']
@@ -288,6 +389,8 @@ try {
   await shot('categories-table', rules)
   await show(first)
   await allImages(2)
+  await prose.locator('.preview').nth(1).locator('[data-copy-image]').click()
+  assert.equal((await readImage()).type, 'image/png')
   await checkLabels()
   await checkDecision(prose.locator('.diagram img').last(), '测试通过？')
   await prose.locator('.plot polyline').first().waitFor()
@@ -337,6 +440,11 @@ try {
   await shot('overview-dark')
   await show([line, bar, pie].map((spec) => fence(spec)).join('\n\n'))
   await prose.locator('.pie').waitFor()
+  assert.equal(await prose.locator('.preview:has(.pie) .axis-toggle').count(), 0)
+  for (const preview of await prose.locator('.preview').all()) {
+    await preview.locator('[data-copy-image]').click()
+    assert.equal((await readImage()).type, 'image/png')
+  }
   await shot('charts-dark')
   await page.setViewportSize({ width: 500, height: 1100 })
   await page.evaluate(() => window.app.setTheme('light'))

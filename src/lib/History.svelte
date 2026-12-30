@@ -274,12 +274,27 @@
     return { key, cwd: group.cwd, oldKey, ...page }
   }
   const shown = $derived([...projects.visible, ...projects.extra].map(folderRows))
+  // Keep the button next to the same preview row if an earlier session is
+  // removed. A promoted row must not jump over it during the collapse.
+  const boundaries = $state<Record<string, string>>({})
+  const boundaryKey = (key: string) => (term ? 'search/' + key : key)
+  function withBoundary<T>(rows: T[], count: number, key: string, id: (item: T) => string) {
+    const anchor = expandedRows[key] && boundaries[boundaryKey(key)]
+    const end = anchor ? rows.findIndex((row) => id(row) === anchor) + 1 : 0
+    const result: (T | null)[] = rows
+    result.splice(Math.min(end || count, count), 0, null)
+    return result
+  }
+  const projectRows = $derived(
+    withBoundary([...shown], projects.visible.length, 'projects', (g) => g.key),
+  )
   function step(key: string) {
     return key === 'recents' ? 50 : 30
   }
   let revealing = $state('')
-  async function reveal(key: string) {
+  async function reveal(key: string, last: string) {
     revealing = key
+    boundaries[boundaryKey(key)] = expandedRows[key] ? '' : last
     expandedRows[key] = expandedRows[key] ? 0 : step(key)
     cursor = ''
     await tick()
@@ -377,7 +392,7 @@
     class:pointed={s.id === cursor}
     aria-busy={removing || undefined}
     inert={removing}
-    transition:disclose={!ui.retiring && !(overflow && revealing === overflow)}
+    transition:disclose|global={!ui.retiring && !(overflow && revealing === overflow)}
   >
     <button
       class="main"
@@ -465,10 +480,12 @@
   </div>
 {/snippet}
 
-{#snippet remaining(key: string, count: number, loaded: number)}
+{#snippet nextPage(key: string, count: number, loaded: number)}
   {#if loaded && loaded < count}
     {#key loaded}<div class="load-more" aria-hidden="true" use:loadMore={key}></div>{/key}
   {/if}
+{/snippet}
+{#snippet remaining(key: string, last: string)}
   <button
     class="more"
     transition:disclose={!ui.retiring}
@@ -476,7 +493,7 @@
     aria-expanded={!!expandedRows[key]}
     onclick={async (event) => {
       const button = event.currentTarget
-      await reveal(key)
+      await reveal(key, last)
       if (!expandedRows[key]) {
         button.scrollIntoView({ block: 'nearest' })
       }
@@ -490,13 +507,16 @@
   </button>
 {/snippet}
 {#snippet pageRows(page: typeof recentPage, key: string)}
-  <!-- Promotion across the preview boundary must preserve the same DOM row. -->
-  {#each [...page.visible, ...page.extra] as s, i (app.historyKey(s.id))}
-    {@render session(s, i >= page.visible.length ? key : '')}
+  <!-- Keep one keyed list so promotion preserves the original session row.
+       The control stays at the boundary. Only the paging sentinel travels. -->
+  {#each withBoundary([...page.visible, ...page.extra], page.visible.length, key, (s) => s.id) as s, i (s ? app.historyKey(s.id) : null)}
+    {#if s}
+      {@render session(s, i > page.visible.length ? key : '')}
+    {:else if page.count}
+      {@render remaining(key, page.visible.at(-1)?.id ?? '')}
+    {/if}
   {/each}
-  {#if page.count}
-    {@render remaining(key, page.count, page.extra.length)}
-  {/if}
+  {@render nextPage(key, page.count, page.extra.length)}
 {/snippet}
 {#snippet groupState(status: ReturnType<typeof signals>)}
   {@const attention = status.attention}
@@ -514,7 +534,7 @@
   {@const status = expanded ? undefined : signals(g.visible)}
   <div
     class="project-group"
-    transition:disclose={!ui.retiring && !(overflow && revealing === 'projects')}
+    transition:disclose|global={!ui.retiring && !(overflow && revealing === 'projects')}
   >
     <div class="project sidebar-row">
       <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
@@ -677,14 +697,20 @@
         {/if}
       </div>
     {/if}
-    {#if mode === 'recents'}
-      {@render pageRows(recentPage, 'recents')}
-    {:else}
-      {#each shown as g, i (g.key)}{@render project(g, i >= projects.visible.length)}{/each}
-      {#if projects.count}
-        {@render remaining('projects', projects.count, projects.extra.length)}
+    <div class="history-page">
+      {#if mode === 'recents'}
+        {@render pageRows(recentPage, 'recents')}
+      {:else}
+        {#each projectRows as g, i (g?.key ?? null)}
+          {#if g}
+            {@render project(g, i > projects.visible.length)}
+          {:else if projects.count}
+            {@render remaining('projects', projects.visible.at(-1)?.key ?? '')}
+          {/if}
+        {/each}
+        {@render nextPage('projects', projects.count, projects.extra.length)}
       {/if}
-    {/if}
+    </div>
     {#if archived.length}
       <div class="archive" out:disclose={!ui.retiring}>
         <button
@@ -1028,8 +1054,33 @@
   .pinned :is(.main, .extra-hit),
   .archive :is(.main, .extra-hit),
   .archive .more,
-  .items > .more {
+  .history-page > .more {
     padding-left: 10px;
+  }
+  /* Keep the active section's one collapse action within reach. Nested
+     project results start below the projects control, never on top of it. */
+  .more {
+    scroll-margin-top: var(--group-top, 0px);
+  }
+  .more[aria-expanded='true'] {
+    position: sticky;
+    top: var(--group-top, 0px);
+    z-index: 2;
+    background: var(--history-bg);
+    border-radius: 0;
+  }
+  .more[aria-expanded='true']:hover {
+    color: var(--ink);
+  }
+  .history-page > .more[aria-expanded='true'] ~ .project-group {
+    --group-top: var(--row-height);
+  }
+  .project,
+  .session {
+    scroll-margin-top: var(--group-top, 0px);
+  }
+  .more[aria-expanded='true'] ~ .session {
+    scroll-margin-top: calc(var(--group-top, 0px) + var(--row-height));
   }
   .state {
     flex: none;

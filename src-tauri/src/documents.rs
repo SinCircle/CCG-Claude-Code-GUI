@@ -1,6 +1,7 @@
 //! Local file previews. Only an explicit open_document action invokes an association.
 
 pub mod media;
+pub mod transfer;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;

@@ -279,6 +279,8 @@ try {
   await code.fill(header + ':root { --accent: #347aa4; }\n.timeline .prompt { border-radius: 10px; }')
   await page.locator('[data-page=general]').click()
   await btn('继续编辑').click()
+  // Wait for the modal to release the editor before sending the shortcut.
+  await page.locator('dialog.modal').waitFor({ state: 'detached' })
   await code.press('Control+s')
   await waitColor('#347aa4')
   await custom('正文颜色').fill('#183429')

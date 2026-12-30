@@ -163,7 +163,9 @@ try {
       app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state })
     }, state)
     return bubble.evaluate(async (node) => {
-      const transitions = node.getAnimations().filter((a) => a instanceof CSSTransition)
+      const transitions = node
+        .getAnimations()
+        .filter((a) => a.effect.getTiming().iterations !== Infinity)
       await Promise.all(transitions.map((a) => a.finished))
       const { opacity, boxShadow } = getComputedStyle(node)
       return { opacity: Number(opacity), boxShadow, animations: node.getAnimations().length }
@@ -201,7 +203,46 @@ try {
   assert.ok(reduced.opacity > 0 && reduced.opacity < 1)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   assert.equal((await receiptStyle('queued')).animations, 1)
-  assert.deepEqual(await receiptStyle('started'), { opacity: 1, boxShadow: 'none', animations: 0 })
+  const handoff = await bubble.evaluate(async (node) => {
+    const app = window.workspace
+    const status = document.querySelector('.thread .timeline > .status')
+    const article = node.closest('article')
+    const pulse = node.getAnimations().find((a) => a.effect.getTiming().iterations === Infinity)
+    pulse.pause()
+    pulse.currentTime = 860
+    const read = () => ({
+      opacity: Number(getComputedStyle(node).opacity),
+      y: node.getBoundingClientRect().top,
+      line: status.getBoundingClientRect().top,
+    })
+    const from = read()
+    app.consume({ type: 'command_lifecycle', command_uuid: app.checkpoints.at(-1).id, state: 'started' })
+    await new Promise(requestAnimationFrame)
+    const moving = [article, node, status].map((el) =>
+      el.getAnimations().find((a) => !(a instanceof CSSTransition || a instanceof CSSAnimation)),
+    )
+    if (!moving.every(Boolean)) throw Error('Incomplete steer handoff')
+    const sample = (t) => {
+      for (const a of moving) {
+        a.pause()
+        a.currentTime = t * a.effect.getTiming().duration
+      }
+      return read()
+    }
+    const frames = [from, sample(0), sample(0.3), sample(1)]
+    for (const a of moving) a.finish()
+    return frames
+  })
+  const [from, start, middle, end] = handoff
+  for (const prop of ['opacity', 'y', 'line']) {
+    assert.ok(Math.abs(start[prop] - from[prop]) < 0.02, JSON.stringify(handoff))
+    assert.ok((middle[prop] - start[prop]) * (end[prop] - middle[prop]) > 0, JSON.stringify(handoff))
+  }
+  assert.equal(end.opacity, 1)
+  await bubble.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map((a) => a.finished))
+  })
+  assert.equal(await bubble.evaluate((node) => getComputedStyle(node).boxShadow), 'none')
   const accepted = await bubble.boundingBox()
   // The standalone status moves below this input when Claude starts it.
   assert.deepEqual(

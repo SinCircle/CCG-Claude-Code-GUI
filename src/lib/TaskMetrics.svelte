@@ -35,6 +35,7 @@
   import { cubicOut } from 'svelte/easing'
   import { untrack } from 'svelte'
   import { elapsedLabel } from './taskTime'
+  import Elapsed from './Elapsed.svelte'
 
   let { task }: { task?: Sample } = $props()
   const live = $derived(
@@ -53,7 +54,7 @@
 
 {#if elapsed || total != null}
   <span class="task-metrics" aria-live="off">
-    {#if elapsed}<span>{elapsed}</span>{/if}
+    {#if elapsed}<Elapsed value={elapsed} />{/if}
     {#if elapsed && total != null}<span aria-hidden="true">·</span>{/if}
     {#if total != null}<span title={total.toLocaleString() + ' tokens'}>
         {count(Math.round(counter.current))}<span class="token-unit">&nbsp;tokens</span>

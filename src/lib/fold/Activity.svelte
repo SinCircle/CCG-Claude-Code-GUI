@@ -13,6 +13,7 @@
   import { previewCount, previewTitle, readImageFile, writePreview } from './preview'
   import RollingText from './RollingText.svelte'
   import { alignCommandTime } from './toolMotion.svelte'
+  import Elapsed from '../Elapsed.svelte'
   import { ui } from '../session.svelte'
   import { toolElapsed } from '../taskTime'
   import type { StreamProgress } from '../streamProgress'
@@ -21,7 +22,6 @@
   import { toolRunning, type Action, type Group, type Lang } from './feed'
   import type { CommandTarget } from '../jobs'
   import Tool from './Tool.svelte'
-  import ToolIcon from './ToolIcon.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
   import { disclose, foldTurn, resizeDisclosure } from '../motion'
@@ -201,12 +201,10 @@
 
 {#snippet icon()}
   <span class="glyph">
-    {#if live}
-      <ActivityIcon name={claude ? undefined : glyph} active={moving} {coasting} />
-    {:else if onlyThought}
+    {#if !live && onlyThought}
       <Ellipsis size={15} />
     {:else}
-      <ToolIcon name={glyph} />
+      <ActivityIcon name={live && claude ? undefined : glyph} active={moving} {coasting} />
     {/if}
   </span>
 {/snippet}
@@ -242,14 +240,16 @@
       {/snippet}
       <RollingText {label} {lang} id={callId} children={file && !status ? named : undefined} />
       {#if toolTime}
-        <span
-          class="command-time"
-          use:alignCommandTime={label}
-          aria-live="off"
-          title={lang === 'zh' ? '已运行 ' + toolTime : 'Running for ' + toolTime}
-        >
-          {toolTime}
-        </span>
+        {#key callId}
+          <span
+            class="command-time"
+            use:alignCommandTime={label}
+            aria-live="off"
+            title={lang === 'zh' ? '已运行 ' + toolTime : 'Running for ' + toolTime}
+          >
+            <Elapsed value={toolTime} enter />
+          </span>
+        {/key}
       {/if}
       {@render progress()}
       <span class="arrow"><ChevronDown size={13} /></span>
@@ -316,7 +316,7 @@
     flex: none;
     /* The duration belongs to the visible tool label. */
     margin-inline-start: -4px;
-    white-space: nowrap;
+    white-space: pre;
     font-variant-numeric: tabular-nums;
   }
   /* Once the caption would shrink to just an ellipsis, keep both clocks
@@ -335,14 +335,6 @@
   @container (width < 300px) {
     .command-time + :global(.progress .token-count) {
       display: none;
-    }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .command-time {
-      transition: opacity 140ms var(--ease-out);
-      @starting-style {
-        opacity: 0;
-      }
     }
   }
   .line-count {

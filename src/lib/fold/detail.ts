@@ -554,7 +554,7 @@ export function toolReceipt(item: Action, text: string, lang: Lang) {
   return text
 }
 
-export type CodeLine = { kind: 'add' | 'del' | 'plain'; text: string }
+export type CodeLine = { kind: 'add' | 'del' | 'plain'; text: string; edit?: number }
 export function changeLines(item: Action, input = toolInput(item)): CodeLine[] {
   if (item.writeTail) return item.writeTail.lines.map((text) => ({ kind: 'add' as const, text }))
   const lines: CodeLine[] = []
@@ -565,8 +565,9 @@ export function changeLines(item: Action, input = toolInput(item)): CodeLine[] {
     for (const row of rows) lines.push({ kind, text: row })
   }
   const edits = item.name === 'MultiEdit' && Array.isArray(input.edits) ? input.edits : [input]
-  for (const edit of edits) {
+  for (const [index, edit] of edits.entries()) {
     if (!edit || typeof edit !== 'object') continue
+    const begin = lines.length
     const from = printable(edit.old_string)
     const to = printable(edit.new_string ?? edit.content ?? edit.new_source)
     // Bound CPU time for large/generated files and half-streamed replacements.
@@ -579,6 +580,7 @@ export function changeLines(item: Action, input = toolInput(item)): CodeLine[] {
       push('del', from)
       push('add', to)
     }
+    if (edits.length > 1) for (let i = begin; i < lines.length; i++) lines[i].edit = index
   }
   return lines
 }

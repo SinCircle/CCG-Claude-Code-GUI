@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ui, t } from './session.svelte'
+  import Elapsed from './Elapsed.svelte'
   import type { StreamProgress } from './streamProgress'
   const app = $derived(ui.app)
   import { count } from './claude'
@@ -75,11 +76,13 @@
       <span class="metrics">
         {#if total}<span class="token-count">
             {total}<span class="token-unit">{' tokens'}</span>{elapsed ? ' · ' : ''}
-          </span>{/if}{elapsed}{waiting ? ' ·' : ''}
+          </span>{/if}{#if elapsed}<Elapsed value={elapsed} />{/if}{waiting ? ' ·' : ''}
       </span>
     {/if}
     {#if waiting}
-      <span class="response-wait">{t('等待回复', 'Waiting for a response')} · {$clock.quiet}s</span>
+      <span class="response-wait">
+        {t('等待回复', 'Waiting for a response')} · <Elapsed value={$clock.quiet + 's'} />
+      </span>
     {/if}
   </span>
 {/if}

@@ -3,12 +3,19 @@
   import { onDestroy } from 'svelte'
   import type { Lang } from './feed'
 
-  let { text, lang }: { text: string; lang: Lang } = $props()
+  let {
+    text = '',
+    lang,
+    image,
+  }: { lang: Lang } & (
+    { text: string; image?: never } | { text?: never; image: () => Promise<void> }
+  ) = $props()
   let status = $state<'copy' | 'ok' | 'failed'>('copy')
   let timer: ReturnType<typeof setTimeout>
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text)
+      if (image) await image()
+      else await navigator.clipboard.writeText(text)
       status = 'ok'
     } catch {
       status = 'failed'
@@ -26,13 +33,24 @@
         ? lang === 'zh'
           ? '复制失败'
           : 'Unable to copy'
-        : lang === 'zh'
-          ? '复制'
-          : 'Copy',
+        : image
+          ? lang === 'zh'
+            ? '复制为图片'
+            : 'Copy as image'
+          : lang === 'zh'
+            ? '复制'
+            : 'Copy',
   )
 </script>
 
-<button type="button" data-copy title={label} aria-label={label} onclick={copy}>
+<button
+  type="button"
+  data-copy={image ? undefined : ''}
+  data-copy-image={image ? '' : undefined}
+  title={label}
+  aria-label={label}
+  onclick={copy}
+>
   {#if status === 'ok'}<Check size={15} />{:else if status === 'failed'}<X size={15} />{:else}<Copy
       size={14}
     />{/if}

@@ -585,11 +585,58 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await send({ type: 'assistant', message: { content: [read('a'), read('b')] } }, result('b'))
   await page.clock.runFor(7999)
   assert.equal(await timer.count(), 0)
+  // The stream clock is virtual. Pause the real, short Web Animations on
+  // creation so even a slow CI machine can inspect the intermediate frames.
+  await header.evaluate((el) => {
+    window.timerProbe = new MutationObserver(() => {
+      for (const a of el.querySelector('.command-time')?.getAnimations({ subtree: true }) ?? [])
+        if (a.playState === 'running') a.pause()
+    })
+    window.timerProbe.observe(el, { childList: true, subtree: true })
+  })
+  async function timerFrames(change) {
+    await timer.evaluate((node, change) => {
+      const animations = node.getAnimations({ subtree: true })
+      if (node.querySelector('.time-out')) throw Error('Unexpected outgoing digits')
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches || change === 'tick') {
+        if (animations.length) throw Error('Timer should be still')
+        return
+      }
+      const digits = node.querySelector('.digits')
+      const at = (progress) => {
+        for (const a of animations) a.currentTime = progress * a.effect.getTiming().duration
+        return {
+          opacity: Number(getComputedStyle(digits).opacity),
+          width: node.getBoundingClientRect().width,
+          y: digits.getBoundingClientRect().y,
+        }
+      }
+      const a = at(0),
+        b = at(0.3),
+        c = at(1)
+      if (!(a.width < b.width && b.width < c.width && a.y === b.y && b.y === c.y))
+        throw Error('Timer must resize without rolling: ' + JSON.stringify([a, b, c]))
+      if (
+        change === 'enter' ? !(a.opacity < b.opacity && b.opacity < c.opacity) : a.opacity !== c.opacity
+      )
+        throw Error('Only the initial appearance should fade')
+      for (const animation of animations) animation.finish()
+    }, change)
+  }
   await page.clock.runFor(1)
   assert.equal(await timer.innerText(), '8s')
+  await timerFrames('enter')
   await page.clock.runFor(1000)
   assert.equal(await timer.innerText(), '9s')
-  await page.clock.fastForward(11000)
+  await timerFrames('tick')
+  await page.clock.runFor(1000)
+  assert.equal(await timer.innerText(), '10s')
+  await timerFrames('resize')
+  await page.evaluate(() => {
+    window.timerProbe.disconnect()
+    delete window.timerProbe
+  })
+  await page.clock.fastForward(10000)
   assert.match(await header.innerText(), /Reading a.md/)
   assert.equal(await timer.innerText(), '20s')
   assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
@@ -630,12 +677,17 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.match(await header.innerText(), /Read a.md/)
   const title = await header.locator('.label').elementHandle()
   // Measure the painted centre, not just the fixed-size slot. These offsets
-  // are from the Read loop and the 18px Claude mark, including during scale.
+  // are from the Read loop and the 18px Claude mark throughout the dissolve.
   const checkAlignment = async () => {
     const centres = await header.locator('.glyph').evaluate((el) => {
       const slot = el.getBoundingClientRect()
+      for (const layer of el.querySelectorAll('.slot, .face')) {
+        const style = getComputedStyle(layer)
+        if (style.scale !== 'none' || style.transform !== 'none') throw Error('Icon was scaled')
+      }
       return [...el.querySelectorAll('img, [data-tool="Read"]')].map((node) => {
         const rect = node.getBoundingClientRect()
+        if (rect.width !== (node.matches('img') ? 18 : 16)) throw Error('Icon size changed')
         const centre = node.matches('img') ? 9.35 / 18 : 7.9 / 16
         return rect.left + rect.width * centre - slot.left
       })

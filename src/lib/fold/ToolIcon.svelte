@@ -120,9 +120,11 @@
   {:else if name === 'WebFetch'}
     <path d="M4 12.5h-.5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H12M1.5 5.5h13" />
     <circle cx="4" cy="3.5" r=".65" fill="currentColor" stroke="none" />
-    <path d="M8 7.25V14" />
-    <path class="motion download" d="m5.5 11.75 2.5 2.5 2.5-2.5" />
-    {#if playing}<path class="motion download next" d="m5.5 11.75 2.5 2.5 2.5-2.5" />{/if}
+    <g class="downloads">
+      <path class="motion download" d="m5.75 8 2.25 2.25 2.25-2.25" />
+      <path class="motion download second" d="m5.75 8 2.25 2.25 2.25-2.25" />
+      {#if playing}<path class="motion download third" d="m5.75 8 2.25 2.25 2.25-2.25" />{/if}
+    </g>
   {:else if name === 'Workflow'}
     <rect x="1" y="6" width="4" height="4" rx="1" />
     <rect x="10.5" y="1.5" width="4.5" height="4" rx="1" />
@@ -230,7 +232,13 @@
   .sphere {
     clip-path: circle(6.25px at 8px 8px) view-box;
   }
-  .download.next {
+  .downloads {
+    clip-path: inset(7px 0 1px) view-box;
+  }
+  .download.second {
+    transform: translateY(3.75px);
+  }
+  .download.third {
     display: none;
   }
   .sheets {
@@ -252,8 +260,12 @@
     .playing .rest {
       display: none;
     }
-    .playing .download.next {
+    .playing .download.third {
       display: block;
+      animation-delay: -1.2s;
+    }
+    .playing .download.second {
+      animation-delay: -0.6s;
     }
     .playing .terminal-window {
       display: block;
@@ -279,9 +291,6 @@
     }
     .playing .enter {
       animation-name: enter;
-    }
-    .playing .next {
-      animation-delay: -0.9s;
     }
     svg.playing:has(> .trace) {
       overflow: visible;
@@ -361,8 +370,7 @@
     }
     .playing .download {
       animation-name: download;
-      transform-origin: 8px 14.25px;
-      animation-timing-function: cubic-bezier(0.35, 0.1, 0.2, 0.98);
+      animation-timing-function: cubic-bezier(0.35, 0.29, 0.65, 0.71);
     }
     .playing .pulse {
       --travel: -13px;
@@ -497,13 +505,10 @@
   }
   @keyframes download {
     from {
-      transform: translateY(-6.5px) scale(0);
-    }
-    60% {
-      transform: translateY(-1.5px) scale(1);
+      transform: translateY(-4px);
     }
     to {
-      transform: translateY(0.75px) scale(0);
+      transform: translateY(7.5px);
     }
   }
   @keyframes scroll {

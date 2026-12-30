@@ -60,6 +60,11 @@ async function nextBlock(messages) {
   const dialog = messages.filter((m) => m.role === 'user' || m.role === 'assistant')
   const last = dialog.at(-1)
   const prompt = last?.role === 'user' ? messageText(last) : ''
+  if (gui && dialog.some((m) => messageText(m).includes('CCG_CONTINUE_TEST'))) {
+    if (prompt.includes('Continue from where you left off.'))
+      return { type: 'text', text: 'CCG resumed successfully' }
+    return { type: 'text', text: 'CCG partial reply ' + 'streaming '.repeat(90) }
+  }
   if (gui && prompt.includes('CCG_DOCUMENT_TEST')) {
     // Only the document suite creates docs/. Exercise explicit file links and inline images.
     const docs = join(cwd, 'docs')
@@ -198,6 +203,7 @@ async function nextBlock(messages) {
       ['Read', { file_path }],
       ['Edit', { file_path, old_string: 'initial', new_string: 'middle' }],
       ['Edit', { file_path, old_string: 'middle', new_string: 'final' }],
+      ['Edit', { file_path, old_string: 'format-47', new_string: 'web-export' }],
       ['Write', { file_path: join(cwd, 'added.ts'), content: 'export const added = true\n' }],
     ]
     const next = steps[calls.length]
@@ -389,6 +395,7 @@ async function handle(req, res) {
     : data.match(/.{1,12}/gs)
   for (const part of parts) {
     if (gui) await delay(85)
+    if (res.destroyed) return
     send('content_block_delta', {
       index: 0,
       delta: tool

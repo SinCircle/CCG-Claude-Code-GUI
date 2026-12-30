@@ -46,5 +46,5 @@ export function retryCause(event: any, lang: Lang) {
 export function retryReason(event: any, lang: Lang) {
   return [lang === 'zh' ? '正在重试' : 'Retrying', event.attempt, retryCause(event, lang)]
     .filter(Boolean)
-    .join(' · ')
+    .join(' ')
 }

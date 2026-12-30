@@ -5,7 +5,7 @@
   import { disclose, foldTargets, foldTurn } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
-  import { untrack, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { ChevronDown, Pencil } from 'lucide-svelte'
   import FailureNotice from './FailureNotice.svelte'
   import type { Job } from '../jobs'
@@ -18,6 +18,7 @@
   import { directTools, disclosureKeys, processLabel, reportingReply } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
+  import { trackSteers } from './steerMotion'
   import { findInRows, hitIndex, type FindRequest } from '../chatLibrary'
   import { followHit } from './findMessage'
   import TurnReview from './TurnReview.svelte'
@@ -137,6 +138,13 @@
   // when the CLI starts a steer and the status moves to the other side.
   const waiting = $derived(waitingSteers.length ? new Feed().update(waitingSteers) : [])
   const entries = $derived([...displayed, null, ...waiting])
+  // Only measure the queue at the receipt boundary, never on token deltas.
+  $effect.pre(() => {
+    const next = waitingSteers
+    if (!root || !untrack(() => busy && !editing && !embedded)) return
+    const finish = trackSteers(root, next)
+    if (finish) void tick().then(finish)
+  })
   // Only animate rows that actually disappear into a closed disclosure.
   const folded = $derived.by(() => {
     const keys = new Set<number>()
@@ -253,6 +261,7 @@
       row.kind === 'user' ? mentions(row.text, true, row.images?.length, row.imageNames) : undefined}
     <article
       data-message={row.key}
+      data-waiting={row.kind === 'user' && row.steer && waiting.includes(row) ? row.uuid : undefined}
       class:user={row.kind === 'user'}
       class:error={row.error}
       out:foldTurn|global={row.key}
@@ -324,16 +333,7 @@
           <span class="label ellipsis">{label}</span>
           <span class="arrow"><ChevronDown size={13} /></span>
         </button>
-        {#if !embedded}<TurnReview
-            {row}
-            {lang}
-            {cwd}
-            {open}
-            onopen={() => {
-              if (open) toggle(row.key)
-              oninspect?.()
-            }}
-          />{/if}
+        {#if !embedded}<TurnReview {row} {lang} {oninspect} />{/if}
         {#if open}
           {@const tools = directTools(row)}
           <div class="fold-body process-body" class:direct={!!tools} use:localScroll transition:disclose>
@@ -401,9 +401,8 @@
       grid-template-rows: auto minmax(0, 1fr);
     }
   }
-  /* The chevron slot doubles as the gap between adjacent disclosures. */
-  .process > .summary:has(+ :global(.review-tools)),
-  .process > :global(.review-tools > .fold-toggle) {
+  /* Only the execution summary is a disclosure. */
+  .process > .summary:has(+ :global(.review-tools)) {
     align-self: start;
     gap: 0;
     padding-inline-end: 2px;

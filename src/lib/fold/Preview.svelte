@@ -1,7 +1,10 @@
 <script lang="ts">
-  import { CodeXml, Maximize2, Table2 } from 'lucide-svelte'
+  import { CodeXml, FoldHorizontal, Maximize2, Table2, UnfoldHorizontal } from 'lucide-svelte'
   import { onMount, untrack } from 'svelte'
   import Chart from './Chart.svelte'
+  import Copy from './Copy.svelte'
+  import { copyImage } from '../context-menu'
+  import { chartImage } from './chartImage'
   import { mermaidChart, parseChart } from './chart'
   import { diagramTitle, diagramImage, renderDiagram } from './diagram'
 
@@ -22,6 +25,23 @@
   let image = $state('')
   let pending = $state(!!diagram)
   let zoom = $state<HTMLButtonElement>()
+  let card = $state<HTMLDivElement>()
+  let full = $state(true)
+  let canSwitch = $state(false)
+  const axisAction = $derived(
+    full
+      ? zh
+        ? '精简横轴标签'
+        : 'Show fewer x-axis labels'
+      : zh
+        ? '完整显示横轴'
+        : 'Show all x-axis labels',
+  )
+  function copyPreview() {
+    if (!card) throw new Error('Preview unavailable')
+    const diagram = zoom?.querySelector('img')
+    return copyImage(diagram ?? chartImage(card))
+  }
 
   onMount(() => {
     if (!diagram) return
@@ -53,7 +73,7 @@
 </script>
 
 {#if chart || image || pending}
-  <div class="preview" class:source={mode === 'source'}>
+  <div class="preview" class:source={mode === 'source'} bind:this={card}>
     <div class="heading">
       <div class="caption">
         <span>{title}</span>{#if unit}<span class="unit" class:english={!zh}>
@@ -63,14 +83,35 @@
       {#if mode === 'preview' && chart?.series[0].name}
         <div class="legend">
           {#each chart.series as s, j}
+            {@const line = (s.mark ?? chart.type) === 'line'}
             <span>
-              <i class:line={(s.mark ?? chart.type) === 'line'} style:color={'var(--c' + j + ')'}
-              ></i>{s.name}
+              <i class:line style:color={'var(--c' + j + ')'}>
+                {#if line}<b></b>{/if}
+              </i>{s.name}
             </span>
           {/each}
         </div>
       {/if}
       <div class="controls">
+        {#if mode === 'preview' && chart && canSwitch}
+          <button
+            type="button"
+            class="axis-toggle"
+            title={axisAction}
+            aria-label={axisAction}
+            onclick={() => (full = !full)}
+          >
+            {#if full}<FoldHorizontal size={16} />{:else}<UnfoldHorizontal size={16} />{/if}
+          </button>
+        {/if}
+        {#if !chart && mode !== 'source' && image}
+          <button type="button" title={enlarge} aria-label={enlarge} onclick={() => zoom?.click()}>
+            <Maximize2 size={16} />
+          </button>
+        {/if}
+        {#if mode === 'preview' && (chart || image)}
+          <Copy lang={zh ? 'zh' : 'en'} image={copyPreview} />
+        {/if}
         {#if chart}
           <button
             type="button"
@@ -80,10 +121,6 @@
             onclick={() => (mode = mode === 'table' ? 'preview' : 'table')}
           >
             <Table2 size={16} />
-          </button>
-        {:else if mode !== 'source' && image}
-          <button type="button" title={enlarge} aria-label={enlarge} onclick={() => zoom?.click()}>
-            <Maximize2 size={16} />
           </button>
         {/if}
         <button
@@ -99,7 +136,7 @@
     </div>
     {#if mode !== 'source'}
       {#if chart}
-        <Chart {chart} {zh} table={mode === 'table'} />
+        <Chart {chart} {zh} {full} bind:canSwitch table={mode === 'table'} />
       {:else if image}
         <button
           type="button"
@@ -150,10 +187,17 @@
   }
   .heading {
     position: relative;
-    padding-right: 58px;
+    --controls: 58px;
+    padding-right: var(--controls);
     min-height: 24px;
     flex-wrap: wrap;
     gap: 4px 16px;
+  }
+  .heading:has(:global([data-copy-image])) {
+    --controls: 87px;
+  }
+  .heading:has(.axis-toggle) {
+    --controls: 116px;
   }
   .caption {
     display: flex;
@@ -195,8 +239,7 @@
     width: 16px;
     height: 2px;
   }
-  .line::before {
-    content: '';
+  .line b {
     width: 6px;
     height: 6px;
     background: currentColor;
@@ -204,8 +247,18 @@
   }
   @container (max-width:360px) {
     .legend {
+      flex-basis: calc(100% + var(--controls));
+      margin-right: calc(-1 * var(--controls));
+    }
+  }
+  @container (max-width:260px) {
+    .heading {
+      padding-right: 0;
+      padding-top: 26px;
+    }
+    .legend {
       flex-basis: 100%;
-      margin-right: -58px;
+      margin-right: 0;
     }
   }
   .controls {
@@ -215,7 +268,8 @@
     gap: 3px;
     user-select: none;
   }
-  .controls button {
+  .controls button,
+  .controls :global([data-copy-image]) {
     color: var(--subtle);
     height: 24px;
     width: 26px;

@@ -128,6 +128,17 @@
     const field = terminal?.querySelector('textarea') || textField(target)
     const link = target.closest<HTMLElement>('[data-file-path]')?.dataset
     const path = link?.filePath
+    const directory = path && (isDirectoryPath(path) || link.directory === 'true')
+    const copyFile = (file: string) =>
+      add(
+        'copy-file',
+        Copy,
+        t('复制文件', 'Copy file'),
+        () => app.transferFile('copy_file', file),
+        '',
+        false,
+        true,
+      )
     const selection = window.getSelection()
     const selected =
       !field &&
@@ -169,11 +180,14 @@
     // An inline image reference selects its label on right-click. Keep
     // the bitmap available alongside copying or quoting that selection.
     if (!field) {
+      const chartCopy = target.closest('.preview')?.querySelector<HTMLButtonElement>('[data-copy-image]')
+      if (chartCopy)
+        add('copy-image', ImageIcon, t('复制为图片', 'Copy as image'), () => chartCopy.click())
       const image =
         target.closest<HTMLCanvasElement>('.sheet > canvas') ??
         target.closest<HTMLImageElement>('.image-viewer img') ??
         zoomImage(target)
-      if (image) {
+      if (image && !chartCopy) {
         const label =
           image instanceof HTMLCanvasElement
             ? t('复制此页为图片', 'Copy page as image')
@@ -181,12 +195,15 @@
         add('copy-image', ImageIcon, label, () => copyImage(image))
         if (image instanceof HTMLImageElement && (!path || selected)) {
           const source = imageFilePath(image)
-          if (source) reveal(source)
+          if (source) {
+            reveal(source)
+            if (!path) copyFile(source)
+          }
         }
       }
     }
+    if (path && selected && !directory) copyFile(path)
     if (path && !selected) {
-      const directory = isDirectoryPath(path) || link.directory === 'true'
       if (directory) {
         add('open-folder', FolderOpen, t('在资源管理器中打开', 'Open in Explorer'), () =>
           app.openDocument(path),
@@ -201,13 +218,18 @@
           app.openExternal(path),
         )
       }
-      if (!directory) reveal(path)
-      add('copy-path', Copy, t('复制路径', 'Copy path'), write(path), '', false, true)
+      if (!directory) {
+        reveal(path)
+        copyFile(path)
+      }
       add(
         'copy-filename',
         TextQuote,
         directory ? t('复制文件夹名', 'Copy folder name') : t('复制文件名', 'Copy file name'),
         write(basename(path)),
+        '',
+        false,
+        !!directory,
       )
     } else if (field) {
       const actions = editingActions(field, !!terminal)
@@ -412,7 +434,6 @@
     const y = menuAxis(menu.y, element.offsetHeight, innerHeight)
     element.style.left = x + 'px'
     element.style.top = y + 'px'
-    element.style.transformOrigin = menu.x - x + 'px ' + (menu.y - y) + 'px'
     if (menu.keyboard) highlight(menuIndex(menu.items, -1, 'Home'))
     return { destroy: () => element.remove() }
   }

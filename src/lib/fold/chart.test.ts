@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chartColumns, chartScale, mermaidChart, parseChart } from './chart'
+import { chartColumns, chartLayout, chartScale, mermaidChart, parseChart } from './chart'
 import { diagramTitle } from './diagram'
 import { createParser } from './markdown'
 import zh from '../settings/instructions.zh.md?raw'
@@ -39,6 +39,37 @@ describe('preview fences', () => {
 })
 
 describe('chart alignment', () => {
+  it('keeps every label in full mode and only widens a crowded plot', () => {
+    for (const banded of [true, false])
+      for (const viewport of [74, 154, 266, 494, 676, 1024])
+        for (const n of [2, 7, 29, 49, 256])
+          for (const length of [31, 84, 85, 150, 430]) {
+            const sizes = Array.from({ length: n }, (_, i) => (i % 2 ? 22 : length))
+            const layout = chartLayout(viewport, 28, sizes, banded, true, 21)
+            expect(layout.width).toBeGreaterThanOrEqual(viewport)
+            expect(layout.slots.every((s) => s.visible)).toBe(true)
+            expect(layout.wrapped || layout.slots.every((s, i) => s.labelWidth >= sizes[i])).toBe(true)
+            if (layout.width > viewport) expect(layout.canSwitch).toBe(true)
+          }
+    const wide = chartLayout(1024, 28, Array(29).fill(31), true, true)
+    expect(wide.width).toBe(1024)
+    const short = chartLayout(490, 28, [18, 18, 18], false, true)
+    expect(short.canSwitch).toBe(false)
+  })
+  it('allows the reader to thin out dates without skipping data or either end', () => {
+    for (const banded of [true, false]) {
+      const sizes = Array(49).fill(62)
+      const full = chartLayout(490, 28, sizes, banded, true)
+      const sparse = chartLayout(490, 28, sizes, banded, false)
+      expect(full.width).toBeGreaterThan(490)
+      expect(sparse.width).toBe(490)
+      expect(sparse.slots).toHaveLength(49)
+      expect(sparse.slots[0].visible && sparse.slots.at(-1)?.visible).toBe(true)
+      expect(sparse.slots.some((s) => !s.visible)).toBe(true)
+      expect(sparse.angle).toBe(0)
+      expect(sparse.canSwitch).toBe(true)
+    }
+  })
   it('tilts the entire date axis only as far as needed before skipping any dates', () => {
     const sizes = [54, 54, 54, 54, 54, 54, 31]
     for (const [width, expected] of [
@@ -124,6 +155,15 @@ describe('chart alignment', () => {
 })
 
 describe('local chart data', () => {
+  it('renders larger rankings and date series through both chart formats', () => {
+    for (const n of [49, 256]) {
+      const labels = Array.from({ length: n }, (_, i) => String(i + 1))
+      const values = labels.map(Number)
+      expect(parse({ labels, values })?.labels).toEqual(labels)
+      expect(parse({ type: 'line', labels, values })?.labels).toEqual(labels)
+      expect(mermaidChart('xychart\nbar [' + values.join(',') + ']', true)?.labels).toEqual(labels)
+    }
+  })
   it('accepts signed decimals and groups with aligned categories', () => {
     const series = [
       { name: 'A', values: [-0.12, 0.01] },
@@ -159,7 +199,7 @@ describe('local chart data', () => {
       { labels: ['', 'A'] },
       { type: 'pie', values: [-1, 2] },
       { type: 'pie', values: [0, 0] },
-      { labels: Array(49).fill('x'), values: Array(49).fill(1) },
+      { labels: Array(257).fill('x'), values: Array(257).fill(1) },
       { type: 'pie', labels: Array(9).fill('x'), values: Array(9).fill(1) },
       { series: [{ name: 'x', values: [3, 4] }] },
       { values: undefined, series: Array(2).fill({ name: 'x', values: [3, 4] }) },

@@ -284,6 +284,8 @@ fn main() {
             documents::open_document,
             documents::open_directory,
             documents::reveal_document,
+            documents::transfer::copy_file,
+            documents::transfer::drag_file,
             explorer_menu::set_explorer_menu,
             is_project_folder,
             missing_draft_paths,

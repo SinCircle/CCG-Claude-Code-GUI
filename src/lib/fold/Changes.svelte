@@ -1,5 +1,7 @@
 <script lang="ts">
   import { changeLines } from './detail'
+  import { characterDiff } from './characterDiff'
+  import DiffText from './DiffText.svelte'
   import type { Action, Lang } from './feed'
   import { previewCount, type writePreview } from './preview'
   let {
@@ -17,6 +19,9 @@
   let limit = $state(650)
   const shown = $derived(compact ? lines.slice(-7) : lines.slice(0, limit))
   const hidden = $derived(lines.length - shown.length)
+  const marks = $derived(
+    characterDiff(lines, compact ? hidden : 0, compact ? lines.length : shown.length),
+  )
 </script>
 
 {#if shown.length}
@@ -26,9 +31,11 @@
       </div>{/if}
     <div class="lines">
       {#each shown as line}
+        {@const parts = marks.get(line)}
         <div class={'line ' + line.kind}>
           <span>{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}</span>
-          <code>{line.text || ' '}</code>
+          {#if parts}<code><DiffText {parts} removed={line.kind === 'del'} /></code>
+          {:else}<code>{line.text || ' '}</code>{/if}
         </div>
       {/each}
     </div>

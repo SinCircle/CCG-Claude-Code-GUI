@@ -71,7 +71,7 @@
 
 <style>
   .slot {
-    /* The 18px Claude mark stays fixed. Both faces scale about its optical centre. */
+    /* All faces share the Claude mark's optical centre at their native size. */
     --mark-x: 0.35px;
   }
   .slot,
@@ -80,7 +80,6 @@
     place-items: center;
     width: 18px;
     height: 18px;
-    transform-origin: calc(50% + var(--mark-x)) center;
   }
   .face {
     grid-area: 1 / 1;

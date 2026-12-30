@@ -15,11 +15,40 @@ pub struct Review {
     token: Option<String>,
 }
 
-fn rebuild(result: &Value, name: &str) -> Option<(Option<String>, String)> {
-    if result["userModified"] == true {
+const MAX_FILE: usize = 2 * 1024 * 1024;
+
+// Only use edits recorded in a successful receipt. A MultiEdit can refer to
+// text written by the preceding edit, so apply them in order and fail closed.
+fn apply_edit(original: &str, edit: &Value) -> Option<String> {
+    if edit["userModified"] == true {
         return None;
     }
+    let field = |camel: &str, snake: &str| edit.get(camel).or_else(|| edit.get(snake));
+    let from = field("oldString", "old_string")?.as_str()?;
+    let to = field("newString", "new_string")?.as_str()?;
+    if from.is_empty() {
+        return None;
+    }
+    let all = match field("replaceAll", "replace_all") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
+    let count = original.matches(from).count();
+    if count == 0
+        || (!all && count != 1)
+        || (original.len() - from.len() * count).saturating_add(to.len().saturating_mul(count))
+            > MAX_FILE
+    {
+        return None;
+    }
+    Some(original.replace(from, to))
+}
+
+fn rebuild(result: &Value, name: &str) -> Option<(Option<String>, String)> {
     let original = result["originalFile"].as_str();
+    if result["userModified"] == true || original.is_some_and(|s| s.len() > MAX_FILE) {
+        return None;
+    }
     let after = match name {
         "Write" => {
             match result["type"].as_str()? {
@@ -29,28 +58,23 @@ fn rebuild(result: &Value, name: &str) -> Option<(Option<String>, String)> {
             }
             result["content"].as_str()?.to_owned()
         }
-        "Edit" => {
-            let original = original?;
-            let from = result["oldString"].as_str()?;
-            let to = result["newString"].as_str()?;
-            if from.is_empty() || !original.contains(from) {
+        "Edit" => apply_edit(original?, result)?,
+        "MultiEdit" => {
+            let edits = result["edits"].as_array()?;
+            if edits.is_empty() || edits.len() > 512 {
                 return None;
             }
-            let count = original.matches(from).count();
-            if to.len().saturating_mul(count) > 2 * 1024 * 1024 {
-                return None;
+            let mut budget = 16 * 1024 * 1024usize;
+            let mut text = original?.to_owned();
+            for edit in edits {
+                budget = budget.checked_sub(text.len())?;
+                text = apply_edit(&text, edit)?;
             }
-            if result["replaceAll"] == true {
-                original.replace(from, to)
-            } else if count == 1 {
-                original.replacen(from, to, 1)
-            } else {
-                return None;
-            }
+            text
         }
         _ => return None,
     };
-    if after.len() > 2 * 1024 * 1024 || original.is_some_and(|s| s.len() > 2 * 1024 * 1024) {
+    if after.len() > MAX_FILE {
         return None;
     }
     Some((original.map(str::to_owned), after))
@@ -59,15 +83,20 @@ fn inspect(rows: &[Value], cwd: &str, ids: &HashSet<String>) -> Vec<Review> {
     let mut files: Vec<Review> = vec![];
     let mut by_path = HashMap::new();
     let mut results = HashMap::new();
+    let mut failed = HashSet::new();
     for row in rows {
         let Some(blocks) = row["message"]["content"].as_array() else {
             continue;
         };
         if row["type"] == "user" && blocks.len() == 1 {
             let block = &blocks[0];
-            if block["type"] == "tool_result" && block["is_error"] != true {
+            if block["type"] == "tool_result" {
                 if let Some(call) = block["tool_use_id"].as_str() {
-                    results.insert(call, &row["ccg_receipt"]);
+                    if block["is_error"] == true {
+                        failed.insert(call);
+                    } else {
+                        results.insert(call, &row["ccg_receipt"]);
+                    }
                 }
             }
         }
@@ -100,9 +129,14 @@ fn inspect(rows: &[Value], cwd: &str, ids: &HashSet<String>) -> Vec<Review> {
                 .unwrap_or_else(|| raw.to_owned());
             let key = cwd_key(&label);
             if !ids.contains(call) {
+                if failed.contains(call) {
+                    continue;
+                }
                 if let Some(&i) = by_path.get(&key) {
                     let entry: &mut Review = &mut files[i];
-                    entry.status = "later"
+                    if entry.status == "ready" {
+                        entry.status = "later";
+                    }
                 }
                 continue;
             }
@@ -120,6 +154,13 @@ fn inspect(rows: &[Value], cwd: &str, ids: &HashSet<String>) -> Vec<Review> {
             });
             let entry = &mut files[i];
             entry.calls.push(call.to_owned());
+            if entry.status == "later" {
+                // A write outside this selection separates two requested edits.
+                // Don't attribute the first partial diff to the entire file.
+                entry.status = "interleaved";
+                entry.before = None;
+                entry.after = None;
+            }
             if entry.status != "ready" {
                 continue;
             }
@@ -374,6 +415,60 @@ mod tests {
         assert_eq!(inspect(&rows, root, &ids)[0].status, "restored");
         rows.extend(edit("three", &path, "user\r\ngamma", "gamma", "later"));
         assert_eq!(inspect(&rows, root, &ids)[0].status, "later");
+    }
+    #[test]
+    fn multi_edit_replays_receipts_in_order_and_never_guesses_missing_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.txt");
+        let root = dir.path().to_str().unwrap();
+        let old = "alpha\nrepeat\nrepeat\nomega\n";
+        let new = "first\nx\nx\nlast\n";
+        let ids = HashSet::from(["batch".into(), "finish".into()]);
+        let mut rows = edit("batch", &path, old, "alpha", "tmp").to_vec();
+        rows[0]["message"]["content"][0]["name"] = json!("MultiEdit");
+        rows[1]["ccg_receipt"] = json!({"filePath":path, "originalFile":old, "edits":[
+            {"oldString":"alpha","newString":"tmp"},
+            {"old_string":"repeat","new_string":"x","replace_all":true},
+            {"oldString":"tmp","newString":"first"}
+        ]});
+        rows.extend(edit(
+            "finish",
+            &path,
+            "first\nx\nx\nomega\n",
+            "omega",
+            "last",
+        ));
+        fs::write(&path, new).unwrap();
+        let result = inspect(&rows, root, &ids);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].before.as_deref(), Some(old));
+        assert_eq!(result[0].after.as_deref(), Some(new));
+        let token = result[0].token.clone().unwrap();
+        undo(result, &token).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
+        rows[1]["ccg_receipt"]["edits"][1]["replace_all"] = json!(false);
+        assert_eq!(inspect(&rows, root, &ids)[0].status, "unknown");
+        rows[1]["ccg_receipt"]["edits"] = Value::Null;
+        assert_eq!(inspect(&rows, root, &ids)[0].status, "unknown");
+    }
+    #[test]
+    fn a_failed_edit_does_not_hide_a_later_change_but_an_outside_write_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let path = dir.path().join("test.txt");
+        let ids = HashSet::from(["first".into(), "last".into()]);
+        let mut rows = edit("first", &path, "a\nb\nc", "a", "A").to_vec();
+        rows.extend(edit("retry", &path, "A\nb\nc", "b", "B"));
+        rows[3]["message"]["content"][0]["is_error"] = json!(true);
+        rows.extend(edit("last", &path, "A\nb\nc", "c", "C"));
+        fs::write(&path, "A\nb\nC").unwrap();
+        let result = inspect(&rows, root, &ids);
+        assert_eq!(result[0].status, "ready");
+        assert_eq!(result[0].after.as_deref(), Some("A\nb\nC"));
+        rows[3]["message"]["content"][0]["is_error"] = json!(false);
+        let result = inspect(&rows, root, &ids);
+        assert_eq!(result[0].status, "interleaved");
+        assert!(result[0].after.is_none() && result[0].token.is_none());
     }
     #[test]
     fn interleaved_unverified_and_outside_files_are_read_only() {

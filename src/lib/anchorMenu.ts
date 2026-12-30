@@ -23,7 +23,6 @@ export function anchorMenu(
     list.style.left = (right ? rect.right + sideGap : rect.left - list.offsetWidth - sideGap) + 'px'
     const top = Math.max(margin, Math.min(rect.top - 6, innerHeight - margin - list.offsetHeight))
     list.style.top = top + 'px'
-    list.style.transformOrigin = (right ? 'left ' : 'right ') + (rect.top - top + rect.height / 2) + 'px'
   } else {
     const below = innerHeight - rect.bottom - margin - gap
     const above = rect.top - margin - gap
@@ -32,7 +31,6 @@ export function anchorMenu(
     list.style.top = (flip ? rect.top - gap - list.offsetHeight : rect.bottom + gap) + 'px'
     const x = align === 'right' ? rect.right - list.offsetWidth : rect.left
     list.style.left = Math.max(margin, Math.min(x, edge)) + 'px'
-    list.style.transformOrigin = (align === 'right' ? 'right' : 'left') + (flip ? ' bottom' : ' top')
   }
 
   const outside = (event: Event) => {

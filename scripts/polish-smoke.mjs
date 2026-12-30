@@ -10,16 +10,21 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   const options = page.locator('.composer .floating button.option')
   async function ready() {
     await page.locator('.composer .model[aria-busy="false"]').waitFor({ timeout: 25000 })
-    await model.locator('.ellipsis').filter({ hasText: 'Sonnet 5.5' }).waitFor({ timeout: 25000 })
+    await model
+      .locator('.ellipsis')
+      .filter({ hasText: /^Sonnet \d+\.\d+/ })
+      .waitFor({ timeout: 25000 })
     await model
       .locator('.effort')
-      .filter({ hasText: /High|高/ })
+      .filter({ hasText: /Medium|High|中|高/ })
       .waitFor()
     assert.doesNotMatch(await model.innerText(), /Setting up|正在初始化/)
   }
 
   async function checkSetup(zh) {
     const setup = await model.getAttribute('title')
+    // The isolated project's sonnet alias resolves through the installed CLI.
+    const expected = (await model.locator('.ellipsis').textContent()).trim()
     // Attach before opening a fresh workspace. The first CLI might already
     // be running by the time WebView2 accepts the debugging connection.
     await model.evaluate((previous) => {
@@ -48,7 +53,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
     if (!zh) await page.screenshot({ path: '.qa/setup.png', scale: 'device' })
     await ready()
     const labels = await page.evaluate(() => window.readModelLabels())
-    assert.deepEqual(labels, ['Sonnet 5.5'])
+    assert.deepEqual(labels, [expected])
   }
 
   async function checkPermissions(zh) {

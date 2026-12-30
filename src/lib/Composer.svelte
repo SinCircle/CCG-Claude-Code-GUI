@@ -7,6 +7,7 @@
   import { composerDrop, type ComposerItem } from './composerDrop'
   import {
     Plus,
+    Play,
     ArrowUp,
     ChevronDown,
     ChevronRight,
@@ -337,8 +338,7 @@
       clearTimeout(timer)
     }
   })
-  // On exit the next query may already be active. Use the departing panel's
-  // own geometry so a full-width suggestion list never switches to menu zoom.
+  // On exit the next query may already be active. Use the departing panel's style.
   function menuSurface(node: HTMLElement) {
     return surface(node, node.classList.contains('wide') ? 'hint' : 'menu')
   }
@@ -362,7 +362,6 @@
             : rect.left - host.left
       const x = Math.max(0, Math.min(host.width - node.offsetWidth, left))
       node.style.left = x + 'px'
-      node.style.transformOrigin = rect.left + rect.width / 2 - host.left - x + 'px bottom'
       node.style.bottom = host.bottom - rect.top + 6 + 'px'
       node.style.maxHeight = Math.max(100, Math.min(key === 'hint' ? 320 : 480, rect.top - 61)) + 'px'
     }
@@ -1177,6 +1176,15 @@
         >
           <Square size={13} fill="currentColor" />
         </button>
+      {:else if !reading && app.canContinue}
+        <button
+          class="send continue"
+          title={t('继续', 'Continue')}
+          aria-label={t('继续', 'Continue')}
+          onclick={() => app.continueTurn()}
+        >
+          <Play size={15} fill="currentColor" />
+        </button>
       {:else}
         <button
           class="send"
@@ -1328,6 +1336,9 @@
   }
   .bar .send:disabled {
     opacity: 0.5;
+  }
+  .bar .send.continue {
+    padding-left: 1px;
   }
   .bar .send:not(:disabled) {
     box-shadow: 0 1px 4px #19160f12;

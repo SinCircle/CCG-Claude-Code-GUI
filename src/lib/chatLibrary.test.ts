@@ -123,6 +123,21 @@ describe('local library', () => {
   })
 })
 describe('turn review', () => {
+  it('counts project paths once across repeated relative and absolute edits', () => {
+    const actions = ['./src/export.ts', 'd:/project a/SRC/export.ts', 'other/export.ts'].map(
+      (file_path, i) => ({
+        ...edit,
+        toolUseId: 'edit' + i,
+        input: { file_path },
+      }),
+    )
+    const evidence = turnEvidence(
+      { ...work, rows: [{ kind: 'group', key: 2, actions }] },
+      'en',
+      session.cwd,
+    )
+    expect(evidence.fallback.map((file) => file.calls)).toEqual([['edit0', 'edit1'], ['edit2']])
+  })
   it('merges the main turn, ignoring failed calls and subagent tools', () => {
     const result = turnEvidence(work, 'en')
     expect(result.calls).toEqual(['e', 'e2'])

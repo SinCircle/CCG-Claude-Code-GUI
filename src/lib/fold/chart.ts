@@ -39,7 +39,7 @@ export function parseChart(source: string): Chart | undefined {
   if (
     !Array.isArray(labels) ||
     labels.length < (type === 'line' ? 2 : 1) ||
-    labels.length > (type === 'pie' ? 8 : 48) ||
+    labels.length > (type === 'pie' ? 8 : 256) ||
     !labels.every((s) => label(s))
   )
     return
@@ -190,7 +190,13 @@ function tilt(width: number, step: number, sizes: number[], x: (i: number) => nu
 
 // Bars occupy a band. Lines only need enough space at the ends for the
 // first and last labels. Keep both endpoints when space gets tight.
-export function chartColumns(width: number, left: number, labelWidths: number[], banded: boolean) {
+export function chartColumns(
+  width: number,
+  left: number,
+  labelWidths: number[],
+  banded: boolean,
+  sparse = false,
+) {
   const count = labelWidths.length
   const span = Math.max(1, width - left)
   const edge = Math.max(labelWidths[0], labelWidths[count - 1])
@@ -204,7 +210,7 @@ export function chartColumns(width: number, left: number, labelWidths: number[],
   const x = (i: number) => left + inset + i * step
   // A single long category must not hide its neighbours. Give each label
   // up to two lines, sampling only when even a short excerpt won't fit.
-  const preferred = Math.min(40, Math.max(...labelWidths))
+  const preferred = Math.min(sparse ? 120 : 40, Math.max(...labelWidths))
   const visible = tickIndices(count, step, preferred + 10)
   const indices = [...visible]
   const half = (i: number) => labelWidths[i] / 2 + 1
@@ -237,7 +243,7 @@ export function chartColumns(width: number, left: number, labelWidths: number[],
   const preferWrap =
     Math.max(...labelWidths) > maxAxisHeight &&
     slots.every((s, i) => s.visible && labelWidths[i] <= s.labelWidth * 1.8)
-  if (count > 1 && !preferWrap && (wrapped || visible.size < count)) {
+  if (!sparse && count > 1 && !preferWrap && (wrapped || visible.size < count)) {
     const layout = tilt(width, step, labelWidths, x)
     if (layout) {
       for (const [i, slot] of slots.entries()) {
@@ -249,6 +255,37 @@ export function chartColumns(width: number, left: number, labelWidths: number[],
     }
   }
   return { step, slots, angle: 0, axisHeight: wrapped ? 34 : lineHeight, wrapped }
+}
+
+// Try horizontal, tilted and vertical labels within the card first. If that
+// would skip or truncate categories, only the plot needs a wider viewport.
+export function chartLayout(
+  viewport: number,
+  left: number,
+  sizes: number[],
+  banded: boolean,
+  full: boolean,
+  amountWidth = 0,
+) {
+  const fit = chartColumns(viewport, left, sizes, banded)
+  const crowded = fit.wrapped || fit.slots.some((slot) => !slot.visible)
+  const canSwitch = crowded || fit.angle > 0
+  if (!full && canSwitch)
+    return { ...chartColumns(viewport, left, sizes, banded, true), width: viewport, canSwitch }
+  if (!crowded) return { ...fit, width: viewport, canSwitch }
+  const longest = Math.max(...sizes)
+  // Fit a whole number of columns between the pinned y-axis and the edge.
+  // Otherwise a truncated value such as 4.9 can look like .9 after scrolling.
+  const minWidth =
+    longest + 2 > maxAxisHeight
+      ? Math.min(160, Math.ceil(longest / 2) + 14)
+      : Math.max(30, Math.min(54, amountWidth + 9))
+  const available = viewport - left
+  // Bound the exported plot to a 16K canvas even for hundreds of long names.
+  const count = Math.max(Math.floor(available / minWidth), Math.ceil((available * sizes.length) / 16000))
+  const pitch = Math.max(Math.min(minWidth, 54), count > 0 ? available / count : minWidth)
+  const width = Math.max(viewport, left + sizes.length * pitch)
+  return { ...chartColumns(width, left, sizes, true), width, canSwitch }
 }
 
 export function chartScale({ series, range }: Chart) {
