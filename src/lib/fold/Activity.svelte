@@ -15,6 +15,7 @@
   import { alignCommandTime } from './toolMotion.svelte'
   import Elapsed from '../Elapsed.svelte'
   import { ui } from '../session.svelte'
+  import type { ReplyState } from '../replyState.svelte'
   import { toolElapsed } from '../taskTime'
   import type { StreamProgress } from '../streamProgress'
   import Progress from '../Progress.svelte'
@@ -24,7 +25,7 @@
   import Tool from './Tool.svelte'
   import Changes from './Changes.svelte'
   import PreviewFrame from './PreviewFrame.svelte'
-  import { disclose, foldTurn, resizeDisclosure } from '../motion'
+  import { disclose, foldContent, foldTurn, resizeDisclosure, revealElapsed } from '../motion'
   import { localScroll } from './localScroll'
 
   let {
@@ -34,9 +35,7 @@
     lang,
     live,
     embedded = false,
-    status = '',
-    retrying = false,
-    compacting = false,
+    status,
     cwd,
     open,
     toggle,
@@ -48,9 +47,7 @@
     lang: Lang
     live: boolean
     embedded?: boolean
-    status?: string
-    retrying?: boolean
-    compacting?: boolean
+    status?: ReplyState
     cwd: string
     open: boolean
     toggle: () => void
@@ -64,6 +61,8 @@
     oninspect?.()
   }
   const onlyThought = $derived(group.actions.every((a) => a.role === 'thought'))
+  const retrying = $derived(status?.kind === 'retry')
+  const compacting = $derived(status?.kind === 'compacting')
   const last = $derived(group.actions[group.actions.length - 1])
   const current = $derived(live ? liveAction(group) : undefined)
   // A parallel call or a foreground command still owns the row. A background
@@ -145,11 +144,16 @@
     const task = command && ui.app.tasks[command.id]
     return Math.min(item.toolStarted, task?.started ?? Infinity)
   })
+  const groupStarted = $derived(live && !status && !embedded ? group.toolsStarted : undefined)
   const toolProgress = $derived(
-    toolStarted != null ? (embedded ? agentProgress : ui.app.progress) : undefined,
+    toolStarted != null || groupStarted != null
+      ? embedded
+        ? agentProgress
+        : ui.app.progress
+      : undefined,
   )
   $effect(() => {
-    if (toolStarted != null) return toolProgress?.followTool(toolStarted)
+    return toolProgress?.followTool(toolStarted, groupStarted)
   })
   const toolClock = $derived(toolProgress?.clock)
   const toolTime = $derived(
@@ -189,13 +193,13 @@
   const label = $derived.by(() => {
     if (!live) return summarize(group.actions, lang).caption
     if (onlyThought && waiting) return ''
-    return status || caption?.label || ''
+    return status?.label || caption?.label || ''
   })
 </script>
 
 {#snippet progress()}
   {#if live && (!embedded || (waiting && agentProgress))}
-    <Progress {waiting} {agentProgress} {compacting} standalone={!label} />
+    <Progress {waiting} {agentProgress} {compacting} {groupStarted} standalone={!label} />
   {/if}
 {/snippet}
 
@@ -211,7 +215,7 @@
 
 <section out:foldTurn|global={group.key}>
   {#if onlyThought}
-    <div class="summary" class:live>
+    <div class="summary status-line" class:live>
       {@render icon()}
       {#if label}<span class="label ellipsis">{label}</span>{/if}
       {@render progress()}
@@ -219,7 +223,7 @@
   {:else}
     <button
       type="button"
-      class="summary fold-toggle"
+      class="summary status-line fold-toggle"
       class:live
       class:withCount={!open && !!changes?.hidden}
       onclick={toggle}
@@ -240,16 +244,15 @@
       {/snippet}
       <RollingText {label} {lang} id={callId} children={file && !status ? named : undefined} />
       {#if toolTime}
-        {#key callId}
-          <span
-            class="command-time"
-            use:alignCommandTime={label}
-            aria-live="off"
-            title={lang === 'zh' ? '已运行 ' + toolTime : 'Running for ' + toolTime}
-          >
-            <Elapsed value={toolTime} enter />
-          </span>
-        {/key}
+        <span
+          class="command-time"
+          transition:revealElapsed
+          use:alignCommandTime={label}
+          aria-live="off"
+          title={lang === 'zh' ? '已运行 ' + toolTime : 'Running for ' + toolTime}
+        >
+          <Elapsed value={toolTime} />
+        </span>
       {/if}
       {@render progress()}
       <span class="arrow"><ChevronDown size={13} /></span>
@@ -266,7 +269,7 @@
         bind:this={body}
         use:localScroll={{ list: items, follow: live && !inspecting }}
         in:disclose={!open}
-        out:disclose
+        out:foldContent
       >
         {#if open}
           <div class="items" bind:this={items}>
@@ -310,31 +313,33 @@
   .command-time,
   .command-time ~ :global(.progress),
   .command-time ~ .arrow {
-    translate: var(--command-offset, 0px);
+    translate: calc(var(--command-offset, 0px) * var(--clock-share, 1));
   }
   .command-time {
+    --clock-gap: 0.5em;
+    display: grid;
+    overflow: clip;
     flex: none;
     /* The duration belongs to the visible tool label. */
-    margin-inline-start: -4px;
+    margin-inline-start: var(--clock-gap);
     white-space: pre;
     font-variant-numeric: tabular-nums;
   }
   /* Once the caption would shrink to just an ellipsis, keep both clocks
      readable. The full token count and unit stay in the progress tooltip. */
   @container (width < 370px) {
-    button.summary:has(.command-time) {
-      gap: 4px;
+    button.summary.live {
+      --status-gap: 4px;
     }
-    .command-time {
-      margin-inline-start: -1px;
-    }
-    .command-time + :global(.progress .token-unit) {
-      display: none;
+  }
+  @container (300px <= width < 370px) {
+    .command-time + :global(.progress) {
+      --unit-share: calc(1 - var(--clock-share, 1));
     }
   }
   @container (width < 300px) {
-    .command-time + :global(.progress .token-count) {
-      display: none;
+    .command-time + :global(.progress) {
+      --count-share: calc(1 - var(--clock-share, 1));
     }
   }
   .line-count {
@@ -362,13 +367,6 @@
   .filename {
     direction: rtl;
     text-align: left;
-  }
-  .glyph {
-    display: grid;
-    place-items: center;
-    width: 18px;
-    height: 22px;
-    flex: none;
   }
   @media (prefers-reduced-motion: no-preference) {
     .items {

@@ -34,6 +34,8 @@ export function commandHints(local: Command[], native: Command[], zh: boolean) {
       'resume',
       'help',
       'rewind',
+      'fork',
+      'branch',
       'status',
       'permissions',
     ].includes(name)

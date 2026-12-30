@@ -1,18 +1,23 @@
 <script lang="ts">
   import { ui, t } from './session.svelte'
   import Elapsed from './Elapsed.svelte'
+  import StatusMetrics, { separator } from './StatusMetrics.svelte'
+  import { elapsedSeconds } from './taskTime'
   import type { StreamProgress } from './streamProgress'
-  const app = $derived(ui.app)
   import { count } from './claude'
+
+  const app = $derived(ui.app)
   let {
     standalone = false,
     waiting = false,
     compacting = false,
+    groupStarted,
     agentProgress,
   }: {
     standalone?: boolean
     waiting?: boolean
     compacting?: boolean
+    groupStarted?: number
     agentProgress?: StreamProgress
   } = $props()
   const source = $derived(agentProgress ?? app.progress)
@@ -48,13 +53,13 @@
     void $clock
     return source.snapshot()
   })
-  const duration = $derived($clock.elapsed)
-  const total = $derived(tokens ? count(tokens) : '')
-  const elapsed = $derived(
-    duration >= 1
-      ? (duration >= 60 ? Math.floor(duration / 60) + 'm ' : '') + (duration % 60) + 's'
-      : '',
+  const duration = $derived(
+    groupStarted == null
+      ? $clock.elapsed
+      : Math.floor(($clock.now - Math.max(groupStarted, sample.started)) / 1000),
   )
+  const total = $derived(tokens ? count(tokens) : '')
+  const elapsed = $derived(duration >= 1 ? elapsedSeconds(duration) : '')
   const label = $derived([total && total + ' tokens', elapsed].filter(Boolean).join(' · '))
   const hint = $derived(
     [
@@ -71,17 +76,15 @@
 
 {#if (agentProgress || (app.busy && !app.approvals.length)) && sample.started && label}
   <span class="progress" class:waiting title={hint} aria-live="off">
-    {#if !standalone}·{/if}
+    {#if !standalone}{@render separator()}{/if}
     {#if !agentProgress && !(standalone && waiting)}
-      <span class="metrics">
-        {#if total}<span class="token-count">
-            {total}<span class="token-unit">{' tokens'}</span>{elapsed ? ' · ' : ''}
-          </span>{/if}{#if elapsed}<Elapsed value={elapsed} />{/if}{waiting ? ' ·' : ''}
-      </span>
+      <StatusMetrics tokens={total} {elapsed} trailing={waiting} />
     {/if}
     {#if waiting}
       <span class="response-wait">
-        {t('等待回复', 'Waiting for a response')} · <Elapsed value={$clock.quiet + 's'} />
+        {t('等待回复', 'Waiting for a response')}{@render separator()}<Elapsed
+          value={$clock.quiet + 's'}
+        />
       </span>
     {/if}
   </span>
@@ -90,7 +93,7 @@
 <style>
   .progress {
     display: inline-flex;
-    gap: 4px;
+    align-items: baseline;
     flex: none;
     white-space: nowrap;
     font: inherit;
@@ -98,7 +101,7 @@
     color: inherit;
   }
   @container (max-width: 540px) {
-    .waiting .metrics {
+    .waiting :global(.metrics) {
       display: none;
     }
   }

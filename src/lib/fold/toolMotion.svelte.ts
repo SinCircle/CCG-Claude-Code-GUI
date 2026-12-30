@@ -10,6 +10,7 @@ export function alignCommandTime(timer: HTMLElement, _label: string) {
   const range = document.createRange()
   const context = document.createElement('canvas').getContext('2d')
   function align() {
+    if (timer.inert) return
     const label = slot.querySelector('.label')
     let offset = 0
     if (context && label && label.scrollWidth > label.clientWidth) {
@@ -31,6 +32,7 @@ export function alignCommandTime(timer: HTMLElement, _label: string) {
     destroy() {
       observer.disconnect()
       row.style.removeProperty('--command-offset')
+      row.style.removeProperty('--clock-share')
     },
   }
 }

@@ -42,6 +42,42 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('records a first launch without showing old notes, even when no backup is accessible', async () => {
+  const { updater, invoke, store } = await fixture()
+  invoke.mockRejectedValueOnce(new Error('missing'))
+  updater.start(idle)
+  expect(await updater.changesSince()).toBeUndefined()
+  expect(store.get('cf:ccgChangelogVersion')).toBe(version)
+  expect(await updater.changesSince()).toBeUndefined()
+  expect(invoke.mock.calls).toEqual([['previous_ccg_version']])
+})
+
+it('migrates an older cycle and remembers unread versions across launches', async () => {
+  const { updater, invoke, store } = await fixture()
+  store.set('cf:ccgUpdateCycle', JSON.stringify({ version: '0.4.73', at: 1 }))
+  invoke.mockResolvedValueOnce(null)
+  updater.start(idle)
+  expect(await updater.changesSince()).toBe('0.4.73')
+  expect(await updater.changesSince()).toBe('0.4.73')
+  updater.markChangesShown()
+  expect(await updater.changesSince()).toBeUndefined()
+  expect(store.get('cf:ccgChangelogVersion')).toBe(version)
+  expect(invoke).toHaveBeenCalledTimes(1)
+})
+
+it('prefers the verified previous binary over a prewritten update cycle and skips downgrades', async () => {
+  const { updater, invoke, store } = await fixture()
+  store.set('cf:ccgUpdateCycle', JSON.stringify({ version, at: 1 }))
+  invoke.mockResolvedValueOnce('0.4.74')
+  updater.start(idle)
+  expect(await updater.changesSince()).toBe('0.4.74')
+  for (const from of [latest, '0.4.bad', version]) {
+    store.set('cf:ccgChangelogVersion', from)
+    expect(await updater.changesSince()).toBeUndefined()
+    expect(store.get('cf:ccgChangelogVersion')).toBe(version)
+  }
+})
+
 it('never polls in the background by default and only installs the selected release once', async () => {
   const { updater, invoke, store } = await fixture()
   updater.start(idle)

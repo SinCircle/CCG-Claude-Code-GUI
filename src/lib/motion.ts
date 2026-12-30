@@ -5,6 +5,23 @@ export function instant() {
   return document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+// cubicOut expressed as a CSS curve for width changes on running clocks.
+export const elapsedTiming = { duration: 165, easing: 'cubic-bezier(.333333,1,.666667,1)' }
+
+// One reversible transition hands space between a clock and its neighbours.
+// The grid track follows the current digits even if their width changes.
+export function revealElapsed(node: HTMLElement) {
+  if (instant()) return { duration: 0 }
+  const row = node.parentElement!
+  return {
+    duration: elapsedTiming.duration,
+    easing: cubicOut,
+    css: (t: number) =>
+      `grid-template-columns:minmax(0,${t}fr);opacity:${t};margin-inline-start:calc(${t} * var(--clock-gap))`,
+    tick: (t: number) => row.style.setProperty('--clock-share', String(t)),
+  }
+}
+
 const turnDuration = 360
 
 // Shared travel and easing keep consecutive pages side by side throughout the turn.
@@ -217,6 +234,19 @@ export function disclose(node: HTMLElement, skip = false) {
   return slide(node, { duration: disclosureDuration, easing: cubicOut })
 }
 
+// Bare transcript rows and their live preview share a single fade and
+// collapse. Count the space between turns only when the whole row leaves.
+export function foldContent(node: HTMLElement, { gap = '0px' } = {}) {
+  if (instant()) return { duration: 0 }
+  const height = node.getBoundingClientRect().height
+  return {
+    duration: disclosureDuration,
+    easing: cubicOut,
+    css: (t: number, u: number) =>
+      `overflow:hidden;min-height:0;height:${height * t}px;opacity:${t};margin-bottom:calc(-${u} * ${gap})`,
+  }
+}
+
 // A summary can absorb new rows without mounting again. Read its destination
 // keys from the current projection, and animate the summary itself only once.
 const targets = new WeakMap<HTMLElement, () => ReadonlySet<number>>()
@@ -237,14 +267,6 @@ export function foldTurn(node: HTMLElement, rows: number | readonly { key: numbe
       typeof rows === 'number'
         ? targets.get(lane)?.().has(Math.abs(rows))
         : rows.some((row) => leaving.has(row.key))
-    if (!matched) return { duration: 0 }
-    const height = node.getBoundingClientRect().height
-    return {
-      duration: disclosureDuration,
-      easing: cubicOut,
-      // Include the flex gap in the transition so detaching a row costs no space.
-      css: (t: number, u: number) =>
-        `overflow:clip;min-height:0;height:${height * t}px;opacity:${t};margin-bottom:calc(-${u} * var(--turn-gap))`,
-    }
+    return matched ? foldContent(node, { gap: 'var(--turn-gap)' }) : { duration: 0 }
   }
 }

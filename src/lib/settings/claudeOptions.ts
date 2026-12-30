@@ -5,6 +5,7 @@ export type Preferences = {
   outputStyle?: string
   autoCompactEnabled?: boolean
   enableWorkflows?: boolean
+  powerShellTool?: boolean | null
 }
 
 export type Option = {
@@ -137,6 +138,11 @@ export function chatOptions(): Group[] {
             ['false', t('关闭', 'Off')],
           ],
           fallback: t('跟随套餐', 'Plan default'),
+        },
+        {
+          key: 'powerShellTool',
+          label: t('PowerShell 工具', 'PowerShell tool'),
+          note: t('允许在新会话中运行 PowerShell 命令。', 'Run PowerShell commands in new chats.'),
         },
       ],
     },

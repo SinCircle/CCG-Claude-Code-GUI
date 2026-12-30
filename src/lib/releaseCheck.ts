@@ -11,17 +11,22 @@ export function freshCheck(checked: number, ttl: Lifetime, now = Date.now()) {
     : now - checked < ttl
 }
 
+export function compareVersions(a: string, b: string) {
+  const valid = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
+  if (typeof a !== 'string' || typeof b !== 'string' || !valid.test(a) || !valid.test(b)) return NaN
+  const left = a.split('.').map(Number)
+  const right = b.split('.').map(Number)
+  return left[0] - right[0] || left[1] - right[1] || left[2] - right[2]
+}
+
 export function releaseForVersion(
   installed: string,
   latest: string,
   checked = Date.now(),
 ): Release | undefined {
-  const valid = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
-  if (!valid.test(installed) || typeof latest !== 'string' || !valid.test(latest)) return
-  const local = installed.split('.').map(Number)
-  const remote = latest.split('.').map(Number)
-  const part = remote.findIndex((value, i) => value !== local[i])
-  return { latest, available: part >= 0 && remote[part] > local[part], checked }
+  const difference = compareVersions(latest, installed)
+  if (!Number.isFinite(difference)) return
+  return { latest, available: difference > 0, checked }
 }
 
 export function releaseCache(

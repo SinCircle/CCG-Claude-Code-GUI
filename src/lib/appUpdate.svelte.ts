@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { version } from '../../package.json'
 import {
+  compareVersions,
   freshCheck,
   releaseCache,
   releaseForVersion,
@@ -11,6 +12,7 @@ import { invokeUpdate, type UpdateProgress } from './updateProgress'
 
 const preference = 'cf:ccgAutoUpdate'
 const cycleKey = 'cf:ccgUpdateCycle'
+const changelogKey = 'cf:ccgChangelogVersion'
 const interval = 12 * 60 * 60 * 1000
 const retryDelays = [60_000, 5 * 60_000, 15 * 60_000]
 const idleDelay = 5 * 60 * 1000
@@ -68,6 +70,7 @@ class AppUpdate {
   private checking?: Promise<void>
   private lastAttempt?: number
   private automaticAfter = 0
+  private previousVersion?: string
 
   get committing() {
     return this.phase === 'installing' || this.phase === 'restarting'
@@ -113,6 +116,7 @@ class AppUpdate {
     } catch {
       // Absent or malformed state is equivalent to a first launch.
     }
+    this.previousVersion = previous?.version
     if (previous?.version === version) {
       this.automaticAfter = freshCheck(previous.at, interval) ? previous.at + interval : 0
       return
@@ -121,6 +125,34 @@ class AppUpdate {
     const upgraded =
       typeof previous?.version === 'string' && releaseForVersion(previous.version, version)?.available
     this.rememberCycle(upgraded ? Date.now() : 0)
+  }
+
+  // The update cycle can already name the target before it has ever run.
+  // Keep an independent reading position, including across tray-only restarts.
+  async changesSince() {
+    try {
+      let from = localStorage.getItem(changelogKey)
+      if (from === version) return
+      if (!from) {
+        // Migrate existing installations. An in-app install has a verified
+        // backup, a manually replaced executable has the previous cycle.
+        const backup = await invoke<string | null>('previous_ccg_version').catch(() => null)
+        from = backup ?? this.previousVersion ?? null
+      }
+      const since = from && compareVersions(from, version) < 0 ? from : undefined
+      localStorage.setItem(changelogKey, since ?? version)
+      return since
+    } catch {
+      // An unavailable profile must not interrupt startup or trigger a recurring dialog.
+    }
+  }
+
+  markChangesShown() {
+    try {
+      localStorage.setItem(changelogKey, version)
+    } catch {
+      // The notes remain readable in this window.
+    }
   }
 
   setAutomatic(enabled: boolean) {

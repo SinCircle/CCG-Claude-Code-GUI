@@ -47,6 +47,7 @@ export class StreamProgress {
   private lastHeartbeat = 0
   private inThought = false
   private toolStarted?: number
+  private groupStarted?: number
   private runningTools = new Set<string>()
   private complete = 0
   private confirmed = 0
@@ -62,11 +63,14 @@ export class StreamProgress {
 
   // Align the shared ticks to the visible call. Its first 8s and later whole
   // seconds can fall between the turn's half-second ticks.
-  followTool(started: number) {
+  followTool(started?: number, groupStarted?: number) {
     this.toolStarted = started
+    this.groupStarted = groupStarted
     this.refresh?.()
     return () => {
-      if (this.toolStarted === started) this.toolStarted = undefined
+      if (this.toolStarted === started && this.groupStarted === groupStarted) {
+        this.toolStarted = this.groupStarted = undefined
+      }
     }
   }
 
@@ -83,10 +87,10 @@ export class StreamProgress {
       // but only an actual thought should display the Claude mark.
       set({ ...sample, thinking: this.inThought, now })
       if (document.hidden) return
-      const tick =
-        this.toolStarted == null
-          ? now + 500
-          : Math.min(nextSecond(now, this.started), nextSecond(now, this.toolStarted))
+      const tick = Math.min(
+        this.groupStarted == null ? now + 500 : nextSecond(now, this.groupStarted),
+        this.toolStarted == null ? Infinity : nextSecond(now, this.toolStarted),
+      )
       const next = Math.min(tick, this.waitAt > now ? this.waitAt : Infinity)
       timer = window.setTimeout(refresh, next - now)
     }
@@ -118,7 +122,7 @@ export class StreamProgress {
     this.exact = undefined
     this.thinking = thought()
     this.inThought = false
-    this.toolStarted = undefined
+    this.toolStarted = this.groupStarted = undefined
     this.runningTools.clear()
     this.messages.clear()
     this.recent.clear()

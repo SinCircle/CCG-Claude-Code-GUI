@@ -4,32 +4,42 @@
 
   let {
     title,
+    header,
     cancel,
     children,
     actions,
     wide = false,
   }: {
     title: string
+    header?: Snippet
     cancel: () => void
     children: Snippet
-    actions: Snippet
+    actions?: Snippet
     wide?: boolean
   } = $props()
   let dialog: HTMLDialogElement
+  let heading: HTMLHeadingElement
   const id = $props.id()
 </script>
 
 <dialog
   class="modal"
   class:wide
+  class:reading={!actions}
   aria-labelledby={id}
-  aria-describedby="{id}-body"
+  aria-describedby={actions ? id + '-body' : undefined}
   bind:this={dialog}
   transition:surface|global={'dialog'}
-  onintrostart={() => dialog.showModal()}
+  onintrostart={() => {
+    dialog.showModal()
+    if (!actions) {
+      heading.tabIndex = -1
+      heading.focus({ preventScroll: true })
+    }
+  }}
   onoutrostart={() => dialog.close()}
   onkeydown={(e) => {
-    if (e.key === 'Escape') e.stopPropagation()
+    if (!actions || e.key === 'Escape') e.stopPropagation()
   }}
   oncancel={(e) => {
     e.preventDefault()
@@ -40,9 +50,12 @@
   }}
 >
   <div class="pad">
-    <h3 {id}>{title}</h3>
+    <header>
+      <h3 {id} bind:this={heading}>{title}</h3>
+      {@render header?.()}
+    </header>
     <div class="body" id="{id}-body">{@render children()}</div>
-    <div class="actions">{@render actions()}</div>
+    {#if actions}<div class="actions">{@render actions()}</div>{/if}
   </div>
 </dialog>
 
@@ -54,16 +67,37 @@
   dialog.wide {
     --modal-width: 528px;
   }
+  dialog.reading {
+    --modal-width: 568px;
+    --modal-padding: 0;
+  }
   dialog.modal > .pad {
     max-height: 92vh;
     display: flex;
     flex-direction: column;
     user-select: text;
   }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .reading header {
+    padding: 16px 17px 13px 24px;
+    border-bottom: 1px solid var(--line);
+  }
+  .reading .body {
+    margin: 0;
+    max-height: min(65vh, 580px);
+    overscroll-behavior: contain;
+  }
   h3 {
     margin: 0;
     font-size: 17px;
     font-weight: 570;
+  }
+  .reading h3:focus {
+    outline: none;
   }
   .body {
     overflow: auto;

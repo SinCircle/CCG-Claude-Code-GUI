@@ -28,7 +28,7 @@ function desktop({ version, latest }) {
     cliCalls: [],
     cliLatest: '1.2.3',
     titles: [],
-    focused: true,
+    focused: scenario !== 'tray',
     focus(focused) {
       test.focused = focused
       events['ccg-foreground']({ payload: focused })
@@ -53,6 +53,8 @@ function desktop({ version, latest }) {
           return args.handler
         case 'window_in_foreground':
           return test.focused
+        case 'previous_ccg_version':
+          return sessionStorage.getItem('previous')
         case 'plugin:window|set_title':
           test.titles.push(args.value)
           return
@@ -468,6 +470,37 @@ try {
   await reset('offline')
   await open()
   await checkUpdateRow('alert', 'ccg-offline')
+  // An update in the tray leaves the reading position untouched until foregrounded.
+  const versions = [
+    ...readFileSync('docs/CHANGELOG.en.md', 'utf8').matchAll(/^## (\d+\.\d+\.\d+) /gm),
+  ].map((match) => match[1])
+  const since = versions[3]
+  assert.equal(versions[0], version)
+  await page.evaluate((previous) => sessionStorage.setItem('previous', previous), since)
+  await reset('tray')
+  await page.waitForFunction(
+    (previous) => localStorage.getItem('cf:ccgChangelogVersion') === previous,
+    since,
+  )
+  const notes = page.locator('dialog.reading[open]')
+  assert.equal(await notes.count(), 0)
+  await focus(true)
+  await notes.locator('.release').first().waitFor()
+  assert.deepEqual(
+    await notes.locator('.version').allTextContents(),
+    versions.slice(0, 3).map((v) => 'v' + v),
+  )
+  assert.equal(await notes.locator('.release[aria-expanded=true]').count(), 1)
+  assert.equal(await notes.locator('.release').first().getAttribute('aria-expanded'), 'true')
+  await notes.locator('.release').nth(1).click()
+  assert.equal(await notes.locator('.notes').count(), 2)
+  await page.keyboard.press('Escape')
+  await notes.waitFor({ state: 'detached' })
+  await page.reload()
+  await editor.waitFor()
+  assert.equal(await page.evaluate(() => localStorage.getItem('cf:ccgChangelogVersion')), version)
+  assert.equal(await notes.count(), 0)
+  console.log('Post-update notes, skipped releases, tray deferral and once-only display passed')
   assert.deepEqual(errors, [])
   console.log(
     'Daily CCG and CLI checks, update dots, offline retry, 10-minute cache, manual refresh, taskbar title, opt-out, 12-hour schedule, idle restart, parked task, drafts and immediate update passed',

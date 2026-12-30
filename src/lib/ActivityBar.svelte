@@ -5,6 +5,7 @@
   import BackgroundCommandIcon from './BackgroundCommandIcon.svelte'
   import RollingText from './fold/RollingText.svelte'
   import TaskMetrics from './TaskMetrics.svelte'
+  import { separator } from './StatusMetrics.svelte'
   import { cubicOut, sineInOut } from 'svelte/easing'
   import { fade, slide } from 'svelte/transition'
   import { ui, t } from './session.svelte'
@@ -186,10 +187,11 @@
                         {/if}
                         {#if text}
                           <span class="detail" transition:segment>
+                            {#if item.name}{@render separator()}{/if}
                             <RollingText {lang} id={text} label={text} />
                           </span>
                         {/if}
-                        <TaskMetrics {task} />
+                        <TaskMetrics {task} prefixed={!!(item.name || text)} />
                       </button>
                     </div>
                   </div>
@@ -273,9 +275,6 @@
     width: fit-content;
     padding-inline-start: calc(30px + 22px * var(--depth, 0));
   }
-  .entry {
-    gap: 6px;
-  }
   .goal-body {
     padding-block: 2px;
     padding-right: 7px;
@@ -334,13 +333,6 @@
     min-width: 0;
     font-weight: 500;
   }
-  .activity-bar .entry :global(.task-metrics:not(:first-child))::before,
-  .agent-name + .detail::before {
-    content: '·';
-  }
-  .agent-name + .detail::before {
-    margin-inline-end: 6px;
-  }
   .activity-bar button.fold-toggle[aria-expanded='true'] {
     color: var(--muted);
   }
@@ -361,9 +353,6 @@
     }
     .compact .short {
       display: inline;
-    }
-    .entry {
-      gap: 4px;
     }
     .entry :global(.token-unit) {
       display: none;

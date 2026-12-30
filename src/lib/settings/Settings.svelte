@@ -68,14 +68,14 @@
       icon: SlidersHorizontal,
       title: t('对话偏好', 'Chat preferences'),
       terms:
-        'Claude Code 偏好设置 回复语言 输出风格 CCG 精简 CCG Concise 主动推进 解释 学习 上下文与工具 自动压缩上下文 动态工作流 response language output style outputStyle proactive explanatory learning auto-compact context autoCompactEnabled dynamic workflows enableWorkflows',
+        'Claude Code 偏好设置 回复语言 输出风格 CCG 精简 CCG Concise 主动推进 解释 学习 上下文与工具 自动压缩上下文 动态工作流 PowerShell 工具 命令 pwsh CLAUDE_CODE_USE_POWERSHELL_TOOL response language output style outputStyle proactive explanatory learning auto-compact context autoCompactEnabled dynamic workflows enableWorkflows',
     },
     {
       id: 'usage',
       icon: ChartNoAxesColumn,
       title: t('使用统计', 'Usage'),
       terms:
-        '统计 使用量 用量 每日趋势 消息发送时段 活跃会话 工具调用 模型用量 缓存 输入 输出 usage statistics stats activity history tokens cache models tools messages by hour sessions',
+        '统计 使用量 用量 每日趋势 消息发送时段 活跃会话 工具调用 累计耗时 时长 模型用量 缓存 输入 输出 usage statistics stats activity history tokens cache models tools messages by hour sessions time spent duration',
     },
     {
       id: 'mcp',

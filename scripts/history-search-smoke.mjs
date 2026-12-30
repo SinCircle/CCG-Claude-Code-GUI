@@ -46,7 +46,9 @@ try {
     await ui.app.refresh()
   })
   const history = page.locator('.history')
-  const handle = history.locator('.history-resize')
+  const handle = history.locator('.sidebar-resize')
+  const settings = page.locator('.settings .sidebar')
+  const settingsHandle = settings.locator('.sidebar-resize')
   const field = history.locator('.searchbox input')
   const list = history.locator('.items')
   const width = () => history.evaluate((e) => e.offsetWidth)
@@ -63,8 +65,8 @@ try {
               ),
           ),
     )
-  const drag = async (dx) => {
-    const box = await handle.boundingBox()
+  const drag = async (dx, grip = handle) => {
+    const box = await grip.boundingBox()
     const x = box.x + box.width / 2,
       y = box.y + 60
     await page.mouse.move(x, y)
@@ -77,6 +79,35 @@ try {
   await stable()
   assert.equal(await width(), 296)
   await drag(50)
+  assert.equal(await width(), 346)
+  const openSettings = async () => {
+    await page.keyboard.press('Control+,')
+    await settingsHandle.hover()
+  }
+  const closeSettings = async () => {
+    await page.keyboard.press('Escape')
+    await settings.waitFor({ state: 'detached' })
+    await stable()
+  }
+  const aligned = async (pixels) => {
+    const edges = await page.evaluate(() =>
+      ['.settings-top', '.settings .sidebar', '.settings-scroll'].map((selector, i) => {
+        const rect = document.querySelector(selector).getBoundingClientRect()
+        return Math.round(i === 2 ? rect.left : rect.right)
+      }),
+    )
+    assert.deepEqual(edges, [pixels, pixels, pixels])
+  }
+  await openSettings()
+  await aligned(346)
+  await drag(48, settingsHandle)
+  await aligned(394)
+  await settingsHandle.press('ArrowLeft')
+  await aligned(370)
+  await closeSettings()
+  assert.equal(await width(), 370)
+  await handle.press('ArrowLeft')
+  await stable()
   assert.equal(await width(), 346)
   await field.fill('keyword')
   await history.locator('.snippet mark').nth(29).waitFor()
@@ -134,6 +165,23 @@ try {
     assert.equal(await width(), 400)
   }
   await page.screenshot({ path: '.qa/search-layout/navigated.png' })
+  await openSettings()
+  await aligned(346)
+  await drag(800, settingsHandle)
+  await aligned(640)
+  await page.setViewportSize({ width: 800, height: 640 })
+  await stable()
+  await aligned(340)
+  await page.setViewportSize({ width: 500, height: 640 })
+  assert.equal(await settingsHandle.isVisible(), false)
+  await page.setViewportSize({ width: 1200, height: 640 })
+  await settingsHandle.hover()
+  await aligned(640)
+  await settingsHandle.dblclick()
+  await aligned(296)
+  await drag(50, settingsHandle)
+  await closeSettings()
+  assert.equal(await width(), 400)
   await field.fill('')
   await stable()
   assert.equal(await width(), 346)
@@ -153,6 +201,18 @@ try {
   await stable()
   assert.equal(await width(), 340)
   await page.screenshot({ path: '.qa/search-layout/drawer.png' })
+  await page.setViewportSize({ width: 1200, height: 640 })
+  await page.reload()
+  await page.locator('.layout:not(.invisible)').waitFor()
+  await openSettings()
+  await drag(52, settingsHandle)
+  await page.reload()
+  await page.locator('.layout:not(.invisible)').waitFor()
+  await openSettings()
+  await aligned(348)
+  console.log(
+    'Shared chat and settings divider, keyboard, limits, search isolation, reset and reload passed.',
+  )
   console.log(
     '46 sessions, two batches, three jumps beyond the first page, no refresh; resize, reset and drawer passed.',
   )

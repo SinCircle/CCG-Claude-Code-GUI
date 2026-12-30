@@ -180,7 +180,6 @@ fn main() {
         std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").as_deref(),
     );
     tauri::Builder::default()
-        .manage(app_update::UpdateLaunch::new(restore.is_some()))
         .manage(documents::media::Streams::default())
         .register_asynchronous_uri_scheme_protocol("ccgmedia", documents::media::serve)
         .manage(launch::Launches::default())
@@ -195,10 +194,11 @@ fn main() {
                 window.set_zoom(1.0)?;
             }
             tray::install(app);
+            let restarted = restore.is_some();
             if let (Some(state), Some(window)) = (restore, app.get_webview_window("main")) {
                 state.restore(&window);
             }
-            app_update::cleanup();
+            app.manage(app_update::UpdateLaunch::new(restarted));
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -267,6 +267,7 @@ fn main() {
             bridge::update::install_cli,
             bridge::update::check_cli_update,
             bridge::update::update_cli,
+            app_update::previous_ccg_version,
             app_update::check_ccg_update,
             app_update::download_ccg_update,
             app_update::install_ccg_update,

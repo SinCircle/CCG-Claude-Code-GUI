@@ -283,17 +283,39 @@ kbd {
   }
 }
 /* Process, tool-group and thought headers use the same baseline and hit area. */
-.timeline .summary {
+.timeline .summary,
+.status-line {
+  gap: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
   min-height: 22px;
+  font: var(--fold-font);
+  color: var(--muted);
+}
+.status-line {
+  --status-gap: 7px;
+  --roll-empty-margin: 0px;
+  white-space: nowrap;
+}
+.status-line > .glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 22px;
+  margin-inline-end: var(--status-gap);
+}
+.status-line > .arrow {
+  margin-inline-start: var(--status-gap);
+}
+.timeline .summary:where(:not(.status-line)) {
+  gap: 7px;
+}
+.timeline .summary {
   max-width: calc(100% + 5px);
   margin-inline-start: -5px;
   padding-inline: 5px;
   border-radius: 6px;
-  font: var(--fold-font);
-  color: var(--muted);
   text-align: start;
   user-select: none;
 }

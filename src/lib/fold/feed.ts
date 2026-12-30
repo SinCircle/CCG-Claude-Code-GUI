@@ -53,6 +53,7 @@ export type Group = {
   kind: 'group'
   actions: Action[]
   batchSummary?: string
+  toolsStarted?: number
   lastResult?: number
   ended?: boolean
   timestamp?: number
@@ -392,7 +393,7 @@ export class Feed {
     if (Number.isFinite(started)) this.patch(ref, { toolStarted: started })
   }
 
-  private tool(parent: string, b: any): Ref {
+  private tool(parent: string, b: any, event: any): Ref {
     const existing = this.calls.get(b.id)
     if (existing) {
       const name = b.name || b.type
@@ -411,6 +412,10 @@ export class Feed {
       input: b.input,
       toolUseId: b.id,
     })
+    // A preceding thought may share the fold. The group's own clock starts
+    // at its first tool block, before arguments finish or parallel calls arrive.
+    const started = this.timestamp ?? event.ccgReceivedAt
+    if (!parent && Number.isFinite(started)) this.group(ref.row).toolsStarted ??= started
     if (b.id) this.calls.set(b.id, ref)
     return ref
   }
@@ -457,7 +462,7 @@ export class Feed {
       } else if (isThought(b.type)) {
         block.ref = this.add(parent, { role: 'thought', name: 'Thinking' })
       } else if (isToolUse(b.type)) {
-        block.ref = this.tool(parent, b)
+        block.ref = this.tool(parent, b, event)
         if (writeTool(b.name) || b.name === 'Read') block.path = new StreamPath(b.name === 'Write')
       } else if (isToolResult(b.type) && this.calls.has(b.tool_use_id)) {
         // Server tools can return in the same stream, long before the final message.
@@ -551,7 +556,7 @@ export class Feed {
       }
       if (b.type === 'text' && typeof b.text === 'string') {
         this.prose(parent, b.text, block?.ref, event)
-      } else if (isToolUse(b.type)) this.startTool(this.tool(parent, b), event)
+      } else if (isToolUse(b.type)) this.startTool(this.tool(parent, b, event), event)
       else if (isThought(b.type)) {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })
         const ms = event.thinkingDurationMs

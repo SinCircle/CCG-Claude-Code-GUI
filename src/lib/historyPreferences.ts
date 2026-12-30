@@ -7,6 +7,8 @@ const key = 'cf:historyView'
 export const pinGroup = '@pinned'
 export const archiveGroup = '@archived'
 
+const defaultSidebarWidth = (viewport: number) => Math.max(244, Math.min(296, Math.round(viewport / 4)))
+
 // A narrow window clamps the rendered width, never the saved preference.
 export function historySize(
   viewport: number,
@@ -15,12 +17,20 @@ export function historySize(
   wide: boolean,
   search: number,
 ) {
-  const max = Math.max(0, Math.min(640, viewport - (drawer ? 48 : 460)))
-  const min = Math.min(244, max)
-  const clamp = (value: number) => Math.round(Math.max(min, Math.min(max, value)))
-  const base = clamp(normal || Math.min(296, viewport * 0.25))
+  const available = Math.max(0, Math.min(640, viewport - (drawer ? 48 : 460)))
+  // From 700 to 799px history floats, but settings still needs room beside
+  // the same divider. Below 700px settings switches to its icon rail.
+  const normalMax = drawer && viewport >= 700 ? Math.min(340, available) : available
+  const min = Math.min(244, normalMax)
+  const clamp = (value: number, limit: number) => Math.round(Math.max(min, Math.min(limit, value)))
+  const base = clamp(normal || defaultSidebarWidth(viewport), normalMax)
   const expanded = search || Math.max(base + 96, Math.min(480, viewport * 0.36))
-  return { min, max, width: wide ? clamp(expanded) : base }
+  return {
+    min,
+    max: wide ? available : normalMax,
+    base,
+    width: wide ? clamp(expanded, available) : base,
+  }
 }
 
 export function isSavedSession(id: string) {

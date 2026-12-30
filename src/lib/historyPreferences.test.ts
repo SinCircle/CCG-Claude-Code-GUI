@@ -27,6 +27,12 @@ describe('history sidebar', () => {
     expect(historySize(500, true, 270, true, 546).width).toBe(452)
     expect(historySize(1920, false, 580, true, 0).width).toBe(640)
   })
+  it('keeps the ordinary divider aligned with settings while search can fill the drawer', () => {
+    expect(historySize(1200, false, 390, true, 512)).toMatchObject({ base: 390, width: 512 })
+    expect(historySize(740, true, 540, true, 500)).toMatchObject({ base: 340, width: 500 })
+    expect(historySize(740, true, 540, false, 500)).toMatchObject({ base: 340, width: 340 })
+    expect(historySize(500, true, 378, false, 500).width).toBe(378)
+  })
   it('offers the five newest distinct other projects with non-archived sessions', () => {
     const rows = ['D:/A', 'D:/B', 'D:/X', 'd:\\b', 'D:/C', 'D:/D', 'D:/E', 'D:/F', 'D:/G'].map(
       (cwd, i) => ({ id: String(i), cwd, title: cwd, updated: 10 - i }),

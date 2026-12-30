@@ -35,6 +35,12 @@ struct Day {
     // local hour, including fractional offsets and daylight saving changes.
     messages: HashMap<i64, usize>,
     tools: usize,
+    #[serde(rename = "durationMs")]
+    duration_ms: u64,
+    // Forks copy the prefix of the original log, including prompt UUIDs.
+    // Keep only anonymous elapsed times in the cache and merge before IPC.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    turn_ms: HashMap<u64, u64>,
     models: Vec<Model>,
 }
 
@@ -110,6 +116,9 @@ impl Tokens {
 struct Row<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
+    subtype: Option<&'a str>,
+    #[serde(alias = "duration_ms")]
+    duration_ms: Option<i64>,
     timestamp: Option<&'a RawValue>,
     session_id: Option<&'a str>,
     agent_id: Option<&'a str>,
@@ -155,13 +164,46 @@ struct Tally {
     usage: HashMap<String, Tokens>,
     prompts: HashSet<String>,
     tools: HashSet<String>,
+    // Only the main transcript owns elapsed time. Parallel tool blocks and
+    // child transcripts still contribute tokens, never a second clock.
+    turn: Option<(i64, i64)>,
+    turn_key: Option<u64>,
+    counted_until: i64,
 }
 
 impl Tally {
+    fn finish_turn(&mut self, days: &[i64], reported: Option<(i64, i64)>) {
+        let key = self.turn_key.take();
+        let Some((start, end)) = reported.or(self.turn.take()) else {
+            return;
+        };
+        let mut start = start.max(days[0]).max(self.counted_until);
+        if end <= start || end > days[DAYS] {
+            return;
+        }
+        // Use the WebView's actual local midnights, including DST changes.
+        let mut index = days.partition_point(|d| *d <= start) - 1;
+        while start < end {
+            let next = days[index + 1].min(end);
+            let day = self.days.entry(index).or_default();
+            let elapsed = (next - start) as u64;
+            if let Some(key) = key {
+                day.turn_ms.insert(key, elapsed);
+            } else {
+                day.duration_ms += elapsed;
+            }
+            start = next;
+            index += 1;
+        }
+        self.counted_until = end;
+    }
+
     fn record(&mut self, line: &[u8], file: &Log, days: &[i64]) -> Result<(), ()> {
         let row: Row = serde_json::from_slice(line).map_err(|_| ())?;
         let user = row.kind == "user";
-        if !(user || row.kind == "assistant")
+        let receipt =
+            row.kind == "result" || (row.kind == "system" && row.subtype == Some("turn_duration"));
+        if !(user || row.kind == "assistant" || receipt)
             || row.is_synthetic
             || row.is_meta
             || row.is_compact_summary
@@ -170,7 +212,7 @@ impl Tally {
                 .agent_id
                 .is_some_and(|id| Some(id) != file.agent.as_deref())
             || (file.agent.is_none() && row.is_sidechain)
-            || (file.agent.is_some() && user)
+            || (file.agent.is_some() && (user || receipt))
         {
             return Ok(());
         }
@@ -184,11 +226,22 @@ impl Tally {
             }
             Err(_) => timestamp.parse::<i64>().map_err(|_| ())?,
         };
-        if ms < days[0] || ms >= days[DAYS] {
-            self.future |= ms >= days[DAYS];
+        if ms >= days[DAYS] {
+            self.future = true;
             return Ok(());
         }
-        let index = days.partition_point(|d| *d <= ms) - 1;
+        if receipt {
+            let reported = row
+                .duration_ms
+                .filter(|d| *d > 0 && *d <= ms)
+                .map(|d| (ms - d, ms));
+            self.finish_turn(days, reported);
+            return Ok(());
+        }
+        if ms < days[0] && !user {
+            return Ok(());
+        }
+        let index = days.partition_point(|d| *d <= ms).saturating_sub(1);
         let msg: Message = serde_json::from_str(row.message.ok_or(())?.get()).map_err(|_| ())?;
         if msg.model == Some("<synthetic>") {
             return Ok(());
@@ -199,10 +252,16 @@ impl Tally {
             }
             _ => Vec::new(),
         };
-        if user {
-            if blocks.iter().any(|b| b.kind == "tool_result") {
-                return Ok(());
+        let result = user && blocks.iter().any(|b| b.kind == "tool_result");
+        if file.agent.is_none() && (!user || result) {
+            if let Some((_, end)) = &mut self.turn {
+                *end = (*end).max(ms);
             }
+        }
+        if result {
+            return Ok(());
+        }
+        if user {
             let prompt = if blocks.is_empty() {
                 msg.content.is_some_and(user_text)
             } else {
@@ -215,8 +274,22 @@ impl Tally {
                 && row
                     .uuid
                     .filter(valid_key)
-                    .is_none_or(|id| self.prompts.insert(id.into()))
+                    .is_none_or(|id| ms < days[0] || self.prompts.insert(id.into()))
             {
+                // A new prompt ends the previous estimate at its last observed
+                // response, not at the next prompt or the current wall clock.
+                self.finish_turn(days, None);
+                self.turn = Some((ms, ms));
+                self.turn_key = row.uuid.filter(valid_key).map(|id| {
+                    let digest = Sha256::new()
+                        .chain_update(ms.to_le_bytes())
+                        .chain_update(id)
+                        .finalize();
+                    u64::from_le_bytes(digest[..8].try_into().unwrap())
+                });
+                if ms < days[0] {
+                    return Ok(());
+                }
                 const INTERVAL: i64 = 15 * 60 * 1000;
                 let day = self.days.entry(index).or_default();
                 *day.messages.entry(ms - ms % INTERVAL).or_default() += 1;
@@ -396,6 +469,7 @@ fn scan(log: &Log, days: &[i64], size: u64) -> io::Result<Cached> {
             break;
         }
     }
+    tally.finish_turn(days, None);
     Ok(Cached {
         modified: log.modified,
         bytes: log.bytes,
@@ -601,6 +675,11 @@ impl Cache {
                     *total = total.saturating_add(count);
                 }
                 dst.tools = dst.tools.saturating_add(row.tools);
+                dst.duration_ms = dst.duration_ms.saturating_add(row.duration_ms);
+                for (&key, &elapsed) in &row.turn_ms {
+                    let duration = dst.turn_ms.entry(key).or_default();
+                    *duration = (*duration).max(elapsed);
+                }
                 for m in &row.models {
                     match dst.model(&m.model) {
                         Ok(tokens) => tokens.add(&m.tokens, &mut Tokens::default()),
@@ -613,6 +692,9 @@ impl Cache {
             }
         }
         for day in &mut result.days {
+            for elapsed in std::mem::take(&mut day.turn_ms).into_values() {
+                day.duration_ms = day.duration_ms.saturating_add(elapsed);
+            }
             day.sessions.sort_unstable();
             day.sessions.dedup();
             day.models.sort_by(|a, b| a.model.cmp(&b.model));
@@ -647,7 +729,7 @@ pub async fn claude_usage(app: tauri::AppHandle, days: Vec<i64>) -> Result<Usage
         .path()
         .app_cache_dir()
         .ok()
-        .map(|dir| dir.join(format!("usage-v1-{}.json", cache_key(&root))));
+        .map(|dir| dir.join(format!("usage-v2-{}.json", cache_key(&root))));
     blocking(move || {
         static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
         CACHE
@@ -770,13 +852,82 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&report.days[0]).unwrap(),
             json!({
-                "sessions":[0],"messages":{"1735660800000":1},"tools":2,"models":[{"model":"model-A","input":30,"output":15,"cacheRead":64,"cacheWrite":6}]
+                "sessions":[0],"messages":{"1735660800000":1},"tools":2,"durationMs":0,"models":[{"model":"model-A","input":30,"output":15,"cacheRead":64,"cacheWrite":6}]
             })
         );
         assert!(report.days[1..].iter().all(|d| d.sessions.is_empty()));
         let serialized = serde_json::to_string(&report).unwrap();
         for secret in ["sensitive", "private", SESSION, "abc"] {
             assert!(!serialized.contains(secret));
+        }
+    }
+
+    #[test]
+    fn elapsed_time_prefers_turn_receipts_splits_midnights_and_excludes_idle_and_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let midnight = days()[2];
+        let prompt = |ms| json!({"type":"user","timestamp":ms,"message":{"content":"test"}});
+        let answer = |ms| json!({"type":"assistant","timestamp":ms,"message":{"content":"reply"}});
+        let receipt = json!({"type":"system","subtype":"turn_duration","timestamp":midnight+3000,"durationMs":5000});
+        fixture(
+            &project.join(format!("{SESSION}.jsonl")),
+            &[
+                prompt(midnight - 10000),
+                answer(midnight + 2500),
+                receipt.clone(),
+                receipt,
+                prompt(midnight + 120000),
+                answer(midnight + 122000),
+                json!({"type":"user","timestamp":midnight+128000,"message":{"content":[{"type":"tool_result"}]}}),
+                answer(midnight + 130000),
+                answer(midnight + 130000),
+                prompt(midnight + 200000),
+                answer(midnight + 201000),
+            ],
+        );
+        fixture(
+            &project.join(SESSION).join("subagents/agent-child.jsonl"),
+            &[prompt(midnight), answer(midnight + 42000)],
+        );
+        let mut cache = Cache::default();
+        for _ in 0..2 {
+            let usage = cache.collect(dir.path(), &days()).unwrap();
+            assert_eq!(usage.days[1].duration_ms, 2000);
+            assert_eq!(usage.days[2].duration_ms, 14000);
+        }
+    }
+
+    #[test]
+    fn forked_history_counts_shared_time_once_and_keeps_concurrent_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let start = days()[3] + 1000;
+        let prompt =
+            |ms, id| json!({"type":"user","uuid":id,"timestamp":ms,"message":{"content":"test"}});
+        let answer = |ms| json!({"type":"assistant","timestamp":ms,"message":{"content":"reply"}});
+        for (name, id, extra) in [
+            (SESSION, "parent-prompt", 2000),
+            ("12345678-89ab-4cde-a012-abcdef012345", "fork-prompt", 3000),
+        ] {
+            fixture(
+                &project.join(format!("{name}.jsonl")),
+                &[
+                    prompt(start, "shared-prompt"),
+                    answer(start + 5000),
+                    prompt(start + 10000, id),
+                    answer(start + 10000 + extra),
+                ],
+            );
+        }
+        let path = dir.path().join("cached.json");
+        for _ in 0..2 {
+            let usage = Cache::open(Some(path.clone()))
+                .collect(dir.path(), &days())
+                .unwrap();
+            assert_eq!(usage.days[3].duration_ms, 10000);
+            assert!(!serde_json::to_string(&usage).unwrap().contains("turn_ms"));
+            assert!(!fs::read_to_string(&path).unwrap().contains("shared-prompt"));
         }
     }
 

@@ -95,16 +95,22 @@ pub struct Update {
 
 // Keep the original handoff time across webview reloads. A release downloaded
 // earlier may have been superseded by the time the user chooses to install it.
-pub struct UpdateLaunch(Option<u64>);
+pub struct UpdateLaunch {
+    restarted_at: Option<u64>,
+    previous: Option<String>,
+}
 
 impl UpdateLaunch {
     pub fn new(restarted: bool) -> Self {
-        Self(restarted.then(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64
-        }))
+        Self {
+            restarted_at: restarted.then(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            }),
+            previous: if PORTABLE { portable::cleanup() } else { None },
+        }
     }
 }
 
@@ -220,7 +226,7 @@ impl Candidate {
 #[tauri::command(async)]
 pub fn check_ccg_update(launch: tauri::State<'_, UpdateLaunch>) -> Result<Update, https::Error> {
     let mut result = UPDATE.try_lock().map_err(|_| "busy")?.check()?;
-    result.restarted_at = launch.inner().0;
+    result.restarted_at = launch.restarted_at;
     Ok(result)
 }
 
@@ -295,10 +301,9 @@ pub fn restart_ccg(
     Ok(())
 }
 
-pub fn cleanup() {
-    if PORTABLE {
-        portable::cleanup();
-    }
+#[tauri::command]
+pub fn previous_ccg_version(launch: tauri::State<'_, UpdateLaunch>) -> Option<String> {
+    launch.previous.clone()
 }
 
 #[cfg(test)]

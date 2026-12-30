@@ -2,7 +2,7 @@
   import { timeMarkers } from '../appPreferences.svelte'
   import { mainShortcut } from '../composer-keys'
   import { mentions } from '../mentions'
-  import { disclose, foldTargets, foldTurn } from '../motion'
+  import { disclose, foldTargets, foldTurn, leaveStatus } from '../motion'
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
   import { tick, untrack, type Snippet } from 'svelte'
@@ -12,6 +12,7 @@
   import Activity from './Activity.svelte'
   import Tool from './Tool.svelte'
   import ReplyStatus from '../ReplyStatus.svelte'
+  import type { ReplyStatusSource } from '../replyState.svelte'
   import Copy from './Copy.svelte'
   import Markdown from './Markdown.svelte'
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
@@ -33,9 +34,7 @@
     runningCommands = [],
     lang,
     busy,
-    status,
-    retrying = false,
-    compacting = false,
+    reply,
     embedded = false,
     shortcuts = true,
     cwd = '',
@@ -46,7 +45,6 @@
     retryDisabled = false,
     editing,
     footer,
-    children,
   }: {
     events: any[]
     find?: FindRequest
@@ -57,9 +55,7 @@
     runningCommands?: readonly Job[]
     lang: Lang
     busy: boolean
-    status?: string
-    retrying?: boolean
-    compacting?: boolean
+    reply?: ReplyStatusSource
     embedded?: boolean
     shortcuts?: boolean
     cwd?: string
@@ -70,7 +66,6 @@
     retryDisabled?: boolean
     editing?: string
     footer?: Snippet<[goal: string]>
-    children?: Snippet<[inGroup: boolean, reporting: boolean, Status: typeof ReplyStatus]>
   } = $props()
   const feed = new Feed(untrack(() => embedded))
   const { rows, goal } = $derived.by(() => {
@@ -231,9 +226,7 @@
       {lang}
       {oninspect}
       live={row === liveGroup}
-      status={row === liveGroup ? status : undefined}
-      retrying={row === liveGroup && retrying}
-      compacting={row === liveGroup && compacting}
+      status={row === liveGroup ? reply?.priority : undefined}
       open={opened.has(row.key)}
       toggle={() => toggle(row.key)}
     />
@@ -317,7 +310,11 @@
       <time class="time-divider" datetime={when.iso}><span>{when.day}</span> {when.clock}</time>
     {/if}
     {#if !row}
-      {@render children?.(!!liveGroup, !!liveReply, ReplyStatus)}
+      {#if !liveGroup && reply?.visible}
+        <div class="status status-line" class:reporting={!!liveReply} role="status" out:leaveStatus>
+          <ReplyStatus state={reply.current(!!liveReply)} progress />
+        </div>
+      {/if}
     {:else if row.kind === 'process'}
       {@const open = opened.has(row.key)}
       {@const label = processLabel(row.duration, lang)}
@@ -359,6 +356,9 @@
 {@render footer?.(goal)}
 
 <style>
+  .status.reporting {
+    margin-top: -8px;
+  }
   .timeline :global(.tool.find-target .tool-row) {
     background: color-mix(in srgb, #d8a42d 10%, transparent);
     border-radius: 6px;

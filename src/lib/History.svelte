@@ -21,11 +21,10 @@
   import { disclose, trackReorder } from './motion'
   import Sidebar from './Sidebar.svelte'
   import SearchProcess from './SearchProcess.svelte'
-  import { historyIsDrawer, ui, t } from './session.svelte'
+  import { ui, t } from './session.svelte'
   import { dailyUpdates } from './dailyUpdates.svelte'
   import { onboarding } from './onboarding.svelte'
   const app = $derived(ui.app)
-  let { viewport }: { viewport: number } = $props()
   import { historyRows, historyPage } from './historyRows'
   import { dragSession } from './sessionDrag'
   import { basename, type Session } from './claude'
@@ -35,7 +34,6 @@
     archiveGroup,
     archivedSessions,
     historyView,
-    historySize,
     isSavedSession,
     pinGroup,
     pinnedSessions,
@@ -71,24 +69,8 @@
   let filtering = $state(false)
   const filtered = $derived(!!(filters.tag || filters.since || filters.until || filters.project))
   const wide = $derived(!!term || filtering || filtered)
-  let normalWidth = $state(Number(localStorage.getItem('cf:historyWidth')) || 0)
-  let searchWidth = $state(Number(localStorage.getItem('cf:historySearchWidth')) || 0)
-  const size = $derived(historySize(viewport, historyIsDrawer(viewport), normalWidth, wide, searchWidth))
-  let drag = $state.raw<{ id: number; x: number; width: number }>()
-  export function layout() {
-    return { width: size.width, dragging: !!drag }
-  }
-  function resize(value: number) {
-    const width = Math.round(Math.min(size.max, Math.max(size.min, value)))
-    if (wide) searchWidth = width
-    else normalWidth = width
-  }
-  function saveWidth() {
-    drag = undefined
-    const key = wide ? 'cf:historySearchWidth' : 'cf:historyWidth'
-    const width = wide ? searchWidth : normalWidth
-    if (width) localStorage.setItem(key, String(width))
-    else localStorage.removeItem(key)
+  export function isWide() {
+    return wide
   }
   const projectsList = $derived([...new Set(app.sessions.map((s) => s.cwd))].filter(Boolean))
   const tags = $derived(
@@ -557,41 +539,13 @@
 
 <Sidebar
   history
+  {wide}
   bind:this={sidebar}
   label={t('历史会话', 'History')}
   searchLabel={t('搜索会话', 'Search chats')}
   bind:query={() => query, filter}
   onkeydown={keys}
 >
-  <button
-    class="history-resize"
-    class:dragging={!!drag}
-    aria-label={t('调整历史栏宽度', 'Resize history sidebar')}
-    title={t('拖动调整宽度，双击还原', 'Drag to resize, double-click to reset')}
-    onpointerdown={(e) => {
-      if (e.button !== 0 || drag) return
-      e.preventDefault()
-      e.currentTarget.setPointerCapture(e.pointerId)
-      drag = { id: e.pointerId, x: e.clientX, width: e.currentTarget.parentElement!.offsetWidth }
-    }}
-    onpointermove={(e) => {
-      if (drag?.id === e.pointerId) resize(drag.width + e.clientX - drag.x)
-    }}
-    onlostpointercapture={(e) => {
-      if (drag?.id === e.pointerId) saveWidth()
-    }}
-    ondblclick={() => {
-      if (wide) searchWidth = 0
-      else normalWidth = 0
-      saveWidth()
-    }}
-    onkeydown={(e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-      e.preventDefault()
-      resize(size.width + (e.key === 'ArrowRight' ? 24 : -24))
-      saveWidth()
-    }}
-  ></button>
   <div class="heading">
     <Segmented
       variant="modes"
@@ -754,23 +708,6 @@
 </Sidebar>
 
 <style>
-  .history-resize {
-    position: absolute;
-    z-index: 3;
-    inset: 0 -5px 0 auto;
-    width: 7px;
-    touch-action: none;
-    cursor: col-resize;
-    border-radius: 0;
-    background: transparent;
-  }
-  .history-resize:is(:hover, :focus-visible, .dragging)::after {
-    content: '';
-    width: 2px;
-    height: 100%;
-    background: var(--subtle);
-    opacity: 0.45;
-  }
   .heading :global(.modes) {
     margin-right: auto;
   }

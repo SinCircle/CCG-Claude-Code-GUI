@@ -36,7 +36,7 @@
   let loading = $state(true)
   let undoing = $state(false)
   let info = $state('')
-  const folded = new SvelteSet<string>()
+  const openFiles = new SvelteSet<string>()
   let wrap = $state(false)
   const totals = $derived.by(() => {
     let added = 0,
@@ -50,7 +50,7 @@
     }
     return { added, removed, known }
   })
-  const allFolded = $derived(files.length > 0 && files.every((f) => folded.has(f.path)))
+  const allFolded = $derived(files.every((f) => !openFiles.has(f.path)))
   const foldLabel = $derived(
     allFolded ? t('展开所有文件', 'Expand all files') : t('收起所有文件', 'Collapse all files'),
   )
@@ -60,8 +60,8 @@
   const nextLabel = $derived(t('下一处改动', 'Next change'))
   const openLabel = $derived(t('在标签页查看文件', 'View file in tab'))
   function toggleAll() {
-    if (allFolded) folded.clear()
-    else for (const f of files) folded.add(f.path)
+    if (allFolded) for (const f of files) openFiles.add(f.path)
+    else openFiles.clear()
   }
   onMount(() => {
     if (evidence.fallback.length) void load()
@@ -265,7 +265,7 @@
       {@const name = basename(path)}
       {@const dot = name.lastIndexOf('.')}
       {@const dir = path.slice(0, -name.length)}
-      {@const expanded = !folded.has(f.path)}
+      {@const expanded = openFiles.has(f.path)}
       {@const note = reason(f.status)}
       <section class="review-file">
         <div class="file-row">
@@ -278,7 +278,7 @@
                 (f.calls.length > 1
                   ? ' · ' + t('编辑 ' + f.calls.length + ' 次', f.calls.length + ' edits')
                   : '')}
-              onclick={() => (expanded ? folded.add(f.path) : folded.delete(f.path))}
+              onclick={() => (expanded ? openFiles.delete(f.path) : openFiles.add(f.path))}
             >
               <span class="side-chevron"><ChevronRight size={14} /></span>
               <span class="glyph"><FileIcon path={f.path} size={15} /></span>
@@ -293,7 +293,6 @@
                   {/if}
                 </span>
               </span>
-              {#if f.created && f.status === 'ready'}<span class="created">{t('新建', 'New')}</span>{/if}
             </button>
             {#if expanded && diff && diff.changes.length > 1}
               <div class="change-nav">
@@ -486,9 +485,18 @@
     min-height: 39px;
     gap: 1px;
     background: var(--panel);
+    transition: background-color 130ms var(--ease-out);
   }
   .file-row:has([aria-expanded='true']) {
     box-shadow: inset 0 -1px var(--line);
+  }
+  .file-row:has(.file-toggle:is(:hover, :focus-visible)) {
+    background: var(--hover);
+  }
+  .file-row:has(.file-toggle:focus-visible) {
+    outline: 1px solid var(--muted);
+    outline-offset: -1px;
+    border-radius: 11px;
   }
   .file-info {
     min-width: 0;
@@ -519,12 +527,26 @@
     grid-column: 3;
   }
   .file-toggle {
+    --hover: transparent;
     flex: 1;
     min-width: 0;
     gap: 6px;
     justify-content: flex-start;
     padding: 4px 6px;
-    border-radius: 7px;
+  }
+  .file-row .file-toggle.side-row:focus-visible {
+    outline: none;
+  }
+  /* Extend the toggle to the sticky header, keeping file drags and actions independent. */
+  .file-toggle::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .file-toggle .path,
+  .file-row .change-nav,
+  .file-row > button {
+    position: relative;
   }
   .glyph,
   .dir {
@@ -545,11 +567,6 @@
     font-weight: var(--heading-weight);
     flex: none;
     max-width: 100%;
-  }
-  .created {
-    color: var(--muted);
-    font-size: 12px;
-    margin-inline: 2px;
   }
   .file-row .undo:hover:not(:disabled) {
     color: var(--red);

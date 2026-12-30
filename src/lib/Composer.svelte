@@ -13,6 +13,7 @@
     ChevronRight,
     Folder,
     FolderPlus,
+    GitFork,
     Shield,
     FilePenLine,
     ListChecks,
@@ -149,7 +150,7 @@
   $effect(() => {
     app.rememberToolbar(readyLabel, readyEffort)
   })
-  const draftLocked = $derived(app.connectingSend || app.rewindPending)
+  const draftLocked = $derived(!!app.connectingSend || app.rewindPending)
   let reading = $state.raw<Promise<void>>()
   const canSend = $derived(!reading && !!(app.draft.text.trim() || app.draft.files.length))
   let word = $state(''),
@@ -1058,6 +1059,28 @@
       </div>
     </div>
   {/if}
+  {#if app.pendingBranch}
+    <div class="branch-slot" transition:disclose>
+      <div class="shelf branch">
+        <GitFork size={15} aria-hidden="true" />
+        <span role="status">
+          {t('下一条消息将在新分支中发送', 'Your next message starts a new branch')}
+        </span>
+        <button
+          class="icon"
+          aria-label={t('取消分支', 'Cancel branch')}
+          title={t('取消分支', 'Cancel branch')}
+          disabled={!!app.connectingSend || app.busy || app.configuring}
+          onclick={async () => {
+            await app.cancelBranch()
+            area?.focus()
+          }}
+        >
+          <X size={14} />
+        </button>
+      </div>
+    </div>
+  {/if}
   <div class="box">
     {#if app.draft.files.length}
       <ImageStrip
@@ -1204,7 +1227,8 @@
     position: relative;
     container-type: inline-size;
   }
-  .shelf-slot {
+  .shelf-slot,
+  .branch-slot {
     display: flow-root;
   }
   /* Release the shelf's layout space as the first message takes its place. */
@@ -1228,6 +1252,20 @@
     font-size: 13px;
     max-width: 85%;
     gap: 7px;
+  }
+  .branch {
+    padding-left: 14px;
+    color: var(--muted);
+    gap: 7px;
+    font: var(--ui-font);
+  }
+  .branch :global(.lucide-git-fork) {
+    color: var(--accent-text);
+  }
+  .branch .icon {
+    margin-left: auto;
+    width: 24px;
+    height: 24px;
   }
   .project-divider {
     margin: 4px 6px;

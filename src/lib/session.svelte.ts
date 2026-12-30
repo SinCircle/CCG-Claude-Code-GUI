@@ -124,12 +124,14 @@ export type SideTab =
   'agents' | 'workflows' | 'tasks' | 'monitor' | 'question' | 'status' | 'mcp' | 'review' | DocumentTab
 type Panel = '' | 'settings' | 'bypass' | 'commands' | 'rewind' | 'native' | 'context'
 type Pending = { resolve: (value: any) => void; reject: (e: any) => void; timer: number }
+type PendingSend = { kind: 'prompt' | 'continue' }
 const navigation = $state({
   lang: (load('lang') as Lang) || ((navigator.language.startsWith('zh') ? 'zh' : 'en') as Lang),
   defaultProject: load('defaultProject'),
   workspace: '',
   theme: load('theme') || 'system',
-  foreground: true,
+  // Wait for the native foreground check before presenting startup UI.
+  foreground: !desktop,
   historyOpen: false,
   historyLoading: false,
   scope: '',
@@ -703,7 +705,7 @@ class Workspace {
   configuring = $state(false)
   private pendingChoice?: Promise<void>
   choice = $state.raw<{ model?: string; effort?: string }>({})
-  connectingSend = $state(false)
+  connectingSend = $state.raw<PendingSend>()
   bypassDisabled = $state(false)
   private documentSeq = 0
   private documentEpoch = 0
@@ -932,8 +934,18 @@ class Workspace {
   rewindPending = $state(false)
   checkpoints = $state.raw<{ id: string; title: string }[]>([])
   nativeId = $state('')
-  fork = false
+  fork = $state(false)
   private forkSource = ''
+  get pendingBranch() {
+    // A rewind has its own anchor and cannot be cancelled from the composer.
+    return this.fork && !!this.id && !this.forkSource
+  }
+  async cancelBranch() {
+    if (!this.pendingBranch || this.hasActivity() || this.configuring) return
+    this.fork = false
+    if (this.status !== 'off') await this.disconnect()
+    if (this === active) this.ensureConnected()
+  }
   private resumeAt = ''
   private outgoing = new Map<string, Prompt>()
   // Track placement from submission, even when the CLI's "queued" receipt
@@ -1688,7 +1700,7 @@ class Workspace {
     this.retriedStartup = false
     this.initialSettings = false
     this.waiting = []
-    this.connectingSend = false
+    this.connectingSend = undefined
     this.configuring = false
     this.pendingChoice = undefined
     this.choice = {}
@@ -1807,6 +1819,16 @@ class Workspace {
         await this.disconnect()
       }
     }
+  }
+  private connectForSend(kind: PendingSend['kind'], send: () => void) {
+    const pending = { kind }
+    this.connectingSend = pending
+    return this.connect(() => {
+      // A cancelled edit can be replaced while the same CLI is starting.
+      if (this.connectingSend !== pending) return
+      this.connectingSend = undefined
+      send()
+    })
   }
   private send(message: any) {
     return invoke('send_cli', { generation: this.generation, message })
@@ -2109,10 +2131,8 @@ class Workspace {
       const edit = this.editing
       if (this.connectingSend || this.configuring) return
       if (!this.canRewind()) return
-      this.connectingSend = true
-      await this.connect(() => {
+      await this.connectForSend('prompt', () => {
         if (this.editing !== edit) return
-        this.connectingSend = false
         void this.sendEdited(edit.id, prompt)
       })
       return
@@ -2127,6 +2147,7 @@ class Workspace {
       return
     }
     if (!prompt.files.length && (await this.local(prompt.text.trim()))) {
+      if ((this.draft.text && this.draft.text !== prompt.text) || this.draft.files.length) return
       this.draft = { text: '', files: [] }
       this.publishDraft()
       return
@@ -2141,9 +2162,7 @@ class Workspace {
     }
     if (this.connectingSend || this.configuring) return
     if (this.status !== 'ready') this.publishDraft()
-    this.connectingSend = true
-    await this.connect(() => {
-      this.connectingSend = false
+    await this.connectForSend('prompt', () => {
       this.draft = { text: '', files: [] }
       void this.turn(prompt)
     })
@@ -2187,9 +2206,7 @@ class Workspace {
     const failed = this.failedPrompt
     if (!failed || !this.canRetry) return
     if (this.status !== 'ready') {
-      this.connectingSend = true
-      await this.connect(() => {
-        this.connectingSend = false
+      await this.connectForSend('prompt', () => {
         if (failed === this.failedPrompt) void this.retryFailed()
       })
       return
@@ -2231,9 +2248,7 @@ class Workspace {
     if (this.canReloadPrompts) void this.reloadPrompts()
     if (this.status !== 'ready') {
       const id = this.id
-      this.connectingSend = true
-      await this.connect(() => {
-        this.connectingSend = false
+      await this.connectForSend('continue', () => {
         if (this.id === id) void this.continueTurn()
       })
       return
@@ -2366,13 +2381,23 @@ class Workspace {
     } else if (cmd === '/resume') {
       this.history(this.cwd)
     } else if (cmd === '/fork' || cmd === '/branch') {
-      if (!this.id || this.busy || this.sidePending) {
-        this.fail(t('请等待一轮对话完成后再创建分支。', 'Finish a turn before branching.'))
+      if (!this.id || !this.started) {
+        this.fail(t('请先完成一轮对话，再创建分支。', 'Complete a turn before branching.'))
         return true
       }
-      await this.disconnect()
+      if (!this.idleConnection || this.awaitingFollowUp) {
+        this.fail(
+          t(
+            '请等当前会话和后台任务结束后再创建分支。',
+            'Wait for the chat and background tasks to finish before branching.',
+          ),
+        )
+        return true
+      }
+      if (this.fork) return true
+      this.error = ''
       this.fork = true
-      this.note(t('下一条消息将开启独立分支。', 'Your next message starts a new branch.'))
+      await this.disconnect()
     } else if (cmd === '/plan' && !arg) await this.configure('permission', 'plan')
     else if (cmd === '/model' && arg) await this.configure('model', arg)
     else if (cmd === '/effort' && arg) await this.configure('effort', arg)
@@ -2741,6 +2766,7 @@ class Workspace {
         m.type === 'assistant' ||
         m.type === 'tool_progress' ||
         (m.type === 'stream_event' && m.parent_tool_use_id) ||
+        isToolUse(m.event?.content_block?.type) ||
         m.event?.type === 'content_block_stop' ||
         m.subtype === 'task_started' ||
         m.subtype === 'task_notification'
@@ -2780,7 +2806,7 @@ class Workspace {
     this.draft = this.editing.previous
     this.publishDraft()
     this.editing = null
-    this.connectingSend = false
+    this.connectingSend = undefined
     this.error = ''
   }
   // Until Send, the edit only changes which rows are visible. Cancel never
@@ -2792,9 +2818,7 @@ class Workspace {
     try {
       await this.rewindConversation(id, prompt)
       this.editing = null
-      this.connectingSend = true
-      await this.connect(() => {
-        this.connectingSend = false
+      await this.connectForSend('prompt', () => {
         this.draft = prior
         void this.turn(prompt)
       })

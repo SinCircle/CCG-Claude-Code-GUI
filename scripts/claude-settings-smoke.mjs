@@ -11,7 +11,7 @@ function desktop() {
   const fixture = (window.fixture = { options, writes: [], scans: [] })
   function day(i, midnight) {
     const messages = fixture.empty ? 0 : ([9, 0, 12, 3, 5, 0, 7][i - 83] ?? (i * 23 + i * i) % 17)
-    if (!messages) return { sessions: [], messages: {}, tools: 0, models: [] }
+    if (!messages) return { sessions: [], messages: {}, tools: 0, durationMs: 0, models: [] }
     const models = ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'].map((model, j) => {
       const weight = messages * [11, 6, 2][j] * (2 + ((i + j * 5) % 7))
       return {
@@ -28,7 +28,13 @@ function desktop() {
       const slot = midnight + (hour + (i % 3) - 1) * 3600000
       activity[slot] = (activity[slot] ?? 0) + 1
     }
-    return { sessions: [i, i + 1], messages: activity, tools: messages * (2 + (i % 4)), models }
+    return {
+      sessions: [i, i + 1],
+      messages: activity,
+      tools: messages * (2 + (i % 4)),
+      durationMs: messages * 125000,
+      models,
+    }
   }
   window.isTauri = true
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
@@ -137,7 +143,7 @@ async function run(browser, base, locale, colorScheme) {
   assert.equal((await fixture()).options.language, 'Simplified Chinese')
   assert.deepEqual(
     await settings.locator('[data-option]').evaluateAll((rows) => rows.map((row) => row.dataset.option)),
-    ['language', 'outputStyle', 'autoCompactEnabled', 'enableWorkflows'],
+    ['language', 'outputStyle', 'autoCompactEnabled', 'enableWorkflows', 'powerShellTool'],
   )
   const style = page.locator('[data-option=outputStyle]')
   assert.equal(await style.locator('.settings-note').count(), 0)
@@ -182,6 +188,48 @@ async function run(browser, base, locale, colorScheme) {
   await compact.locator('.reset-option').click()
   assert.equal(await toggle.getAttribute('aria-checked'), 'true')
   assert.ok(!('autoCompactEnabled' in (await fixture()).options))
+  const shell = settings.locator('[data-option=powerShellTool]')
+  const mode = shell.getByRole('group', { name: /PowerShell/ })
+  const auto = mode.getByRole('button', { name: /^(默认|Auto)$/ })
+  const on = mode.getByRole('button', { name: /^(开启|On)$/ })
+  const off = mode.getByRole('button', { name: /^(关闭|Off)$/ })
+  assert.equal(await auto.getAttribute('aria-pressed'), 'true')
+  await on.click()
+  assert.equal((await fixture()).options.powerShellTool, true)
+  await settings.locator('[data-page=general]').click()
+  await filter.fill(locale === 'zh-CN' ? 'PowerShell' : 'pwsh')
+  await filter.press('Enter')
+  assert.equal(await on.getAttribute('aria-pressed'), 'true')
+  await off.press('Space')
+  assert.equal(await off.getAttribute('aria-pressed'), 'true')
+  await auto.click()
+  assert.ok(!('powerShellTool' in (await fixture()).options))
+  assert.deepEqual((await fixture()).writes.slice(-3), [
+    { key: 'powerShellTool', value: true, expected: null },
+    { key: 'powerShellTool', value: false, expected: true },
+    { key: 'powerShellTool', value: null, expected: false },
+  ])
+  const refresh = settings.getByRole('button', { name: /重新读取设置|Reload settings/ })
+  await page.evaluate(() => (window.fixture.options.powerShellTool = false))
+  await on.click()
+  await shell
+    .getByRole('alert')
+    .filter({ hasText: /别处|elsewhere/ })
+    .waitFor()
+  assert.equal((await fixture()).options.powerShellTool, false)
+  await refresh.click()
+  assert.equal(await off.getAttribute('aria-pressed'), 'true')
+  await page.evaluate(() => (window.fixture.options.powerShellTool = null))
+  await refresh.click()
+  await shell
+    .getByRole('alert')
+    .filter({ hasText: /settings\.json/ })
+    .waitFor()
+  assert.equal(await mode.count(), 0)
+  assert.ok(await toggle.isEnabled())
+  await page.evaluate(() => (window.fixture.options.powerShellTool = true))
+  await refresh.click()
+  assert.equal(await on.getAttribute('aria-pressed'), 'true')
   await page.evaluate(() => (window.fixture.readOnly = true))
   await toggle.click()
   await page.getByRole('alert').waitFor()
@@ -193,7 +241,7 @@ async function run(browser, base, locale, colorScheme) {
     .getByRole('alert')
     .filter({ hasText: /别处|elsewhere/ })
     .waitFor()
-  await settings.getByRole('button', { name: /重新读取设置|Reload settings/ }).click()
+  await refresh.click()
   assert.equal(await toggle.getAttribute('aria-checked'), 'false')
   await filter.fill(locale === 'zh-CN' ? '消息发送时段' : 'Messages by hour')
   await filter.press('Enter')
@@ -202,7 +250,7 @@ async function run(browser, base, locale, colorScheme) {
   const plot = usage.locator('.plot')
   const reload = usage.locator('.reload')
   await plot.waitFor()
-  assert.equal(await metrics.count(), 4)
+  assert.equal(await metrics.count(), 5)
   const [days] = (await fixture()).scans
   assert.equal(days.length, 91)
   assert.ok(days.every((d, i) => Number.isSafeInteger(d) && (!i || d > days[i - 1])))
@@ -232,6 +280,10 @@ async function run(browser, base, locale, colorScheme) {
   await plot.press('Escape')
   assert.equal(await plot.getAttribute('aria-valuenow'), '7')
   for (const metric of await metrics.all()) await metric.click()
+  assert.equal(await metrics.last().getAttribute('title'), '1h 15m')
+  await plot.press('End')
+  assert.match(await plot.getAttribute('aria-valuetext'), /14m 35s$/)
+  await capture('usage-time')
   await usage.locator('.segments').getByRole('button', { name: /^90/ }).click()
   assert.equal(await plot.getAttribute('aria-valuemax'), '90')
   await usage.locator('.model-line').first().click()
@@ -267,6 +319,8 @@ async function run(browser, base, locale, colorScheme) {
   await page.locator('.settings [data-page=preferences]').click()
   await language.waitFor()
   assert.match(await language.innerText(), /简体中文/)
+  assert.equal(await on.getAttribute('aria-pressed'), 'true')
+  assert.ok(await mode.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
   await capture('preferences-narrow')
   await page.locator('.settings [data-page=general]').click()
   await naming.waitFor()

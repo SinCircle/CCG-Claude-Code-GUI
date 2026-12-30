@@ -138,7 +138,8 @@
   onMount(() => {
     const listeners = new AbortController()
     const signal = listeners.signal
-    window.addEventListener('click', open, { capture: true, signal })
+    // Let the window's drag handler consume a release over the same reference first.
+    document.addEventListener('click', open, { capture: true, signal })
     window.addEventListener('keydown', key, { capture: true, signal })
     viewer.addEventListener(
       'wheel',

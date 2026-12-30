@@ -5,6 +5,7 @@ import { desktopSmoke } from './desktop-smoke.mjs'
 
 await desktopSmoke(async ({ page, screenshot, cwd }) => {
   const input = page.locator('.composer textarea')
+  const ready = () => page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   const thread = page.locator('.thread')
   const reporting = thread.locator('.status').filter({ hasText: /Reporting|正在汇报/ })
   const bottomSpace = () =>
@@ -17,7 +18,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       return viewport.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom
     })
   async function send(text) {
-    await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
+    await ready()
     await input.fill(text)
     await input.press('Enter')
   }
@@ -31,6 +32,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       ),
     )
   await input.waitFor()
+  await ready()
   await page.keyboard.press('Control+,')
   await page.getByText('English', { exact: true }).click()
   await page.keyboard.press('Escape')
@@ -151,6 +153,10 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.equal(await file.count(), 0)
   await file.filter({ hasText: 'late-destination.ts' }).waitFor({ timeout: 3000 })
   assert.equal(await file.getAttribute('title'), join(cwd, 'late-destination.ts'))
+  // Measure the available filename space once the empty caption has grown.
+  await head.locator('.roll-window').evaluate(async (slot) => {
+    await Promise.all(slot.getAnimations().map((animation) => animation.finished))
+  })
   const size = await head.evaluate((el) => ({
     height: el.getBoundingClientRect().height,
     overflow: el.scrollWidth - el.clientWidth,

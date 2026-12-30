@@ -9,6 +9,7 @@
   import Copy from './fold/Copy.svelte'
   import FailureNotice from './fold/FailureNotice.svelte'
   import ReplyStatus from './ReplyStatus.svelte'
+  import { replyState } from './replyState.svelte'
   import References from './References.svelte'
   import { quotes } from './mentions'
   import { quotePaste } from './quotePaste'
@@ -153,12 +154,13 @@
             disabled={app.status === 'starting'}
           />
         {:else if !item.response || reporting}
-          <div class="running" class:reporting role="status" transition:surface|global={'hint'}>
-            <ReplyStatus
-              stage={reporting ? 'reporting' : 'requesting'}
-              priority={app.sideRetry}
-              retrying={!!app.sideRetry}
-            />
+          <div
+            class="running status-line"
+            class:reporting
+            role="status"
+            transition:surface|global={'hint'}
+          >
+            <ReplyStatus state={replyState(reporting ? 'reporting' : 'requesting', app.sideRetry)} />
           </div>
         {/if}
       </div>
@@ -298,13 +300,6 @@
   }
   .running.reporting {
     align-self: end;
-  }
-  .running {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--muted);
-    font: var(--fold-font);
   }
   .entry {
     margin: 10px 14px clamp(9px, 2vh, 21px);

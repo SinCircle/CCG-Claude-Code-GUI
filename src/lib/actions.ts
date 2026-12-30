@@ -14,6 +14,7 @@ export const builtin = () =>
     ['compact', t('压缩上下文', 'Compact context')],
     ['context', t('分析上下文占用', 'Inspect context')],
     ['rewind', t('回退对话或文件', 'Rewind conversation or files')],
+    ['fork', t('下一条消息从这里开启新分支', 'Start a branch with your next message')],
     ['branch', t('从这里创建分支', 'Branch from this point')],
     ['new', t('新建会话', 'New conversation')],
     ['clear', t('在当前项目重新开始', 'Start over in this project')],

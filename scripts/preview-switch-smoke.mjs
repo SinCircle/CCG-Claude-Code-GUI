@@ -587,17 +587,34 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.equal(await timer.count(), 0)
   // The stream clock is virtual. Pause the real, short Web Animations on
   // creation so even a slow CI machine can inspect the intermediate frames.
-  await header.evaluate((el) => {
-    window.timerProbe = new MutationObserver(() => {
-      for (const a of el.querySelector('.command-time')?.getAnimations({ subtree: true }) ?? [])
-        if (a.playState === 'running') a.pause()
-    })
-    window.timerProbe.observe(el, { childList: true, subtree: true })
+  const reduced = await header.evaluate((el) => {
+    const animate = Element.prototype.animate
+    window.stopTimerProbe = () => (Element.prototype.animate = animate)
+    Element.prototype.animate = function (...args) {
+      const a = animate.apply(this, args)
+      // Let Svelte finish its zero-duration setup before pausing the real frames.
+      if (this.closest('.command-time') && el.contains(this) && a.effect.getTiming().duration > 0)
+        a.pause()
+      return a
+    }
+    return matchMedia('(prefers-reduced-motion: reduce)').matches
   })
   async function timerFrames(change) {
+    if (reduced && change === 'exit') return assert.equal(await timer.count(), 0)
+    if (!reduced && change !== 'tick')
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('.summary.live .command-time')
+            ?.getAnimations({ subtree: true })
+            .some((a) => a.playState === 'paused'),
+        null,
+        { polling: 10, timeout: 3000 },
+      )
     await timer.evaluate((node, change) => {
       const animations = node.getAnimations({ subtree: true })
       if (node.querySelector('.time-out')) throw Error('Unexpected outgoing digits')
+      if (node.inert !== (change === 'exit')) throw Error('Unexpected timer interaction state')
       if (matchMedia('(prefers-reduced-motion: reduce)').matches || change === 'tick') {
         if (animations.length) throw Error('Timer should be still')
         return
@@ -606,22 +623,36 @@ async function checkThinkingAfterTools(page, embedded = false) {
       const at = (progress) => {
         for (const a of animations) a.currentTime = progress * a.effect.getTiming().duration
         return {
-          opacity: Number(getComputedStyle(digits).opacity),
+          opacity: Number(getComputedStyle(node).opacity) * Number(getComputedStyle(digits).opacity),
           width: node.getBoundingClientRect().width,
           y: digits.getBoundingClientRect().y,
+          space:
+            node.nextElementSibling.getBoundingClientRect().left -
+            node.previousElementSibling.getBoundingClientRect().right,
         }
       }
-      const a = at(0),
-        b = at(0.3),
-        c = at(1)
-      if (!(a.width < b.width && b.width < c.width && a.y === b.y && b.y === c.y))
+      const frames = [at(0), at(0.3), at(1)]
+      const [a, b, c] = change === 'exit' ? frames.reverse() : frames
+      if (!(
+        a.width < b.width &&
+        b.width < c.width &&
+        a.y === b.y &&
+        b.y === c.y &&
+        a.space < b.space &&
+        b.space < c.space
+      ))
         throw Error('Timer must resize without rolling: ' + JSON.stringify([a, b, c]))
-      if (
-        change === 'enter' ? !(a.opacity < b.opacity && b.opacity < c.opacity) : a.opacity !== c.opacity
-      )
-        throw Error('Only the initial appearance should fade')
+      if (change === 'resize') {
+        if (a.opacity !== c.opacity) throw Error('Changing units must not fade digits')
+      } else {
+        if (!(a.opacity === 0 && a.opacity < b.opacity && b.opacity < c.opacity && c.opacity === 1))
+          throw Error('Timer must fade on entry and exit: ' + JSON.stringify(frames))
+        const gap = parseFloat(getComputedStyle(node.parentElement).columnGap)
+        if (a.width || Math.abs(a.space - gap) > 0.1) throw Error('Timer left a gap: ' + a.space)
+      }
       for (const animation of animations) animation.finish()
     }, change)
+    if (change === 'exit') await timer.waitFor({ state: 'detached' })
   }
   await page.clock.runFor(1)
   assert.equal(await timer.innerText(), '8s')
@@ -632,10 +663,6 @@ async function checkThinkingAfterTools(page, embedded = false) {
   await page.clock.runFor(1000)
   assert.equal(await timer.innerText(), '10s')
   await timerFrames('resize')
-  await page.evaluate(() => {
-    window.timerProbe.disconnect()
-    delete window.timerProbe
-  })
   await page.clock.fastForward(10000)
   assert.match(await header.innerText(), /Reading a.md/)
   assert.equal(await timer.innerText(), '20s')
@@ -644,7 +671,11 @@ async function checkThinkingAfterTools(page, embedded = false) {
   const readIcon = await header.locator('.glyph .tool-icon').elementHandle()
   const loop = await readIcon.evaluateHandle((el) => el.getAnimations({ subtree: true })[0])
   await send(result('a'))
-  assert.equal(await timer.count(), 0)
+  await timerFrames('exit')
+  await page.evaluate(() => {
+    window.stopTimerProbe()
+    delete window.stopTimerProbe
+  })
   await checkToolMotion(header, 'Read', 'coasting')
   if (await loop.evaluate((a) => !!a)) {
     const speed = async (ms) => {
@@ -744,7 +775,7 @@ async function checkThinkingAfterTools(page, embedded = false) {
   const receipt = result('docs')
   receipt.message.content[0].type = 'mcp_tool_result'
   await send(receipt)
-  assert.equal(await timer.count(), 0)
+  await timer.waitFor({ state: 'detached' })
   await checkToolMotion(header, mcp.name, 'coasting')
   await page.clock.fastForward(9999)
   assert.equal(await header.locator('.glyph img, .response-wait').count(), 0)
@@ -761,6 +792,7 @@ async function checkThinkingAfterTools(page, embedded = false) {
   assert.equal(await timer.innerText(), '17s')
   await send({ ...task, subtype: 'task_notification', status: 'completed' })
   await checkToolMotion(header, 'Agent', 'coasting')
+  await timer.waitFor({ state: 'detached' })
   assert.equal(await header.locator('.command-time, .glyph img, .response-wait').count(), 0)
   assert.equal(await header.locator('.label').innerText(), 'Delegated Review docs')
   await page.clock.fastForward(10000)

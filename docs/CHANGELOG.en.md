@@ -2,6 +2,16 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.79 Sidebars, chat branches and time spent
+
+- History and Settings share a width. Drag either divider to resize or double-click to reset. Search results keep their own width.
+- After `/fork` or `/branch`, the composer shows that the next message will start a new branch. Cancel before sending to keep the draft in the original chat.
+- Usage shows total time and daily trends. Subagents and shared branch history count only once. Missing durations are estimated from message timestamps.
+- The timer on the right counts the current tool group. Total turn time appears when the reply finishes. Status transitions are more consistent, and continuing a task goes straight to Thinking.
+- Files in Changes start collapsed. Click a row to expand it. Clicking an image reference no longer selects its text.
+- Enable or disable the PowerShell tool in Preferences, or restore the Claude Code default.
+- When you return after an update, review all releases since your previous version. Only the latest starts expanded.
+
 ## 0.4.78 Reviewing changes, continuing a task and copying charts
 
 - Changes opens in the side panel with a summary and a separate card for each file. Use the arrows to jump between edits, inspect character-level highlights, quote a line or open the file at the selected change.

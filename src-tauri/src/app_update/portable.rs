@@ -130,15 +130,12 @@ fn install_at(exe: &Path, candidate: &Candidate, bytes: &[u8]) -> Result<(), &'s
 
 // The old image remains mapped until exit. Only remove the matching backup
 // after the version that replaced it has successfully started.
-pub(super) fn cleanup() {
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = staging(&exe, CURRENT) {
-            remove_backup(&dir);
-        }
-    }
+pub(super) fn cleanup() -> Option<String> {
+    let exe = env::current_exe().ok()?;
+    remove_backup(&staging(&exe, CURRENT)?)
 }
 
-fn remove_backup(dir: &Path) -> Option<()> {
+fn remove_backup(dir: &Path) -> Option<String> {
     if !regular(dir)?.is_dir() {
         return None;
     }
@@ -155,11 +152,16 @@ fn remove_backup(dir: &Path) -> Option<()> {
             (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
                 .then(|| (entry.path(), hash.to_owned()))
         })?;
-    if file_hash(&path)? == hash {
-        fs::remove_file(path).ok()?;
+    if file_hash(&path)? != hash {
+        return None;
+    }
+    // Older updaters saved the target version before restarting. Read the
+    // verified old image's version resource while the backup still exists.
+    let previous = version(&path);
+    if fs::remove_file(path).is_ok() {
         let _ = fs::remove_dir(dir);
     }
-    Some(())
+    previous
 }
 
 #[cfg(test)]
@@ -193,7 +195,7 @@ mod tests {
         assert_eq!(file_hash(&exe).unwrap(), candidate.hash);
         let backup = stage.join(format!("previous-{original}.bak"));
         assert_eq!(file_hash(&backup).unwrap(), original);
-        remove_backup(&stage).unwrap();
+        assert_eq!(remove_backup(&stage).as_deref(), Some(CURRENT));
         assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
         assert!(!backup.exists());
         fs::remove_file(unrelated).unwrap();

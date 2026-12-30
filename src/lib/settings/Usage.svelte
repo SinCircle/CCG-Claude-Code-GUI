@@ -14,14 +14,24 @@
   import { disclose } from '../motion'
   import Segmented from '../Segmented.svelte'
   import MessageHours from './MessageHours.svelte'
-  import { axisLimit, boundaries, shortNumber, summarize, type Period } from './usage'
+  import {
+    axisLimit,
+    boundaries,
+    durationLimit,
+    shortNumber,
+    summarize,
+    usageDuration,
+    type Period,
+  } from './usage'
 
   let { heading, active }: { heading: Snippet<[Snippet?]>; active: boolean } = $props()
   const initial = boundaries()
   let data = $state.raw<Usage | undefined>(read.peek(initial))
   let dates = $state.raw<number[]>(initial)
   let period = $state<Period>(30)
-  let metric = $state<'messages' | 'sessions' | 'tools' | 'tokens'>('messages')
+  const keys = ['messages', 'sessions', 'tools', 'tokens', 'durationMs'] as const
+  type Metric = (typeof keys)[number]
+  let metric = $state<Metric>('messages')
   let loading = $state(false)
   let failure = $state(false)
   let index = $state<number>()
@@ -34,8 +44,8 @@
     sessions: t('活跃会话', 'Sessions'),
     tools: t('工具调用', 'Tool calls'),
     tokens: 'Tokens',
+    durationMs: t('累计耗时', 'Time spent'),
   })
-  const keys = ['messages', 'sessions', 'tools', 'tokens'] as const
   const categories = $derived([
     ['input', t('输入', 'Input')],
     ['output', t('输出', 'Output')],
@@ -44,7 +54,12 @@
   ] as const)
   const fmt = $derived(new Intl.DateTimeFormat(t('zh-CN', 'en-US'), { month: 'short', day: 'numeric' }))
   const exact = (n: number) => n.toLocaleString('en-US')
-  const limit = $derived(axisLimit(Math.max(0, ...(summary?.trend.map((d) => d[metric]) ?? []))))
+  function valueLabel(key: Metric, value: number, precise = false) {
+    if (key === 'durationMs') return usageDuration(value, precise)
+    return precise ? exact(value) : shortNumber(value)
+  }
+  const peak = $derived(Math.max(0, ...(summary?.trend.map((d) => d[metric]) ?? [])))
+  const limit = $derived(metric === 'durationMs' ? durationLimit(peak) : axisLimit(peak))
   const point = $derived(index === undefined ? undefined : summary?.trend[index])
   const ticks = $derived(
     period === 7
@@ -178,17 +193,17 @@
               metric = key
               index = undefined
             }}
-            title={exact(report.totals[key])}
+            title={valueLabel(key, report.totals[key], true)}
           >
             <span>{labels[key]}</span>
-            <strong>{shortNumber(report.totals[key])}</strong>
+            <strong>{valueLabel(key, report.totals[key])}</strong>
           </button>
         {/each}
       </div>
       <div class="chart">
         <div class="scale" aria-hidden="true">
           {#each [limit, limit / 2, 0] as value}
-            <span>{shortNumber(value)}</span>
+            <span>{valueLabel(metric, value)}</span>
           {/each}
         </div>
         <div
@@ -199,7 +214,7 @@
           aria-valuemin={1}
           aria-valuemax={period}
           aria-valuenow={(index ?? period - 1) + 1}
-          aria-valuetext={fmt.format(cursor.date) + ' · ' + exact(cursor[metric])}
+          aria-valuetext={fmt.format(cursor.date) + ' · ' + valueLabel(metric, cursor[metric], true)}
           onpointermove={move}
           onpointerdown={move}
           onpointerleave={() => (index = undefined)}
@@ -218,7 +233,7 @@
               style:left={((index + 0.5) / period) * 100 + '%'}
               style:translate={-((index + 0.5) / period) * 100 + '% 0'}
             >
-              {fmt.format(point.date)}<strong>{exact(point[metric])}</strong>
+              {fmt.format(point.date)}<strong>{valueLabel(metric, point[metric], true)}</strong>
             </div>
           {/if}
         </div>
@@ -232,7 +247,16 @@
         <span>
           {t('活跃 ', 'Active on ')}{report.active}{t(' 天', report.active === 1 ? ' day' : ' days')}
         </span>
-        <span>{t('本机 · 所有项目', 'Local · All projects')}</span>
+        {#if metric === 'durationMs'}
+          <span>
+            {t(
+              '按主会话累计，缺失的耗时按消息时间估算',
+              'Per chat · Estimated from timestamps when needed',
+            )}
+          </span>
+        {:else}
+          <span>{t('本机 · 所有项目', 'Local · All projects')}</span>
+        {/if}
       </div>
     </div>
 
@@ -293,12 +317,13 @@
   .models {
     padding-inline: var(--inset);
   }
-  .metrics,
   .breakdown {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .metrics {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     padding-block: 12px 16px;
     gap: 4px;
   }
@@ -332,7 +357,7 @@
   }
   .metrics strong {
     color: var(--ink);
-    font-size: clamp(19px, 4cqi, 28px);
+    font-size: clamp(18px, 3.6cqi, 26px);
     line-height: 1.2;
     font-weight: 520;
     letter-spacing: -0.035em;
@@ -500,7 +525,7 @@
   .source {
     margin: 12px 2px;
   }
-  @container settings (max-width:540px) {
+  @container settings (max-width:630px) {
     .ticks.week span {
       flex: none;
     }
@@ -534,8 +559,21 @@
       display: none;
     }
   }
+  @container settings (max-width:460px) {
+    .metrics {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .metrics button {
+      grid-column: span 2;
+    }
+    .metrics button:nth-child(n + 4) {
+      grid-column: span 3;
+    }
+    .caption {
+      flex-wrap: wrap;
+    }
+  }
   @container settings (max-width:380px) {
-    .metrics,
     .breakdown {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -544,9 +582,6 @@
     }
     .ticks span:not(:first-child, :last-child) {
       display: none;
-    }
-    .caption {
-      flex-wrap: wrap;
     }
   }
   @media (prefers-reduced-motion: reduce) {

@@ -38,6 +38,38 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.equal(await page.locator('.thread .review-panel,.review-tools .arrow').count(), 0)
   assert.equal(await page.locator('.process > .summary').getAttribute('aria-expanded'), 'false')
   assert.equal(await page.locator('#tab-review').getAttribute('aria-selected'), 'true')
+  assert.equal(await panel.locator('.file-toggle[aria-expanded=false]').count(), 2)
+  assert.equal(await panel.locator('.diff-line').count(), 0)
+  const createdRow = panel.locator('.file-row').filter({ hasText: 'added.ts' })
+  assert.equal((await createdRow.locator('.file-toggle').textContent()).trim(), 'added.ts')
+  assert.equal(await createdRow.locator('.stats .plus').textContent(), '+1')
+  const row = panel.locator('.file-row').first()
+  await row.locator('.file-toggle').hover()
+  const reachable = await row.evaluate((header) =>
+    ['.document-path', '.open-file', '.undo'].map((selector) => {
+      const item = header.querySelector(selector)
+      const { x, y, width, height } = item.getBoundingClientRect()
+      return item.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }),
+  )
+  assert.deepEqual(reachable, [true, true, true])
+  const stats = await row.locator('.stats').boundingBox()
+  await page.mouse.move(stats.x + stats.width / 2, stats.y + stats.height / 2)
+  await page.waitForFunction(() => {
+    const row = document.querySelector('.review-panel .file-row')
+    return (
+      row?.querySelector('.file-toggle:hover') &&
+      getComputedStyle(row).backgroundColor !== getComputedStyle(row.parentElement).backgroundColor
+    )
+  })
+  await sleep(180)
+  await panel.locator('.review-body').screenshot({ path: '.qa/changes-collapsed.png' })
+  await page.mouse.click(stats.x + stats.width / 2, stats.y + stats.height / 2)
+  await row.locator('.file-toggle[aria-expanded=true]').waitFor()
+  assert.equal(await panel.locator('.file-toggle[aria-expanded=false]').count(), 1)
+  await row.locator('.file-toggle').press('Space')
+  await panel.locator('.detail').waitFor({ state: 'detached' })
+  await panel.locator('.fold-files').click()
   await panel.locator('.diff-line .hljs-keyword').first().waitFor()
   assert.deepEqual(await panel.locator('.review-toolbar .stats span').allTextContents(), ['+3', '−2'])
   assert.equal(await panel.locator('.wrap-toggle').getAttribute('aria-pressed'), 'false')

@@ -4,7 +4,7 @@
   import { listen } from '@tauri-apps/api/event'
   import { traySessions } from './lib/sessionStatus'
   import { trackReferenceSelection } from './lib/ReferenceIcon.svelte'
-  import { fileDrops, fileDrags } from './lib/fileDrop'
+  import { fileDrops, referenceDrags } from './lib/fileDrop'
   import { appUpdate } from './lib/appUpdate.svelte'
   import { dailyUpdates } from './lib/dailyUpdates.svelte'
   import { onboarding } from './lib/onboarding.svelte'
@@ -24,6 +24,7 @@
     PanelRight,
   } from 'lucide-svelte'
   import { ui, t, desktop, historyIsDrawer } from './lib/session.svelte'
+  import { sidebarSize } from './lib/Sidebar.svelte'
   import { kernel } from './lib/kernel.svelte'
   const app = $derived(ui.app)
   $effect(() => {
@@ -44,10 +45,28 @@
   let settingsPage = $state.raw<ReturnType<typeof Settings>>()
   const settings = $derived(app.panel === 'settings')
   const updatePrompt = $derived(appUpdate.phase === 'prompt')
+  let changes = $state.raw<{
+    since: string
+    view: typeof import('./lib/settings/WhatsNew.svelte').default
+  }>()
+  let readingChanges = $state(false)
+  $effect(() => {
+    // A tray-only update stays silent. Once open, keep the reader in place
+    // through focus changes until the user dismisses it.
+    if (!changes || readingChanges || !ui.foreground || app.booting || onboarding.active) return
+    if (updatePrompt || appUpdate.committing || app.panel || app.view === 'native') return
+    readingChanges = true
+  })
+  function closeChanges() {
+    changes = undefined
+    readingChanges = false
+  }
   const canExitSetup = $derived(
     onboarding.active && onboarding.entry !== 'startup' && !updatePrompt && !!welcome?.canLeave(),
   )
-  const restartBlocked = $derived(configuring || ui.blocksRestart || !!settingsPage?.blocksRestart())
+  const restartBlocked = $derived(
+    readingChanges || configuring || ui.blocksRestart || !!settingsPage?.blocksRestart(),
+  )
   $effect(() => {
     if (!appUpdate.waiting) return
     // Track only changes between occupied and idle, not task progress ticks.
@@ -82,7 +101,7 @@
   const overlay = $derived(historyIsDrawer(width))
   const drawer = $derived(history && overlay)
   let sidebar = $state.raw<ReturnType<typeof History>>()
-  const sidebarLayout = $derived(sidebar?.layout())
+  const sidebarLayout = $derived(sidebarSize(width, !!sidebar?.isWide()))
   let settingsOrigin: HTMLElement | null = null
   $effect.pre(() => {
     if (settings) {
@@ -192,6 +211,7 @@
           blocked:
             onboarding.active ||
             updatePrompt ||
+            readingChanges ||
             appUpdate.committing ||
             !!app.panel ||
             app.view === 'native' ||
@@ -206,7 +226,7 @@
     void tick().then(() => sidebar?.focusSearch(true))
   }
   onMount(trackReferenceSelection)
-  onMount(() => (desktop ? fileDrags() : undefined))
+  onMount(referenceDrags)
   onMount(loadAppearance)
   onMount(() => {
     const stopUpdates = desktop
@@ -227,6 +247,7 @@
           }
           if (
             app.panel ||
+            readingChanges ||
             onboarding.active ||
             app.view === 'native' ||
             app.rewindPending ||
@@ -247,6 +268,16 @@
     const unlisten = win?.onResized(refreshMaximized)
     let stopDaily: (() => void) | undefined
     let disposed = false
+    if (desktop) {
+      void appUpdate
+        .changesSince()
+        .then(async (since) => {
+          if (!since) return
+          const { default: view } = await import('./lib/settings/WhatsNew.svelte')
+          if (!disposed) changes = { since, view }
+        })
+        .catch((e) => console.warn('Changelog unavailable', e))
+    }
     app
       .boot(firstRun)
       .catch((e) => {
@@ -355,8 +386,8 @@
   inert={appUpdate.committing}
   class:invisible={app.booting && !onboarding.active}
   class:withHistory={history}
-  class:resizingHistory={sidebarLayout?.dragging}
-  style:--history-width={sidebarLayout && sidebarLayout.width + 'px'}
+  style:--sidebar-width={sidebarLayout.base + 'px'}
+  style:--history-width={sidebarLayout.width + 'px'}
   class:overlay
   class:config={settings}
 >
@@ -473,7 +504,7 @@
             aria-label={t('收起历史', 'Close history')}
             onclick={closeHistory}
           ></button>{/if}
-        <History bind:this={sidebar} viewport={width} />
+        <History bind:this={sidebar} />
       {/if}
       <div class="workspace" inert={drawer}>
         {#if app.view === 'history'}
@@ -496,6 +527,9 @@
   {/if}
 </div>
 {#if app.panel && !settings}{#key app.panel}<Dialog />{/key}{/if}
+{#if changes && readingChanges}
+  <changes.view since={changes.since} close={closeChanges} />
+{/if}
 {#if updatePrompt}
   <Modal
     wide
@@ -576,8 +610,7 @@
     visibility: hidden;
   }
   .layout {
-    --settings-width: clamp(244px, 25vw, 296px);
-    --history-width: clamp(244px, 25vw, 296px);
+    --settings-width: var(--sidebar-width);
     --history-action-center: 26px;
     --history-bg: color-mix(in srgb, var(--bg) 42%, var(--hover));
     --history-motion: 210ms var(--ease-out);
@@ -585,7 +618,7 @@
     display: flex;
     flex-direction: column;
   }
-  .layout.resizingHistory {
+  .layout:has(:global(.sidebar-resize.dragging)) {
     --history-motion: 0ms;
     cursor: col-resize;
     user-select: none;

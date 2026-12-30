@@ -30,6 +30,44 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('keeps a fork pending until the next message, and cancels without losing a draft', async () => {
+  const app = await chat()
+  app.checkpoints = [{ id: 'u', title: 'Original' }]
+  const disconnect = vi.spyOn(app, 'disconnect')
+  app.draft.text = '/fork'
+  const submitted = app.submit()
+  app.draft.text = 'A new idea'
+  await submitted
+  expect(app.pendingBranch).toBe(true)
+  expect(app.draft.text).toBe('A new idea')
+  expect(app.id).toBe('chat')
+  app.draft.text = '/branch'
+  await app.submit()
+  expect(disconnect).toHaveBeenCalledTimes(1)
+  expect(app.draft.text).toBe('')
+  app.draft.text = 'Continue here'
+  await app.cancelBranch()
+  expect(app.pendingBranch).toBe(false)
+  expect(app.id).toBe('chat')
+  expect(app.draft.text).toBe('Continue here')
+})
+
+it('does not stop an active or empty chat to fork it', async () => {
+  const app = await chat()
+  const disconnect = vi.spyOn(app, 'disconnect')
+  app.draft.text = '/fork'
+  await app.submit()
+  expect(app.error).toMatch(/complete a turn/i)
+  app.checkpoints = [{ id: 'u', title: 'Original' }]
+  app.busy = true
+  app.draft.text = '/fork'
+  await app.submit()
+  expect(app.error).toMatch(/wait for/i)
+  expect(app.busy).toBe(true)
+  expect(app.pendingBranch).toBe(false)
+  expect(disconnect).not.toHaveBeenCalled()
+})
+
 it('opens /hooks locally and reads only the managed hook policy from CLI settings', async () => {
   const app = await chat()
   app.draft.text = '/hooks'
@@ -850,6 +888,43 @@ it('continues an interrupted turn once without creating a prompt, checkpoint or 
   app.consume({ type: 'result', result: 'Everything passed.', subtype: 'success' })
   expect(app.busy).toBe(false)
   expect(app.canContinue).toBe(false)
+})
+
+it('preserves the send intent until the CLI is ready and discards a cancelled continuation', async () => {
+  vi.mocked(isTauri).mockReturnValue(true)
+  const app = await chat()
+  app.status = 'off'
+  app.events = [{ type: 'ccg_notice', text: 'Interrupted', ccgInterrupted: true }]
+  app.checkpoints = [{ id: 'original', title: 'Read it' }]
+  const deliveries = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'send_cli')
+  const ready = { type: 'control_response', response: { request_id: 'ccg-init', subtype: 'success' } }
+
+  await app.continueTurn()
+  expect(app.connectingSend?.kind).toBe('continue')
+  expect(app.canContinue).toBe(false)
+  await app.interrupt()
+  expect(app.connectingSend).toBeUndefined()
+  expect(deliveries()).toHaveLength(0)
+
+  await app.continueTurn()
+  await app.continueTurn()
+  expect(deliveries()).toHaveLength(0)
+  app.consume(ready)
+  expect(app.connectingSend).toBeUndefined()
+  expect(app.busy).toBe(true)
+  expect(deliveries()).toHaveLength(1)
+  expect(deliveries()[0][1]).toMatchObject({ message: { isSynthetic: true, shouldQuery: true } })
+  expect(app.checkpoints).toHaveLength(1)
+  await app.disconnect()
+
+  app.draft.text = 'Fresh request'
+  await app.submit()
+  expect(app.connectingSend?.kind).toBe('prompt')
+  app.consume({ ...ready, response: { ...ready.response, subtype: 'error', error: 'failed to start' } })
+  expect(app.connectingSend).toBeUndefined()
+  expect(app.error).toContain('failed to start')
+  expect(app.draft.text).toBe('Fresh request')
+  expect(deliveries()).toHaveLength(1)
 })
 
 it('keeps a failed hidden continuation out of draft recovery and never rewinds the original prompt', async () => {

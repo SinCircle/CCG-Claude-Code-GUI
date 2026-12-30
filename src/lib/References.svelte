@@ -64,6 +64,8 @@
   }
   button[data-image-ref] {
     cursor: zoom-in;
+    /* Include the complete label when selecting from surrounding text.
+       Presses on the label itself are handled by referenceDrags. */
     user-select: all;
   }
 </style>

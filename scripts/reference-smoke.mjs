@@ -374,18 +374,34 @@ try {
     for (const key of ['left', 'center', 'gap'])
       assert.ok(Math.abs(style[key] - draftStyle[key]) <= 1, JSON.stringify({ style, draftStyle }))
   }
-  // Drag across the reference as a user would. Chromium reports only the
-  // label as text, but the icon must participate in the same highlight.
   const image = last.locator('[data-image-ref]').last()
   const bounds = await image.boundingBox()
   const middle = bounds.y + bounds.height / 2
-  await page.mouse.move(bounds.x + bounds.width - 7, middle)
-  await page.mouse.down()
-  await page.mouse.move(bounds.x - 12, middle, { steps: 8 })
-  await page.mouse.up()
+  const viewer = page.locator('dialog.image-viewer[open]')
   const selectedIcon = image.locator('.reference-icon[data-selected]')
-  await selectedIcon.waitFor()
-  assert.equal(await page.evaluate(() => getSelection().toString()), 'image-2')
+  // The dialog takes focus on release, so check the press itself for a flash.
+  for (const x of [bounds.x + bounds.width * 0.65, bounds.x + 6]) {
+    await page.mouse.move(x, middle)
+    await page.mouse.down()
+    assert.equal(await page.evaluate(() => getSelection().isCollapsed), true)
+    await page.mouse.up()
+    await viewer.waitFor()
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'hidden' })
+    assert.equal(await selectedIcon.count(), 0)
+  }
+
+  // A drag selects the entire reference, even when released inside the label.
+  for (const end of [bounds.x + bounds.width / 2, bounds.x - 12]) {
+    await page.mouse.move(bounds.x + bounds.width - 7, middle)
+    await page.mouse.down()
+    await page.mouse.move(end, middle, { steps: 8 })
+    await page.mouse.up()
+    await selectedIcon.waitFor()
+    assert.equal(await page.evaluate(() => getSelection().toString()), 'image-2')
+    assert.equal(await viewer.count(), 0)
+  }
+  // Chromium reports only the label as text, but the icon shares the highlight.
   assert.ok(
     await selectedIcon.evaluate(
       (el) =>
@@ -497,14 +513,17 @@ try {
   // A pending send or rewind has already captured the attachments. Keep
   // previews available without allowing the visible draft to diverge.
   const previews = page.locator('.composer .previews')
-  for (const lock of ['connectingSend', 'rewindPending']) {
-    await page.evaluate((key) => (app[key] = true), lock)
+  for (const [lock, value] of Object.entries({
+    connectingSend: { kind: 'prompt' },
+    rewindPending: true,
+  })) {
+    await page.evaluate(([key, value]) => (app[key] = value), [lock, value])
     assert.equal(await area.isEditable(), false)
     assert.equal(await previews.locator('.remove').count(), 0)
     await previews.locator('.thumb').click()
     await page.locator('dialog.image-viewer[open] img').waitFor()
     await page.keyboard.press('Escape')
-    await page.evaluate((key) => (app[key] = false), lock)
+    await page.evaluate((key) => (app[key] = key === 'rewindPending' ? false : undefined), lock)
     await previews.locator('.remove').waitFor({ state: 'attached' })
     assert.equal(await area.inputValue(), token + '说明')
   }

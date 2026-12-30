@@ -5,6 +5,7 @@ import Tool from './Tool.svelte'
 import ToolInput from './ToolInput.svelte'
 import { toolHeading } from './detail'
 import { Feed, type Action, type Group } from './feed'
+import type { ReplyState } from '../replyState.svelte'
 
 vi.mock('../session.svelte', () => ({ ui: { app: { workflows: [], lang: 'en' } } }))
 // Import only the icons used here instead of compiling the entire Lucide catalog in SSR.
@@ -43,7 +44,7 @@ describe('tool visibility', () => {
       { type: 'text', text: '640 × 320' },
     ]
     const result = { type: 'tool_result', tool_use_id: 'r', content }
-    function activity(receipt?: object, open = false, live = true, status = '') {
+    function activity(receipt?: object, open = false, live = true, status?: ReplyState) {
       const events = [{ type: 'assistant', message: { content: [call] } }]
       const rows = new Feed().update(
         receipt ? [...events, { type: 'user', message: { content: [receipt] } }] : events,
@@ -75,7 +76,9 @@ describe('tool visibility', () => {
     expect(expanded).toContain('样图.PNG')
     expect(expanded).not.toMatch(/preview-frame|data-zoomable|640 × 320/)
 
-    expect(activity(result, false, true, '等待授权')).not.toContain('preview-frame')
+    expect(activity(result, false, true, { kind: 'approval', label: '等待授权' })).not.toContain(
+      'preview-frame',
+    )
     expect(activity(result, false, false)).not.toContain('data-zoomable')
     expect(activity(result, true, false)).toContain('tool-row')
     input.file_path = 'manual.pdf'
@@ -119,11 +122,7 @@ describe('tool visibility', () => {
       done: false,
       input: { file_path: 'D:/private/a.ts' },
     }
-    const activity = (
-      status = '',
-      live = true,
-      flags: { compacting?: boolean; retrying?: boolean } = {},
-    ) =>
+    const activity = (status?: ReplyState, live = true) =>
       render(Activity, {
         props: {
           group: {
@@ -137,7 +136,6 @@ describe('tool visibility', () => {
           open: false,
           live,
           status,
-          ...flags,
           toggle: () => {},
         },
       }).body
@@ -148,16 +146,19 @@ describe('tool visibility', () => {
     expect(body).toContain('data-tool="Read"')
     expect(body).not.toMatch(/class="[^"]*tool-icon[^"]*active/)
     expect(body).not.toMatch(/Working|Thinking|private|Reading/)
-    for (const status of ['Waiting for you', 'Retrying 1 Rate limited']) {
-      expect(activity(status)).toContain(status)
+    for (const status of [
+      { kind: 'approval', label: 'Waiting for you' },
+      { kind: 'retry', label: 'Retrying 1 Rate limited' },
+    ] as const) {
+      expect(activity(status)).toContain(status.label)
       expect(activity(status)).not.toContain('Read a.ts')
     }
-    const compact = activity('Compacting…', true, { compacting: true })
+    const compact = activity({ kind: 'compacting', label: 'Compacting…' })
     expect(compact).toContain('Compacting…')
     expect(compact).toContain('<img')
     expect(compact).not.toContain('tool-icon')
-    expect(activity('Retrying', true, { retrying: true })).toContain('data-tool="Retry"')
-    expect(activity('', false)).toContain('Read 1 file')
+    expect(activity({ kind: 'retry', label: 'Retrying' })).toContain('data-tool="Retry"')
+    expect(activity(undefined, false)).toContain('Read 1 file')
   })
   it.each([false, true])(
     'keeps the active write in the list and its preview outside it (open=%s)',

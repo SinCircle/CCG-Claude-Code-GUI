@@ -35,9 +35,9 @@
   import { cubicOut } from 'svelte/easing'
   import { untrack } from 'svelte'
   import { elapsedLabel } from './taskTime'
-  import Elapsed from './Elapsed.svelte'
+  import StatusMetrics, { separator } from './StatusMetrics.svelte'
 
-  let { task }: { task?: Sample } = $props()
+  let { task, prefixed = false }: { task?: Sample; prefixed?: boolean } = $props()
   const live = $derived(
     task?.subtype !== 'task_notification' &&
       (!task?.status || task.status === 'running' || task.status === 'in_progress'),
@@ -54,11 +54,12 @@
 
 {#if elapsed || total != null}
   <span class="task-metrics" aria-live="off">
-    {#if elapsed}<Elapsed value={elapsed} />{/if}
-    {#if elapsed && total != null}<span aria-hidden="true">·</span>{/if}
-    {#if total != null}<span title={total.toLocaleString() + ' tokens'}>
-        {count(Math.round(counter.current))}<span class="token-unit">&nbsp;tokens</span>
-      </span>{/if}
+    {#if prefixed}{@render separator()}{/if}
+    <StatusMetrics
+      {elapsed}
+      tokens={total ? count(Math.round(counter.current)) : ''}
+      tokenTitle={total ? total.toLocaleString() + ' tokens' : undefined}
+    />
   </span>
 {/if}
 
@@ -67,11 +68,8 @@
     display: inline-flex;
     align-items: baseline;
     flex: none;
-    gap: 5px;
-    white-space: nowrap;
     font-size: 12px;
     font-weight: 400;
-    font-variant-numeric: tabular-nums;
     color: var(--metrics-color, var(--subtle));
   }
 </style>

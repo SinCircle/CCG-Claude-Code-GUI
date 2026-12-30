@@ -6,12 +6,14 @@
     value,
     options,
     onchange,
+    disabled = false,
     variant = 'seg',
   }: {
     label: string
     value: T
     options: readonly { value: T; label: string; title?: string; icon?: typeof Monitor }[]
     onchange: (value: T) => void
+    disabled?: boolean
     variant?: 'seg' | 'steps' | 'modes' | 'views'
   } = $props()
 
@@ -55,6 +57,7 @@
     {@const Icon = option.icon}
     <button
       type="button"
+      {disabled}
       title={option.title}
       data-mode={variant === 'modes' ? option.value : undefined}
       aria-pressed={value === option.value}

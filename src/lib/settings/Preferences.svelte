@@ -3,6 +3,7 @@
   import { invoke } from '@tauri-apps/api/core'
   import { Check, RotateCcw, X } from 'lucide-svelte'
   import { t, ui } from '../session.svelte'
+  import Segmented from '../Segmented.svelte'
   import Choice from './Choice.svelte'
   import PageActions from './PageActions.svelte'
   import Switch from './Switch.svelte'
@@ -24,7 +25,7 @@
   const groups = $derived(chatOptions())
   const busy = $derived(!!pending || loading || !!edit)
 
-  function choices(option: Option, current: string | boolean | undefined) {
+  function choices(option: Option, current: Preferences[keyof Preferences]) {
     if (option.key === 'outputStyle')
       return outputStyles(ui.app.caps?.available_output_styles, prefs?.outputStyle)
     const entries = new Map(option.choices?.map(([id, name]) => [id, name] as const))
@@ -119,7 +120,14 @@
           <div class="copy">
             <div class="settings-label">{label}</div>
             {#if note}<div class="settings-note">{note}</div>{/if}
-            {#if failure && failedKey === key}
+            {#if key === 'powerShellTool' && current === null}
+              <div class="settings-error" role="alert">
+                {t(
+                  '请检查 settings.json 中的 PowerShell 环境变量。',
+                  'Check the PowerShell environment variable in settings.json.',
+                )}
+              </div>
+            {:else if failure && failedKey === key}
               <div class="settings-error" role="alert">{failure}</div>
             {/if}
           </div>
@@ -184,6 +192,24 @@
                   disabled={busy && pending !== key}
                   onchange={(next) => save(key, next)}
                 />
+              {:else if key === 'powerShellTool'}
+                {#if current !== null}
+                  <Segmented
+                    {label}
+                    value={current === undefined ? 'auto' : current ? 'on' : 'off'}
+                    options={[
+                      {
+                        value: 'auto',
+                        label: t('默认', 'Auto'),
+                        title: t('跟随 Claude Code', 'Use Claude Code defaults'),
+                      },
+                      { value: 'on', label: t('开启', 'On') },
+                      { value: 'off', label: t('关闭', 'Off') },
+                    ]}
+                    disabled={busy}
+                    onchange={(next) => save(key, next === 'auto' ? null : next === 'on')}
+                  />
+                {/if}
               {:else}
                 <Choice
                   {label}
@@ -269,6 +295,24 @@
     }
     .reset-option {
       width: 22px;
+    }
+  }
+  @container settings (max-width:360px) {
+    div.settings-row[data-option='powerShellTool'] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 4px 10px;
+    }
+    .settings-row[data-option='powerShellTool'] .copy {
+      display: contents;
+    }
+    .settings-row[data-option='powerShellTool'] .copy > :not(.settings-label) {
+      grid-column: 1 / -1;
+      margin: 0;
+    }
+    .settings-row[data-option='powerShellTool'] .controls {
+      grid-area: 1 / 2;
+      max-width: none;
     }
   }
 </style>

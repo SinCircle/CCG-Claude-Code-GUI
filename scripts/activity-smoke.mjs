@@ -21,6 +21,32 @@ try {
   })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
+  // Compare painted positions, not whitespace in the DOM. A parent flex
+  // gap before the first dot used to make it wider than every other one.
+  async function checkSeparators(line) {
+    const gaps = await line.evaluate((row) => {
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+      const parts = []
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        const text = node.data.trim()
+        if (!text) continue
+        const start = node.data.indexOf(text)
+        const range = new Range()
+        range.setStart(node, start)
+        range.setEnd(node, start + text.length)
+        const rect = range.getBoundingClientRect()
+        if (rect.width) parts.push({ text, rect })
+      }
+      return parts.flatMap(({ text, rect }, i) =>
+        text === '·' ? [rect.left - parts[i - 1].rect.right, parts[i + 1].rect.left - rect.right] : [],
+      )
+    })
+    assert.ok(
+      gaps.length >= 4 && Math.min(...gaps) > 0 && Math.max(...gaps) - Math.min(...gaps) < 0.5,
+      'Uneven separators: ' + JSON.stringify(gaps),
+    )
+  }
   await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
   await page.goto(base)
   await page.evaluate(async () => {
@@ -911,16 +937,19 @@ try {
   const progress = tools.locator('.progress')
   const timer = tools.locator('.command-time')
   await at(11.999)
-  await progress.filter({ hasText: '195.2k tokens · 11s' }).waitFor()
+  await progress.filter({ hasText: '195.2k tokens · 7s' }).waitFor()
   assert.equal(await timer.count(), 0)
   await at(12)
   await timer.filter({ hasText: /^8s$/ }).waitFor()
   await at(13)
   await timer.filter({ hasText: /^9s$/ }).waitFor()
   assert.equal(await tools.locator('.roll-window + .command-time + .progress').count(), 1)
-  assert.match(await tools.textContent(), /translated files\s*9s\s*·\s*195\.2k tokens · 13s/)
-  const spacing = () =>
-    tools.evaluate(async (el) => {
+  assert.match(await tools.textContent(), /translated files\s*9s\s*·\s*195\.2k tokens\s*·\s*9s/)
+  async function checkClockGap() {
+    const { gap, expected } = await tools.evaluate(async (el) => {
+      const clock = el.querySelector('.command-time')
+      await Promise.all(clock.getAnimations({ subtree: true }).map((animation) => animation.finished))
+      // Measure the final ellipsis after ResizeObserver aligned the caption.
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       const label = el.querySelector('.label')
       const range = document.createRange()
@@ -932,9 +961,15 @@ try {
       el.append(dots)
       const end = prefix ? prefix.right + dots.getBoundingClientRect().width : line.right
       dots.remove()
-      return el.querySelector('.command-time').getBoundingClientRect().left - end
+      return {
+        gap: clock.getBoundingClientRect().left - end,
+        expected: parseFloat(getComputedStyle(clock).fontSize) / 2,
+      }
     })
-  assert.equal(Math.round(await spacing()), 3)
+    assert.ok(Math.abs(gap - expected) < 0.5, `Expected a ${expected}px timer gap, got ${gap}px`)
+  }
+  await checkClockGap()
+  await checkSeparators(tools)
   await page.setViewportSize({ width: 420, height: 740 })
   await at(64)
   await timer.filter({ hasText: /^1m 0s$/ }).waitFor()
@@ -956,12 +991,13 @@ try {
   )
   for (const width of [420, 415, 320]) {
     await page.setViewportSize({ width, height: 740 })
-    assert.equal(Math.round(await spacing()), 3, 'Loose timer after a truncated label at ' + width)
+    await checkClockGap()
   }
   await page.setViewportSize({ width: 1050, height: 740 })
-  async function checkProgress(seconds, waiting = false) {
+  async function checkProgress(seconds, waiting = false, origin = 4) {
     await at(seconds)
-    const elapsed = Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's'
+    const duration = seconds - origin
+    const elapsed = Math.floor(duration / 60) + 'm ' + (duration % 60) + 's'
     await progress.filter({ hasText: elapsed }).waitFor({ timeout: 3000 })
     assert.equal(await progress.locator('.response-wait').count(), Number(waiting))
     assert.doesNotMatch(await progress.textContent(), /No output|idle/)
@@ -990,8 +1026,8 @@ try {
   )
   await send({ type: 'system', subtype: 'task_notification', ...command, status: 'completed' })
   await foreground.waitFor({ state: 'detached' })
-  assert.equal(await timer.count(), 0)
   assert.equal(await line.getAttribute('aria-busy'), null)
+  await timer.waitFor({ state: 'detached' })
   await checkProgress(66)
   await send({
     type: 'user',
@@ -999,6 +1035,7 @@ try {
   })
   await checkProgress(74)
   await checkProgress(76, true)
+  await checkSeparators(tools)
   await page.setViewportSize({ width: 420, height: 740 })
   for (const lang of ['zh', 'en']) {
     await setLanguage(lang)
@@ -1019,8 +1056,8 @@ try {
   await at(136)
   await send({ ...status('compacting'), compact_output_chars: 17493 })
   await progress.filter({ hasText: '4.4k tokens' }).waitFor()
-  await checkProgress(140)
-  assert.match(await tools.textContent(), /Compacting…\s*·\s*4\.4k tokens · 2m 20s/)
+  await checkProgress(140, false, 0)
+  assert.match(await tools.textContent(), /Compacting…\s*·\s*4\.4k tokens\s*·\s*2m 20s/)
   await send(status('requesting'))
   await tools.filter({ hasText: 'Compacting…' }).waitFor({ state: 'hidden' })
   await checkProgress(149)
@@ -1080,7 +1117,7 @@ try {
   await send(callTool('remote', 'mcp__reference__lookup_api_documentation_for_latest_version'))
   await timer.waitFor({ state: 'detached' })
   await at(218.999)
-  await progress.filter({ hasText: '18s' }).waitFor()
+  await progress.filter({ hasText: '15s' }).waitFor()
   assert.equal(await timer.count(), 0)
   await at(219)
   await timer.filter({ hasText: /^8s$/ }).waitFor()
@@ -1088,14 +1125,18 @@ try {
   await page.setViewportSize({ width: 380, height: 740 })
   await tools.filter({ hasText: '正在调用' }).waitFor()
   assert.equal(await timer.getAttribute('title'), '已运行 8s')
-  assert.equal(Math.round(await spacing()), 3)
+  await checkClockGap()
   assert.ok(await tools.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.offsetHeight < 26))
+  const sharedTimer = await timer.elementHandle()
   await send(finishTool('remote', true))
   await timer.filter({ hasText: /^16s$/ }).waitFor()
+  assert.equal(await timer.count(), 1)
+  assert.ok(await sharedTimer.evaluate((el) => el.isConnected && !el.inert))
   assert.match(await tools.textContent(), /正在读取 api.md\s*16s\s*·/)
   await send(finishTool('file'), callTool('edit', 'Edit', { file_path: 'src/api.ts' }))
+  await timer.waitFor({ state: 'detached' })
   await at(245)
-  await progress.filter({ hasText: '45s' }).waitFor()
+  await progress.filter({ hasText: '42s' }).waitFor()
   assert.equal(await timer.count(), 0)
 
   // Only execution after approval counts, even for a long permission prompt.
@@ -1115,7 +1156,7 @@ try {
     await app.reply(app.approvals[0], true)
   })
   await at(292)
-  await progress.filter({ hasText: '1m 32s' }).waitFor()
+  await progress.filter({ hasText: '1m 29s' }).waitFor()
   assert.equal(await timer.count(), 0)
   await at(293)
   await timer.filter({ hasText: /^8s$/ }).waitFor()
@@ -1137,7 +1178,11 @@ try {
   assert.equal(await row.getAttribute('title'), '30s')
   await send({ ...status('compacting'), compact_output_chars: 8687 })
   await row.filter({ hasText: '2.2k tokens · 30s' }).waitFor()
-  assert.match(await thread.locator('.status').textContent(), /正在压缩上下文…\s*·\s*2\.2k tokens · 30s/)
+  await checkSeparators(thread.locator('.status'))
+  assert.match(
+    await thread.locator('.status').textContent(),
+    /正在压缩上下文…\s*·\s*2\.2k tokens\s*·\s*30s/,
+  )
   await send({
     type: 'system',
     subtype: 'compact_boundary',
@@ -1174,6 +1219,40 @@ try {
     await thread.locator('.notice').filter({ hasText: 'Context compacted' }).evaluate(style),
   )
   assert.ok(await notice.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+
+  // Hold the CLI handshake open. Continue must use the same thinking line
+  // and animated mark before and after initialization, with no extra bubble.
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.id = 'interrupted'
+    app.side = ''
+    app.status = 'off'
+    app.events = [
+      { type: 'user', uuid: 'prompt', message: { content: 'Read it' } },
+      { type: 'ccg_notice', text: 'Interrupted', ccgInterrupted: true },
+    ]
+    app.checkpoints = [{ id: 'prompt', title: 'Read it' }]
+    app.connect = async (next) => {
+      app.status = 'starting'
+      window.connected = () => {
+        app.status = 'ready'
+        next()
+      }
+    }
+  })
+  await page.locator('.bar .continue').click()
+  const thinking = thread.locator('.status:not([inert])')
+  assert.equal((await thinking.innerText()).trim(), 'Thinking…')
+  const mark = await thinking.locator('.glyph img').elementHandle()
+  await setLanguage('zh')
+  assert.equal((await thinking.innerText()).trim(), '正在思考…')
+  await page.evaluate(() => window.connected())
+  assert.equal((await thinking.innerText()).trim(), '正在思考…')
+  assert.ok(await mark.evaluate((node) => node.isConnected))
+  assert.equal(await thread.locator('article.user').count(), 1)
+  await send(callTool('resume', 'Read', { file_path: 'resume.md' }))
+  await tools.filter({ hasText: 'resume.md' }).waitFor()
+  await thinking.waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])
   console.log('Activity transitions, narrow layout, background wake-up, tool and idle timing passed')
 } finally {

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { DragDropEvent } from '@tauri-apps/api/window'
-import { t, ui } from './session.svelte'
+import { desktop, t, ui } from './session.svelte'
 import { currentComposer, dropInto } from './composerDrop'
 import { isDirectoryPath } from './documentTypes'
 
@@ -20,10 +20,26 @@ function blocked() {
   )
 }
 
+function dragAction(link: HTMLElement) {
+  // A pasted image is an atomic text reference. Select it only after
+  // crossing the drag threshold, never on the press that opens the viewer.
+  if (link.hasAttribute('data-image-ref')) return () => window.getSelection()?.selectAllChildren(link)
+  const path = link.dataset.filePath
+  if (!desktop || !path || link.dataset.directory === 'true' || isDirectoryPath(path) || blocked())
+    return
+  return () => {
+    if (blocked() || link.dataset.filePath !== path) return
+    exporting = true
+    void ui.app.transferFile('drag_file', path).finally(() => {
+      exporting = false
+    })
+  }
+}
+
 // Cancelling HTML dragstart lets WebView2 resume text selection mid-drag.
-// Own only gestures that start on local files. A range started in the
+// Own only gestures that start on a reference. A range started in the
 // surrounding text can still include the whole link.
-export function fileDrags() {
+export function referenceDrags() {
   const controller = new AbortController()
   const options = { capture: true, signal: controller.signal }
   let disarm: (() => void) | undefined
@@ -42,11 +58,11 @@ export function fileDrags() {
       )
         return
       const link = event.target.closest<HTMLElement>(
-        ':is(.file-link, .document-path, button[data-zoomable])[data-file-path]',
+        '[data-image-ref], :is(.file-link, .document-path, button[data-zoomable])[data-file-path]',
       )
-      const path = link?.dataset.filePath
-      if (!link || !path || link.dataset.directory === 'true' || isDirectoryPath(path) || blocked())
-        return
+      if (!link) return
+      const drag = dragAction(link)
+      if (!drag) return
       // Stop mousedown from placing a text caret or dragging a previous
       // selection. A click without movement still follows the normal route.
       event.preventDefault()
@@ -73,12 +89,7 @@ export function fileDrags() {
           // Release pointer capture before the native drag loop takes over.
           finish()
           dragged = link
-          if (blocked() || ui.app !== owner || !link.isConnected || link.dataset.filePath !== path)
-            return
-          exporting = true
-          void owner.transferFile('drag_file', path).finally(() => {
-            exporting = false
-          })
+          if (ui.app === owner && link.isConnected) drag()
         },
         { signal },
       )

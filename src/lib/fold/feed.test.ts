@@ -586,6 +586,28 @@ it.each(['Bash', 'WebFetch', 'mcp__docs__lookup'])(
   },
 )
 
+it('times the visible tool group across parallel calls, separate from the turn and previous groups', () => {
+  const events = [
+    { ...assistant({ type: 'thinking', thinking: 'First' }), ccgReceivedAt: 1000 },
+    { ...start(use('a')), ccgReceivedAt: 5000 },
+    { ...stream('content_block_stop'), ccgReceivedAt: 7500 },
+    { ...assistant(use('a')), ccgReceivedAt: 9000 },
+    { ...assistant(use('b')), ccgReceivedAt: 11000 },
+    result('b'),
+    result('a'),
+  ]
+  const feed = new Feed()
+  expect(liveGroupFor(feed.update(events), true)?.toolsStarted).toBe(5000)
+  const next = [
+    ...events,
+    assistant(text('Checking again.')),
+    { ...assistant(use('c')), ccgReceivedAt: 62000 },
+  ]
+  for (const f of [feed, new Feed()]) {
+    expect(liveGroupFor(f.update(next), true)?.toolsStarted).toBe(62000)
+  }
+})
+
 it('times executable tools by default, never generated changes, requests for input or task notices', () => {
   const timed = [
     'Bash',

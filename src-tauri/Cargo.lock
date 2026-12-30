@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "ccg"
-version = "0.4.78"
+version = "0.4.79"
 dependencies = [
  "base64 0.22.1",
  "portable-pty",

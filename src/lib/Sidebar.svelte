@@ -1,3 +1,19 @@
+<script module lang="ts">
+  import { historySize } from './historyPreferences'
+  import { historyIsDrawer, t } from './session.svelte'
+
+  // Keep the divider independent of either sidebar's mount lifetime. Search
+  // temporarily uses its own width without changing the settings boundary.
+  const normalKey = 'cf:historyWidth'
+  const searchKey = 'cf:historySearchWidth'
+  let normalWidth = $state(Number(localStorage.getItem(normalKey)) || 0)
+  let searchWidth = $state(Number(localStorage.getItem(searchKey)) || 0)
+
+  export function sidebarSize(viewport: number, wide: boolean) {
+    return historySize(viewport, historyIsDrawer(viewport), normalWidth, wide, searchWidth)
+  }
+</script>
+
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import SearchBox from './settings/SearchBox.svelte'
@@ -8,6 +24,7 @@
     searchLabel,
     query = $bindable(''),
     history = false,
+    wide = false,
     onkeydown,
     submit,
     children,
@@ -16,6 +33,7 @@
     searchLabel: string
     query: string
     history?: boolean
+    wide?: boolean
     onkeydown?: (event: KeyboardEvent) => void
     submit?: () => void
     children: Snippet
@@ -27,6 +45,20 @@
   }
   function close(node: HTMLElement) {
     return history ? drawer(node) : { duration: 0 }
+  }
+  let drag = $state.raw<{ id: number; x: number; width: number }>()
+  function resize(value: number) {
+    const { min, max } = sidebarSize(window.innerWidth, wide)
+    const width = Math.round(Math.min(max, Math.max(min, value)))
+    if (wide) searchWidth = width
+    else normalWidth = width
+  }
+  function saveWidth() {
+    drag = undefined
+    const key = wide ? searchKey : normalKey
+    const width = wide ? searchWidth : normalWidth
+    if (width) localStorage.setItem(key, String(width))
+    else localStorage.removeItem(key)
   }
 </script>
 
@@ -41,11 +73,43 @@
       {submit}
     />
   </div>
+  <button
+    class="sidebar-resize"
+    class:dragging={!!drag}
+    aria-label={history
+      ? t('调整历史栏宽度', 'Resize history sidebar')
+      : t('调整设置侧栏宽度', 'Resize settings sidebar')}
+    title={t('拖动调整宽度，双击还原', 'Drag to resize, double-click to reset')}
+    onpointerdown={(e) => {
+      if (e.button !== 0 || drag) return
+      e.preventDefault()
+      e.currentTarget.setPointerCapture(e.pointerId)
+      drag = { id: e.pointerId, x: e.clientX, width: e.currentTarget.parentElement!.offsetWidth }
+    }}
+    onpointermove={(e) => {
+      if (drag?.id === e.pointerId) resize(drag.width + e.clientX - drag.x)
+    }}
+    onlostpointercapture={(e) => {
+      if (drag?.id === e.pointerId) saveWidth()
+    }}
+    ondblclick={() => {
+      if (wide) searchWidth = 0
+      else normalWidth = 0
+      saveWidth()
+    }}
+    onkeydown={(e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      e.preventDefault()
+      resize(sidebarSize(window.innerWidth, wide).width + (e.key === 'ArrowRight' ? 24 : -24))
+      saveWidth()
+    }}
+  ></button>
   {@render children()}
 </nav>
 
 <style>
   .sidebar {
+    position: relative;
     --row-height: 32px;
     display: flex;
     flex-direction: column;
@@ -74,6 +138,23 @@
     .history {
       translate: -100% 0;
     }
+  }
+  .sidebar-resize {
+    position: absolute;
+    z-index: 3;
+    inset: 0 -5px 0 auto;
+    width: 7px;
+    touch-action: none;
+    cursor: col-resize;
+    border-radius: 0;
+    background: transparent;
+  }
+  .sidebar-resize:is(:hover, :focus-visible, .dragging)::after {
+    content: '';
+    width: 2px;
+    height: 100%;
+    background: var(--subtle);
+    opacity: 0.45;
   }
   .searchbox {
     margin: 4px 12px 12px;
@@ -108,6 +189,7 @@
     background: color-mix(in srgb, var(--ink) 8%, transparent);
   }
   @media (max-width: 699px) {
+    .sidebar:not(.history) .sidebar-resize,
     .sidebar:not(.history) .searchbox {
       display: none;
     }

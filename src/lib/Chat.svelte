@@ -22,6 +22,7 @@
   import ActivityBar from './ActivityBar.svelte'
   import Composer from './Composer.svelte'
   import { dockSwap, disclose, leaveStatus, surface } from './motion'
+  import { createReplyStatus } from './replyState.svelte'
   let Approval = $state.raw<typeof import('./Approval.svelte').default>()
   let approvalError = $state('')
   const awaitingApproval = $derived(!!app.approvals.length)
@@ -51,7 +52,6 @@
         timeline = undefined
       })
   })
-  import Progress from './Progress.svelte'
   let feed: HTMLElement, content: HTMLElement, pane: HTMLElement, dock: HTMLElement
   let pinned = $state(true)
   let lastTop = 0
@@ -68,41 +68,7 @@
     if (!pinned || feed.scrollTop < lastTop) pinned = gap < 36
     lastTop = feed.scrollTop
   }
-  const compacting = $derived(!awaitingApproval && !app.stopping && app.activity === 'compacting')
-  const override = $derived(
-    awaitingApproval
-      ? t('等待你的选择', 'Waiting for you')
-      : app.stopping
-        ? t('正在停止…', 'Stopping…')
-        : compacting
-          ? t('正在压缩上下文…', 'Compacting…')
-          : '',
-  )
-  const retrying = $derived(!override && app.status !== 'starting' && !!app.retry)
-  const priority = $derived(override || (retrying ? app.retry : ''))
-  const clock = $derived(
-    app.busy && !priority && !app.foregroundCommand ? app.progress.clock : undefined,
-  )
-  const waiting = $derived($clock?.phase === 'waiting')
-  // Claude emits short transitions between requesting, streaming and tools.
-  // Keep one label across those frames. Priority messages bypass the delay.
-  let stage = $state('requesting')
-  $effect(() => {
-    if (!app.busy) {
-      stage = 'requesting'
-      return
-    }
-    const next = app.activity || 'requesting'
-    if (next === stage || next === 'compacting') return
-    if (next === 'streaming' || next === 'responding') {
-      stage = next
-      return
-    }
-    const timer = window.setTimeout(() => {
-      stage = next
-    }, 120)
-    return () => clearTimeout(timer)
-  })
+  const reply = createReplyStatus()
   // Only resize for swaps between composer and approval. Avoid
   // replaying an animation on each keystroke or question selection.
   const approvalId = $derived(Approval && app.approvals[0]?.request_id)
@@ -273,34 +239,9 @@
               runningCommands={app.runningCommands}
               lang={app.lang}
               busy={app.busy}
-              status={priority}
-              {retrying}
-              {compacting}
+              {reply}
             >
               {#snippet footer(goal)}<ActivityBar {goal} />{/snippet}
-              {#snippet children(inGroup, reporting, ReplyStatus)}
-                {@const showStatus =
-                  !inGroup &&
-                  ((app.busy && !app.approvals.length) ||
-                    (app.connectingSend && app.status === 'starting'))}
-                {#if showStatus}
-                  <div class="status" class:reporting role="status" out:leaveStatus>
-                    <ReplyStatus
-                      stage={waiting ? 'waiting' : reporting ? 'reporting' : stage}
-                      priority={app.status === 'starting'
-                        ? t('正在连接 Claude Code…', 'Connecting to Claude Code…')
-                        : priority}
-                      {retrying}
-                    >
-                      {#snippet children(standalone)}<Progress
-                          {standalone}
-                          {waiting}
-                          {compacting}
-                        />{/snippet}
-                    </ReplyStatus>
-                  </div>
-                {/if}
-              {/snippet}
             </Timeline>
           {:catch e}<p>{String(e)}</p>{/await}
         </div>
@@ -480,17 +421,14 @@
   .thread > :global(.timeline) {
     padding-bottom: 12px;
   }
-  .content:has(.status.reporting) {
+  .content:has(:global(.status.reporting)) {
     --activity-inset: 28px;
     padding-bottom: 0;
   }
   /* Fit the transient final status into the existing bottom space. Its
      removal should not move a pinned answer by a whole line. */
-  .thread > :global(.timeline):has(.status.reporting) {
+  .thread > :global(.timeline):has(:global(.status.reporting)) {
     padding-bottom: 6px;
-  }
-  .status.reporting {
-    margin-top: -8px;
   }
   .dock {
     /* Keep the lower edge fixed throughout interrupted height changes. Only
@@ -509,15 +447,6 @@
     position: absolute;
     inset: auto 0 var(--dock-bottom);
     pointer-events: none;
-  }
-  .status {
-    font: var(--fold-font);
-    white-space: nowrap;
-    color: var(--muted);
-    min-height: 22px;
-    display: flex;
-    gap: 7px;
-    align-items: center;
   }
   .input-slot {
     flex: none;

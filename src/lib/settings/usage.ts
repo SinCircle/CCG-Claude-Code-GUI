@@ -3,6 +3,7 @@ export type UsageDay = {
   sessions: number[]
   messages: Record<number, number>
   tools: number
+  durationMs: number
   models: (Tokens & { model: string })[]
 }
 export type Usage = { days: UsageDay[]; partial: boolean }
@@ -67,6 +68,7 @@ export function summarize(days: UsageDay[], dates: number[], period: Period) {
   const tokens = empty()
   let messages = 0
   let tools = 0
+  let durationMs = 0
   const start = days.length - period
   const trend = days.slice(start).map((day, i) => {
     for (const id of day.sessions) sessions.add(id)
@@ -78,6 +80,7 @@ export function summarize(days: UsageDay[], dates: number[], period: Period) {
     }
     messages += sent
     tools += day.tools
+    durationMs += day.durationMs
     let total = 0
     for (const row of day.models) {
       const sum = models.get(row.model) ?? empty()
@@ -91,14 +94,15 @@ export function summarize(days: UsageDay[], dates: number[], period: Period) {
       sessions: day.sessions.length,
       messages: sent,
       tools: day.tools,
+      durationMs: day.durationMs,
       tokens: total,
     }
   })
   return {
     trend,
     hours,
-    totals: { sessions: sessions.size, messages, tools, tokens: count(tokens) },
-    active: trend.filter((d) => d.sessions || d.messages || d.tools || d.tokens).length,
+    totals: { sessions: sessions.size, messages, tools, tokens: count(tokens), durationMs },
+    active: trend.filter((d) => d.sessions || d.messages || d.tools || d.tokens || d.durationMs).length,
     tokens,
     models: Array.from(models, ([model, value]) => ({ model, ...value, total: count(value) }))
       .filter((row) => row.total > 0)
@@ -115,4 +119,26 @@ export function axisLimit(max: number) {
   if (max <= 2) return 2
   const step = Math.max(2, 10 ** Math.floor(Math.log10(max / 2)))
   return Math.ceil(max / step) * step
+}
+
+const second = 1000
+const minute = 60 * second
+const hour = 60 * minute
+
+export function durationLimit(ms: number) {
+  const unit = ms > 90 * minute ? hour : ms > 90 * second ? minute : second
+  return axisLimit(ms / unit) * unit
+}
+
+export function usageDuration(ms: number, precise = false) {
+  if (ms <= 0) return '0s'
+  if (ms < second) return '<1s'
+  if (!precise) {
+    const [unit, suffix] = ms >= hour ? [hour, 'h'] : ms >= minute ? [minute, 'm'] : [second, 's']
+    return compact.format(ms / unit) + suffix
+  }
+  const seconds = Math.floor(ms / second)
+  return [Math.floor(seconds / 3600) + 'h', (Math.floor(seconds / 60) % 60) + 'm', (seconds % 60) + 's']
+    .filter((s) => !s.startsWith('0'))
+    .join(' ')
 }
