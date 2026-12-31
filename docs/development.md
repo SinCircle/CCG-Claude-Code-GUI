@@ -62,6 +62,7 @@ npm run desktop
 - `node scripts/landing-smoke.mjs release/ccg.exe` 用模拟 CLI 验证全局历史页自动初始化、读取设置和隔离参数，检查进入项目时释放连接，全程不发送消息。
 - `node scripts/cli-compat-smoke.mjs release/ccg.exe` 模拟两种 CLI 参数支持情况，验证历史页隔离、项目重连及首次消息仅发送一次。
 - `node scripts/steer-smoke.mjs release/ccg.exe` 用本地模拟响应验证停止与立即插入、未发送的补充指令和草稿保留，以及手动子代理的上下文、审批、停止与结果回传。
+- `node scripts/continue-smoke.mjs release/ccg.exe` 在当前会话和重开的历史会话中验证停止、继续、执行过程合并折叠和中断位置回看。
 - `node scripts/startup-smoke.mjs release/ccg.exe` 用本机 CLI 和本地模拟接口验证首次打开目录直接连接、切换项目不自动发送消息及首次发送复用连接。
 - `node scripts/ui-smoke.mjs release/ccg.exe` 用 WebView2 和本地模拟接口验证窗口交互，包括单项和多项后台活动默认折叠、详情跳转、展开后的首行和缩进对齐。
 - `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新检查、缓存、下载进度、版本复查与失败重试。
@@ -79,10 +80,11 @@ npm run desktop
 - `node scripts/sidebar-stability-smoke.mjs release/ccg.exe` 检查逐字输入、清空、切换、恢复和发送时的侧栏变化。
 - `node scripts/sidebar-edge-smoke.mjs release/ccg.exe` 检查侧栏末行在不同窗口宽度与高度下完整可见。
 - `node scripts/icon-smoke.mjs` 检查工具图标的连续循环、静止态及减少动态效果，生成离线动效预览和七组分帧对照。
+- `node scripts/notification-icons.mjs` 使用 `src/lib/claude-logo.svg` 和 Lucide 生成通知左侧的浅色、深色两套单色图标。修改图形后重新生成并一并提交 `src-tauri/icons/notices` 下的 PNG。
 - `node scripts/stream-smoke.mjs release/ccg.exe` 检查实时汇报、正文动画、减少动画设置和文件名预览。
 - `node scripts/preview-switch-smoke.mjs` 在无界面 Edge 中回放连续写入，逐帧检查文件名与内容同步、高度过渡及减少动态效果。
 - `node scripts/background-smoke.mjs release/ccg.exe` 验证隐藏、最小化、恢复、审批、前后台标题、按会话通知、任务栏角标、项目切换和草稿，测试时禁用实际系统弹窗。
-- `node scripts/document-smoke.mjs release/ccg.exe` 用临时文件验证行内引用、命令提示、默认应用打开请求、文档预览和图片缩放。
+- `node scripts/document-smoke.mjs release/ccg.exe` 用临时文件验证行内引用、文件和文件夹拖出、命令提示、默认应用打开请求、文档预览和图片缩放。
 - `node scripts/image-mentions-smoke.mjs release/ccg.exe` 检查多图插入、移除与编号、发送顺序和编辑恢复。
 - `node scripts/title-smoke.mjs release/ccg.exe` 检查输入与自动标题的切换、会话恢复和工具等待时不同宽度的单行布局。
 - `node scripts/history-restart.mjs release/ccg.exe` 使用临时配置和测试会话，验证重启后保留置顶列表、左栏视图及折叠状态。

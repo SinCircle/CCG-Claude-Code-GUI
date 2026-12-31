@@ -89,6 +89,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   }
   function checkNotice(notice, title, sessionTitle, focused) {
     assert.equal(notice.title, title + ' · ' + sessionTitle)
+    assert.equal(notice.icon, title === '需要授权' ? 'write' : 'done')
     if (title === '需要授权') {
       assert.match(notice.body, /Write .*sample-[a-z0-9-]+.ts/i)
       assert.doesNotMatch(notice.body, /[\/]/)
@@ -173,8 +174,8 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
         handler: tauri.transformCallback(({ payload }) => receive(payload)),
       })
     }
-    await listen('ccg-notification-test', async ({ key, title, body }) => {
-      trace.notices.push({ key, title, body, focused: await tauri.invoke('window_in_foreground') })
+    await listen('ccg-notification-test', async ({ key, title, body, icon }) => {
+      trace.notices.push({ key, title, body, icon, focused: await tauri.invoke('window_in_foreground') })
     })
     await listen('ccg-notification-cleared', (key) => trace.cleared.push(key))
     await listen('ccg-overlay-test', (unread) => {

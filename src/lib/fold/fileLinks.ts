@@ -51,7 +51,7 @@ export function localFile(path: string) {
     return
   if (isDirectoryPath(path)) {
     // Require a local path and a deliberate separator. Bare "a/b" remains
-    // ordinary text. A folder is checked again on disk only after a click.
+    // ordinary text. The native handler verifies the path on click or drag.
     if (/^\/|^[\w-]+\.[a-z]{2,}[\\/]|[=;\x60]|[\\/]\s|\s[\\/]/i.test(path)) return
     if (/(?:^|[\\/])(?:con|nul|prn|aux|com[0-9]|lpt[0-9])(?:\.[^\\/]*)?[\\/]/i.test(path)) return
     return path

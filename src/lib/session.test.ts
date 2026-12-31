@@ -340,6 +340,18 @@ it('keeps a missing project folder out of the current chat status', async () => 
   expect(app.sessionState(app.id)).toBe('check')
 })
 
+it('clears a missing drag target after two seconds without changing chat status', async () => {
+  vi.useFakeTimers()
+  const app = await chat()
+  vi.mocked(invoke).mockRejectedValueOnce('not_found')
+  expect(await app.transferFile('drag_file', 'docs/资料/')).toBe(false)
+  expect(invoke).toHaveBeenCalledWith('drag_file', { cwd: app.cwd, path: 'docs/资料/' })
+  expect(app.error).toContain('File or folder not found')
+  expect(app.sessionState(app.id)).toBe('')
+  vi.advanceTimersByTime(2000)
+  expect(app.error).toBe('')
+})
+
 it('shows missing file feedback without replacing the chat status', async () => {
   const app = await chat()
   vi.mocked(invoke).mockRejectedValue('not_found')
@@ -1090,7 +1102,7 @@ it.each(['task_updated', 'task_notification', 'background_tasks_changed'])(
     app.consume(request)
     app.consume({ ...result, origin: { kind: 'task-notification' }, result: 'Final answer.' })
     await vi.waitFor(() => expect(notices()).toHaveLength(1))
-    expect(notices()[0][1]).toMatchObject({ body: 'Final answer.' })
+    expect(notices()[0][1]).toMatchObject({ icon: 'done', body: 'Final answer.' })
   },
 )
 
@@ -1313,6 +1325,30 @@ it('drops a title that was still being generated when the option was turned off'
   expect(invoke).not.toHaveBeenCalledWith('assigned_title', expect.anything())
 })
 
+it.each(['side', 'subtask', 'error'])('sends the %s icon with the owning session', async (icon) => {
+  vi.mocked(isTauri).mockReturnValue(true)
+  const app = await chat()
+  app.setNotificationPreview(true)
+  vi.mocked(invoke).mockResolvedValue(false)
+  if (icon === 'side') {
+    app.caps = { capabilities: ['side_question_message_v1'] }
+    vi.mocked(app.control).mockResolvedValueOnce({ response: 'Side reply' })
+    app.askSide('Check the figures')
+  } else {
+    app.draft.text = '/subtask Check the figures'
+    await app.submit()
+    const [task] = app.subtasks.values()
+    if (icon === 'error') task.consume({ type: 'ccg_exit', error: 'private cause' })
+    else task.consume({ type: 'result', subtype: 'success', result: 'Child reply' })
+  }
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith(
+      'notify_session',
+      expect.objectContaining({ key: String(app.key), icon }),
+    ),
+  )
+})
+
 it('sends a silent status-only notification without suppressing unread state or session routing', async () => {
   vi.mocked(isTauri).mockReturnValue(true)
   const app = await chat()
@@ -1327,6 +1363,7 @@ it('sends a silent status-only notification without suppressing unread state or 
     expect(invoke).toHaveBeenCalledWith('notify_session', {
       key: String(app.key),
       sound: false,
+      icon: 'done',
       title: 'Session complete',
       body: 'Open the session for details.',
     }),

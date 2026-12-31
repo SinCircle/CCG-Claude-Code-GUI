@@ -1,7 +1,9 @@
 //! Prefer native Windows notifications and keep Explorer's balloon queue as
 //! a fallback on systems without a working WinRT notification service.
+mod icons;
 mod sound;
 mod toast;
+use icons::Icon;
 pub use toast::{identify, shutdown};
 
 use std::{
@@ -11,8 +13,8 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_INFO, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER, NIM_MODIFY,
-    NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
+    Shell_NotifyIconW, NIF_INFO, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
+    NIM_MODIFY, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
 };
 
 const MAX_PENDING: usize = 8;
@@ -21,6 +23,7 @@ const EXPIRY: Duration = Duration::from_secs(90);
 #[derive(Clone)]
 struct Notice {
     key: String,
+    icon: Icon,
     title: [u16; 64],
     body: [u16; 256],
     created: Instant,
@@ -107,6 +110,7 @@ fn show_next(app: &AppHandle) -> Result<(), String> {
     };
     // Never pass the session key to the shell. Release the queue borrow
     // before calling User32/Shell32, which can dispatch nested messages.
+    let icon = crate::tray::Icon::from_png(notice.icon.png(icons::dark_background()));
     let send = || {
         crate::tray::data(app).is_some_and(|mut data| {
             data.uFlags = NIF_INFO;
@@ -116,11 +120,14 @@ fn show_next(app: &AppHandle) -> Result<(), String> {
             if !notice.sound {
                 data.dwInfoFlags |= NIIF_NOSOUND;
             }
-            if !data.hIcon.is_null() {
+            if let Some(icon) = &icon {
+                data.hBalloonIcon = icon.handle();
+                data.dwInfoFlags |= NIIF_USER | NIIF_LARGE_ICON;
+            } else if !data.hIcon.is_null() {
                 data.hBalloonIcon = data.hIcon;
                 data.dwInfoFlags |= NIIF_USER;
             }
-            // SAFETY: the tray owns the handles and the fully initialized
+            // SAFETY: both icons stay alive for the call and the fully initialized
             // fixed-size strings in data are NUL-terminated through this call.
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
         })
@@ -189,6 +196,7 @@ pub async fn notify_session(
     title: String,
     body: String,
     key: String,
+    icon: Option<String>,
     sound: Option<bool>,
 ) -> Result<(), String> {
     if key.trim().is_empty()
@@ -199,16 +207,18 @@ pub async fn notify_session(
         return Err("Invalid session notification".into());
     }
     let sound = sound.unwrap_or(true);
+    let icon = Icon::resolve(icon.as_deref().unwrap_or_default());
     if std::env::var_os("CCG_TEST_DISABLE_NOTIFICATIONS").is_some() {
         return app
             .emit(
                 "ccg-notification-test",
-                serde_json::json!({ "key": key, "title": title, "body": body, "sound": sound }),
+                serde_json::json!({ "key": key, "title": title, "body": body, "icon": icon.name, "sound": sound }),
             )
             .map_err(|e| e.to_string());
     }
     let notice = Notice {
         key,
+        icon,
         title: wide(&title),
         body: wide(&body),
         created: Instant::now(),
@@ -235,6 +245,7 @@ mod tests {
     fn notice(key: &str) -> Notice {
         Notice {
             key: key.into(),
+            icon: Icon::resolve("done"),
             title: wide("CCG"),
             body: wide("Done"),
             created: Instant::now(),

@@ -1,14 +1,19 @@
 import { basename, type Lang } from './claude'
+import { writeTool } from './fold/streamPath'
 
-type Notice = {
+export type NoticeDetails = {
+  answer?: string | null
+  source?: 'subtask' | 'side'
+  error?: boolean
+}
+
+type Notice = NoticeDetails & {
   event: 'done' | 'action'
   lang: Lang
   title: string
   cwd: string
   prompt?: string
   request?: unknown
-  answer?: string | null
-  error?: boolean
 }
 
 function fields(value: unknown): Record<string, unknown> {
@@ -96,6 +101,16 @@ function approval(tool: string, input: Record<string, unknown>, description: unk
   return [...new Set([name, detail, file].filter(Boolean))].join(' · ')
 }
 
+function approvalIcon(tool: string) {
+  if (tool === 'Bash' || tool === 'PowerShell' || tool === 'Shell') return 'command'
+  if (writeTool(tool)) return 'write'
+  if (tool === 'Read') return 'read'
+  if (tool === 'WebFetch' || tool === 'WebSearch') return 'web'
+  if (tool === 'Workflow') return 'workflow'
+  if (tool.startsWith('mcp__')) return 'mcp'
+  return 'approval'
+}
+
 function subject(value: unknown) {
   const text = plain(value)
     .replace(/[\u200b\u2060\ufeff]/g, '')
@@ -112,13 +127,14 @@ export function noticeTopic(title: string, cwd: string, limit: number) {
 }
 
 export function noticeText(
-  { event, lang, title, cwd, prompt, request, answer, error }: Notice,
+  { event, lang, title, cwd, prompt, request, answer, source, error }: Notice,
   preview = true,
 ) {
   const zh = lang === 'zh'
   if (!preview) {
     const complete = event === 'done' && !error
     return {
+      icon: complete ? 'done' : 'action',
       title: complete
         ? zh
           ? '会话已完成'
@@ -137,18 +153,24 @@ export function noticeText(
   const input = fields(req.input)
   let label = zh ? '会话需要操作' : 'Action required'
   let body = ''
+  let icon = 'action'
   if (error) {
+    icon = 'error'
     body = zh ? '执行出错，请打开会话查看详情。' : 'An error occurred. Open the session for details.'
   } else if (event === 'done') {
+    icon = source ?? 'done'
     label = zh ? '已完成' : 'Completed'
     body = plain(answer, 2)
   } else if (tool === 'AskUserQuestion') {
+    icon = 'question'
     label = zh ? '需要回答' : 'Question for you'
     body = question(input, zh)
   } else if (tool === 'ExitPlanMode') {
+    icon = 'plan'
     label = zh ? '需要确认计划' : 'Plan approval required'
     body = plain(input.title) || plain(input.plan, 2) || plain(input.description)
   } else if (request) {
+    icon = approvalIcon(tool)
     label = zh ? '需要授权' : 'Approval required'
     body = approval(tool, input, req.description)
   }
@@ -158,5 +180,5 @@ export function noticeText(
   const prefix = label + ' · '
   let heading = session === label || session.startsWith(prefix) ? session : prefix + session
   if (!topic && event === 'done' && !error) heading = zh ? '会话已完成' : 'Session complete'
-  return { title: clip(heading, 63), body: clip(body, zh ? 110 : 170) }
+  return { icon, title: clip(heading, 63), body: clip(body, zh ? 110 : 170) }
 }

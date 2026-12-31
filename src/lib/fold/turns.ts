@@ -64,14 +64,26 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
   let boundary = 0
   let split = false
   let measured: number | undefined = 0
+  let segmentStart = first.timestamp
+  let beforePause = 0
   let afterSteer = false
   for (let i = start; i < end; i++) {
     const row = rows[i]
-    if (row.completion && measured != null) {
-      const ms = row.completion.duration
-      measured = ms != null && Number.isFinite(ms) && ms >= 0 ? measured + ms : undefined
+    if (row.kind === 'notice' && row.interrupted) {
+      // Time spent waiting for Continue is not work. Live receipts measure
+      // only the new run; history can also date its hidden resume prompt.
+      const stopped = row.through ?? rows[i - 1].through ?? rows[i - 1].timestamp
+      if (segmentStart != null && stopped != null) beforePause += Math.max(0, stopped - segmentStart)
+      segmentStart = row.resumedAt ?? rows[i + 1]?.timestamp
+      measured = 0
+      split = false
+    } else {
+      if (row.completion && measured != null) {
+        const ms = row.completion.duration
+        measured = ms != null && Number.isFinite(ms) && ms >= 0 ? measured + ms : undefined
+      }
+      if ((row.completion && i < end - 1) || row.pending === 'continuation') split = true
     }
-    if ((row.completion && i < end - 1) || row.pending === 'continuation') split = true
     if (row.kind === 'user') {
       prompts.push(row)
       afterSteer = !!row.steer
@@ -98,10 +110,11 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
   )
     return false
   const endTime = last.through ?? last.timestamp
-  const elapsed = first.timestamp != null && endTime != null ? endTime - first.timestamp : 0
+  const elapsed = segmentStart != null && endTime != null ? Math.max(0, endTime - segmentStart) : 0
   // A single receipt omits work before a continuation. Undated records
   // stay in chronological order, including any intervening user messages.
-  const duration = split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed
+  const duration =
+    beforePause + (split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed)
   if (duration <= 0 || !Number.isFinite(duration)) return false
   const details = work.slice(0, boundary)
   const until = details.findLast((row) => row.through != null || row.timestamp != null)
@@ -159,12 +172,19 @@ export class TurnTimeline {
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
+      // Continue has no visible prompt. Keep the stop in the original range
+      // so the next reply can finish it, even after caching the idle state.
+      // A real prompt instead leaves the interrupted work visible as-is.
+      if (row.kind === 'notice' && row.interrupted && rows[start].kind === 'user' && !answered) {
+        pending = true
+        continue
+      }
       // Automatic compaction belongs to the running turn. Manual /compact
       // must not pull the previous answer into a collapsed process on replay.
       const separate = row.kind === 'notice' && (row.text !== 'compact_boundary' || row.manualCompact)
       // A steer can only join an existing user prompt, never a task receipt.
       if ((row.kind === 'user' && (!row.steer || answered || rows[start].kind !== 'user')) || separate) {
-        emit(i, pending || (row.kind === 'notice' && !!row.interrupted))
+        emit(i, pending)
       }
       // A CLI result ends one invocation, not necessarily the user's task.
       // Automatic wakeups stay in this range until the next real prompt.

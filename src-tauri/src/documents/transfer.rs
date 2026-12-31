@@ -1,4 +1,4 @@
-//! Export a validated local file as a Shell item, never as a text path.
+//! Export validated local items to the Windows Shell, never as text paths.
 use super::{local_file, wide, Result};
 use std::{
     path::{Path, PathBuf},
@@ -28,12 +28,15 @@ use windows_sys::Win32::{
 const FAILED: &str = "clipboard_failed";
 const DRAG_FAILED: &str = "drag_failed";
 
-fn source(cwd: &str, value: &str) -> Result<PathBuf> {
+fn drag_source(cwd: &str, value: &str) -> Result<PathBuf> {
     let (path, meta) = local_file(cwd, value)?;
-    if !meta.is_file() {
-        return Err("directory");
+    // resolve() strips trailing separators. An explicit folder reference
+    // must never silently export a regular file with the same name.
+    if meta.is_dir() || (meta.is_file() && !value.ends_with(['/', '\\'])) {
+        Ok(path)
+    } else {
+        Err("invalid_path")
     }
-    Ok(path)
 }
 
 // Windows takes ownership only if SetClipboardData succeeds.
@@ -46,7 +49,10 @@ impl Drop for FileDrop {
 }
 
 fn prepare(cwd: &str, value: &str) -> Result<FileDrop> {
-    let path = source(cwd, value)?;
+    let (path, meta) = local_file(cwd, value)?;
+    if !meta.is_file() {
+        return Err("directory");
+    }
     let mut names = wide(&path);
     names.push(0); // A second NUL terminates the list.
     let offset = size_of::<DROPFILES>();
@@ -153,9 +159,9 @@ fn drag(owner: HWND, path: &Path) -> Result<()> {
 #[tauri::command]
 pub async fn drag_file(window: tauri::WebviewWindow, cwd: String, path: String) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let path = source(&cwd, &path)?;
+        let path = drag_source(&cwd, &path)?;
         let owner = window.hwnd().map_err(|_| DRAG_FAILED)?.0 as usize;
-        // Dispatch after the WebView's dragstart handler has returned. Keep
+        // Dispatch after the WebView's pointer handler has returned. Keep
         // the IPC request live until the native drop loop actually finishes.
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         window
@@ -175,6 +181,21 @@ mod tests {
     use std::fs;
     use windows_sys::Win32::UI::Shell::DragQueryFileW;
 
+    fn read_drop(handle: HGLOBAL) -> (u32, PathBuf) {
+        let mut buf = [0u16; 1024];
+        // SAFETY: callers own the HDROP for the duration of both queries.
+        let (count, len) = unsafe {
+            (
+                DragQueryFileW(handle, u32::MAX, ptr::null_mut(), 0),
+                DragQueryFileW(handle, 0, buf.as_mut_ptr(), buf.len() as u32),
+            )
+        };
+        (
+            count,
+            String::from_utf16(&buf[..len as usize]).unwrap().into(),
+        )
+    }
+
     #[test]
     fn shell_reads_one_original_unicode_file_without_touching_the_clipboard() {
         let dir = tempfile::tempdir().unwrap();
@@ -184,15 +205,7 @@ mod tests {
         fs::write(&path, [0, 253, 255]).unwrap();
         for value in [name, path.to_str().unwrap()] {
             let item = prepare(cwd, value).unwrap();
-            let mut buf = [0u16; 1024];
-            unsafe {
-                assert_eq!(DragQueryFileW(item.0, u32::MAX, ptr::null_mut(), 0), 1);
-                let n = DragQueryFileW(item.0, 0, buf.as_mut_ptr(), buf.len() as u32);
-                assert_eq!(
-                    String::from_utf16(&buf[..n as usize]).unwrap(),
-                    path.to_str().unwrap()
-                );
-            }
+            assert_eq!(read_drop(item.0), (1, path.clone()));
         }
         assert_eq!(fs::read(&path).unwrap(), [0, 253, 255]);
         assert!(matches!(prepare(cwd, "absent.txt"), Err("not_found")));
@@ -203,23 +216,66 @@ mod tests {
     }
 
     #[test]
-    fn drag_source_offers_a_shell_file_drop() {
-        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    fn drag_source_exports_one_shell_item_for_files_and_folders() {
+        use windows::Win32::System::{
+            Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL},
+            Ole::ReleaseStgMedium,
+        };
         let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
         let path = dir.path().join("文件 & sheet #1.txt");
         fs::write(&path, "original").unwrap();
-        with_shell_item(&path, |item| {
-            let format = FORMATETC {
-                cfFormat: CF_HDROP,
-                dwAspect: DVASPECT_CONTENT.0,
-                lindex: -1,
-                tymed: TYMED_HGLOBAL.0 as u32,
-                ..Default::default()
-            };
-            assert!(unsafe { item.QueryGetData(&format) }.is_ok());
-            Ok(())
-        })
-        .unwrap();
+        let folder = dir.path().join("测试 资料");
+        fs::create_dir_all(folder.join("sub.folder")).unwrap();
+        let child = folder.join("sub.folder/keep.txt");
+        fs::write(&child, "untouched").unwrap();
+        for value in [
+            path.to_str().unwrap(),
+            folder.to_str().unwrap(),
+            "./测试 资料",
+            "测试 资料/",
+            r"测试 资料\",
+            "测试 资料/sub.folder",
+        ] {
+            let source = drag_source(cwd, value).unwrap();
+            let dropped = with_shell_item(&source, |item| {
+                let format = FORMATETC {
+                    cfFormat: CF_HDROP,
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    ..Default::default()
+                };
+                // Read the actual Explorer payload, without starting an interactive drag.
+                unsafe {
+                    let mut data = item.GetData(&format).unwrap();
+                    let result = read_drop(data.u.hGlobal.0);
+                    ReleaseStgMedium(&mut data);
+                    Ok(result)
+                }
+            })
+            .unwrap();
+            assert_eq!(dropped, (1, source), "{value}");
+        }
+        assert_eq!(fs::read_to_string(child).unwrap(), "untouched");
         assert_eq!(fs::read_to_string(path).unwrap(), "original");
+    }
+
+    #[test]
+    fn drag_requires_an_existing_local_target_and_respects_folder_separators() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        fs::write(dir.path().join("file"), "untouched").unwrap();
+        assert_eq!(drag_source(cwd, "gone/"), Err("not_found"));
+        for value in [
+            "file/",
+            r"file\",
+            r"\\host\folder",
+            "file:stream",
+            "nul",
+            "C:relative",
+        ] {
+            assert_eq!(drag_source(cwd, value), Err("invalid_path"), "{value}");
+        }
     }
 }

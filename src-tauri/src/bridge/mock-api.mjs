@@ -96,7 +96,16 @@ async function nextBlock(messages) {
   }
   if (gui && prompt.includes('CCG_AFTER_STOP')) return { type: 'text', text: 'Independent request' }
   if (gui && dialog.some((m) => messageText(m).includes('CCG_CONTINUE_TEST'))) {
-    if (prompt.includes('Continue from where you left off.'))
+    const resume = prompt.includes('Continue from where you left off.')
+    if (resume && dialog.some((m) => messageText(m).includes('CCG_CONTINUE_TEST_saved'))) {
+      return {
+        type: 'tool_use',
+        id: 'toolu_' + randomUUID(),
+        name: 'Read',
+        input: { file_path: join(cwd, 'resume.md') },
+      }
+    }
+    if (resume || last?.content?.some?.((b) => b.type === 'tool_result'))
       return { type: 'text', text: 'CCG resumed successfully' }
     return { type: 'text', text: 'CCG partial reply ' + 'streaming '.repeat(90) }
   }

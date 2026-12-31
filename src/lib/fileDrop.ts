@@ -2,7 +2,6 @@ import { invoke } from '@tauri-apps/api/core'
 import type { DragDropEvent } from '@tauri-apps/api/window'
 import { desktop, t, ui } from './session.svelte'
 import { currentComposer, dropInto } from './composerDrop'
-import { isDirectoryPath } from './documentTypes'
 
 let exporting = false
 
@@ -25,8 +24,9 @@ function dragAction(link: HTMLElement) {
   // crossing the drag threshold, never on the press that opens the viewer.
   if (link.hasAttribute('data-image-ref')) return () => window.getSelection()?.selectAllChildren(link)
   const path = link.dataset.filePath
-  if (!desktop || !path || link.dataset.directory === 'true' || isDirectoryPath(path) || blocked())
-    return
+  // A folder may be identified asynchronously while the mouse is down.
+  // All local links own the same gesture, independent of their displayed icon.
+  if (!desktop || !path || blocked()) return
   return () => {
     if (blocked() || link.dataset.filePath !== path) return
     exporting = true

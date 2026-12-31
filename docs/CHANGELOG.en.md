@@ -2,6 +2,13 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.81 Resuming tasks, dragging folders and notification icons
+
+- After you click Continue, CCG folds the work before and after the interruption into one section when the final reply arrives. Expand it to see the interruption and tool calls. This also works when you reopen a chat before continuing.
+- Drag a local folder link by its icon or text to copy the folder to File Explorer or another app that accepts folders. The original stays in place. Click the link to open the folder.
+- Monochrome Claude icons in Windows notifications distinguish main tasks, subagents, side chats and different approval requests. With previews off, icons only indicate completion or a need for attention.
+- Tool icons now share an animation cycle. Web Fetch arrows move down individually, the Web Search globe varies its speed and the plan mode arrow appears one stroke at a time.
+
 ## 0.4.80 Manual subagents and follow-up messages
 
 - Type `/subtask` followed by a task to start a subagent in the background while you keep chatting. Open Subagents to check progress or stop it independently. The result appears in the main chat, with the full activity in the subagent view.

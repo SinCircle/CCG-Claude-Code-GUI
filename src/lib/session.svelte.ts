@@ -64,7 +64,7 @@ import {
   readToolbar,
   type Toolbar,
 } from './preferences'
-import { noticeText } from './noticeText'
+import { noticeText, type NoticeDetails } from './noticeText'
 import {
   autoTitle,
   notifications,
@@ -94,17 +94,21 @@ import {
 export const desktop = isTauri()
 export const historyIsDrawer = (width: number) => width < 800
 export const t = (zh: string, en: string) => (navigation.lang === 'zh' ? zh : en)
-export function documentError(reason: unknown) {
+export function documentError(reason: unknown, dragging = false) {
   switch (reason) {
     case 'clipboard_failed':
       return t('无法写入剪贴板。', 'Unable to copy to the clipboard.')
     case 'drag_failed':
-      return t('无法拖出文件。', 'Could not drag this file.')
+      return t('无法拖出文件或文件夹。', 'Could not drag this file or folder.')
     case 'not_found':
+      if (dragging)
+        return t('找不到文件或文件夹，请确认路径仍然有效。', 'File or folder not found. Check the path.')
       return t('找不到文件，请确认路径仍然有效。', 'File not found. Check the path.')
     case 'access_denied':
+      if (dragging) return t('没有访问此路径的权限。', 'Access to this path was denied.')
       return t('没有读取此文件的权限。', 'Access to this file was denied.')
     case 'invalid_path':
+      if (dragging) return t('仅支持本地文件或文件夹。', 'Only local files and folders are supported.')
       return t('仅支持本地文件。', 'Only local files are supported.')
     case 'cloud_only':
       return t(
@@ -194,11 +198,11 @@ class Workspace {
     this.notice = ''
     this.retract()
   }
-  private report(event: Exclude<SessionNotice, ''>, answer?: string) {
+  private report(event: Exclude<SessionNotice, ''>, details: NoticeDetails = {}) {
     if (!event || this.notice === event || exiting) return
     const version = ++this.noticeVersion
     if (this !== active) {
-      this.notify(event, answer)
+      this.notify(event, details)
       return
     }
     // Only the selected chat needs a native focus check. A newer event,
@@ -208,11 +212,11 @@ class Workspace {
       .catch(() => document.hasFocus() && !document.hidden)
       .then((visible) => {
         if ((!visible || this !== active) && version === this.noticeVersion && !exiting)
-          this.notify(event, answer)
+          this.notify(event, details)
       })
   }
 
-  private notify(event: Exclude<SessionNotice, ''>, answer?: string) {
+  private notify(event: Exclude<SessionNotice, ''>, details: NoticeDetails) {
     this.noticeOrder = ++noticeSequence
     this.notice = event
     if (!desktop || !this.notifications) return
@@ -224,11 +228,11 @@ class Workspace {
       cwd: this.cwd,
       prompt: this.checkpoints.at(-1)?.title,
       request,
-      answer,
+      ...details,
       error:
         event === 'action' &&
         !request &&
-        (this.status === 'off' || turnFailed(this.usage) || !!this.error),
+        (details.error || this.status === 'off' || turnFailed(this.usage) || !!this.error),
     }
     const key = String(this.key)
     const version = this.noticeVersion
@@ -236,8 +240,8 @@ class Workspace {
     this.delivery = this.delivery
       .then(async () => {
         if (version !== this.noticeVersion || !this.notifications || exiting) return
-        const text = noticeText(notice, notificationPreview.value)
-        await invoke('notify_session', { ...text, key, sound: notificationSound.value })
+        const payload = noticeText(notice, notificationPreview.value)
+        await invoke('notify_session', { ...payload, key, sound: notificationSound.value })
       })
       .catch((e) => console.warn('Session notification unavailable', e))
   }
@@ -252,7 +256,7 @@ class Workspace {
     notificationPreview.value = enabled
     if (!enabled) for (const tab of [active, ...parked]) tab.retract()
   }
-  private completeIfIdle(answer: string | undefined) {
+  private completeIfIdle(answer: string | undefined, source?: NoticeDetails['source']) {
     if (
       !this.running &&
       !this.awaitingFollowUp &&
@@ -260,7 +264,7 @@ class Workspace {
       !this.stopping &&
       !this.waitingForInput
     )
-      this.report('done', answer)
+      this.report('done', { answer, source })
   }
   async switchTo(tab: Workspace) {
     if (this.panel || this.rewindPending || this.view === 'native') return
@@ -836,7 +840,8 @@ class Workspace {
       await invoke(action, { path, cwd })
       return true
     } catch (reason) {
-      if (this === active && cwd === this.cwd) this.documentFailure(reason)
+      if (this === active && cwd === this.cwd)
+        this.documentFailure(reason, documentError(reason, action === 'drag_file'))
       return false
     }
   }
@@ -1712,7 +1717,7 @@ class Workspace {
     this.append({ type: 'ccg_notice', text })
   }
   private interrupted(text = t('已中断', 'Interrupted')) {
-    this.append({ type: 'ccg_notice', text, ccgInterrupted: true })
+    this.append({ type: 'ccg_notice', text, ccgInterrupted: true, timestamp: new Date().toISOString() })
   }
   async disconnect(sideError = '') {
     this.titleSeed = ''
@@ -2130,8 +2135,9 @@ class Workspace {
           this.pendingNotes.set(task.id, subtaskNote(task.row.title || '', task.row.output))
           this.writeSubtaskNotes()
         }
-        if (task.row.error) this.report('action')
-        else if (task.row.status === 'completed') this.completeIfIdle(String(task.row.output || ''))
+        if (task.row.error) this.report('action', { error: true })
+        else if (task.row.status === 'completed')
+          this.completeIfIdle(String(task.row.output || ''), 'subtask')
         if (this !== active) this.releaseIdle()
       },
     )
@@ -2222,7 +2228,7 @@ class Workspace {
         this.sideId = ''
         this.sidePending = ''
         this.sideRetryEvent = null
-        if (!this.sideError) this.completeIfIdle(this.sideHistory.at(-1)?.response)
+        if (!this.sideError) this.completeIfIdle(this.sideHistory.at(-1)?.response, 'side')
         if (this !== active) this.releaseIdle()
       }
     }

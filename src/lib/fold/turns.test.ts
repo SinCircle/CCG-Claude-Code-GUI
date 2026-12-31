@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { restoreTaskProgress } from '../taskState'
+import { continuationText } from '../turnContinuation'
 import { Feed, liveGroupFor, type Group } from './feed'
 import { timeDividers } from './time'
 import { directTools, disclosureKeys, processLabel, type ProcessRow, type TimelineRow } from './turns'
@@ -568,6 +569,92 @@ it('leaves plain replies and all final paragraphs directly readable', () => {
     'part D',
   ])
   expect(disclosureKeys(rows)).toHaveLength(3)
+})
+
+it('folds resumed work with its original prompt only after the final answer', () => {
+  const feed = new Feed()
+  const events = [
+    user('one'),
+    say('checking'),
+    read('a'),
+    { type: 'ccg_notice', text: 'Interrupted', ccgInterrupted: true },
+  ].map(archived)
+  const stopped = ['one', 'checking', 'group', 'Interrupted']
+  expect(summary(feed.display(events, false))).toEqual(stopped)
+  expect(summary(feed.display(events, true))).toEqual(stopped)
+  const resumed = [...events, say('resuming'), read('b'), done('b'), say('answer')]
+  expect(summary(feed.display(resumed, true))).toEqual([...stopped, 'resuming', 'group', 'answer'])
+  const final = [...resumed, archived(result('answer', 5000), 3600)]
+  const rows = feed.display(final, false)
+  expect(summary(rows)).toEqual(['one', 'process', 'answer'])
+  expect(summary((rows[1] as ProcessRow).rows)).toEqual([...stopped.slice(1), 'resuming', 'group'])
+  expect(rows[1]).toMatchObject({ duration: 8000 })
+  expect(summary(feed.display([...final, user('two')], true))).toEqual([
+    'one',
+    'process',
+    'answer',
+    'two',
+  ])
+})
+
+it('replays repeated stops and hidden continuations without counting the idle breaks', () => {
+  const resume = { ...user(continuationText), uuid: undefined, isMeta: true }
+  const history = [
+    archived(user('one'), 0),
+    archived(say('partial'), 1),
+    archived(user('[Request interrupted by user]'), 2),
+    archived(synthetic('No response requested.'), 599),
+    archived(resume, 600),
+    archived(read('a'), 603),
+    archived(user('[Request interrupted by user for tool use]'), 604),
+    archived(resume, 3600),
+    archived(say('checking'), 3602),
+    archived(read('b'), 3603),
+    archived(done('b'), 3604),
+    archived(say('answer'), 3606),
+  ]
+  const rows = new Feed().display(history, false)
+  expect(summary(rows)).toEqual(['one', 'process', 'answer'])
+  expect(rows[1]).toMatchObject({ duration: 12000 })
+  expect(summary((rows[1] as ProcessRow).rows)).toEqual([
+    'partial',
+    'Interrupted',
+    'group',
+    'Interrupted',
+    'checking',
+    'group',
+  ])
+  expect(summary(new Feed(true).display(history, false))).not.toContain('process')
+})
+
+it('keeps real replies and unrelated command notices that match the CLI resume placeholder', () => {
+  const text = 'No response requested.'
+  const events = [user('one'), say('partial'), user('[Request interrupted by user]')]
+  expect(summary(new Feed().display([...events, say(text), result(text)], false))).toEqual([
+    'one',
+    'process',
+    text,
+  ])
+  expect(summary(new Feed().display([user('/command'), synthetic(text)], false))).toEqual([
+    '/command',
+    text,
+  ])
+})
+
+it('keeps a forced stop visible until a resume and treats a typed continuation as a new turn', () => {
+  const feed = new Feed()
+  const stopped = [
+    user('one'),
+    read('a'),
+    { type: 'ccg_notice', text: 'Process stopped.', ccgInterrupted: true },
+    result(''),
+  ].map(archived)
+  const before = ['one', 'group', 'Process stopped.']
+  expect(summary(feed.display(stopped, false))).toEqual(before)
+  const reply = [read('b'), done('b'), say('answer'), result('answer')]
+  expect(summary(feed.display([...stopped, ...reply], false))).toEqual(['one', 'process', 'answer'])
+  const separate = feed.display([...stopped, user(continuationText), ...reply], false)
+  expect(summary(separate)).toEqual([...before, continuationText, 'process', 'answer'])
 })
 
 it('folds background reports without crossing interruptions or changing embedded agent timelines', () => {

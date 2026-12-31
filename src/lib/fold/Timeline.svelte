@@ -84,6 +84,7 @@
   })
   const zh = $derived(lang === 'zh')
   function notice(text: string) {
+    if (text === 'Interrupted') return zh ? '已中断' : 'Interrupted'
     if (text === 'compact_boundary') return zh ? '上下文已压缩' : 'Context compacted'
     if (zh && text === 'History preview · skipped incomplete or oversized records') {
       return '历史预览已跳过不完整或过大的记录。'
@@ -287,7 +288,7 @@
       />
     {:else}
       <div class="notice" data-message={row.key} out:foldTurn|global={row.key}>
-        {row.interrupted ? (zh ? '已中断' : 'Interrupted') : notice(row.text)}
+        {notice(row.text)}
       </div>
     {/if}
   {:else}

@@ -48,6 +48,10 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.match(cwd, /^[a-z]:\\.*\\ccg-test-[^\\]+\\demo-project$/i)
   const docs = join(cwd, 'docs')
   mkdirSync(docs)
+  const folder = '测试 资料'
+  const folderPath = join(docs, folder)
+  const relativeFolder = 'docs/' + folder + '/'
+  mkdirSync(join(folderPath, 'inside'), { recursive: true })
   writeFileSync(join(docs, 'session state.js'), source)
   writeFileSync(join(docs, 'restore preview.ps1'), powershell)
   writeFileSync(join(docs, 'review notes.md'), markdown)
@@ -109,9 +113,9 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
 
   // Insert the absolute CLI spelling at the current caret, without touching the OS clipboard.
   const notesPath = join(docs, 'review notes.md')
-  await page.keyboard.insertText('@"' + notesPath + '" ')
-  const display = firstReference + slot + 'review notes.md ' + tail
-  const paths = ['docs/session state.js', notesPath]
+  await page.keyboard.insertText('@"' + notesPath + '" @"' + relativeFolder + '" ')
+  const display = firstReference + slot + 'review notes.md ' + slot + folder + ' ' + tail
+  const paths = ['docs/session state.js', notesPath, relativeFolder]
   const attributes = (rows, attr) =>
     rows.evaluateAll((nodes, key) => nodes.map((node) => node.getAttribute(key)), attr)
   assert.equal(await input.inputValue(), display)
@@ -192,8 +196,10 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     const reveals = []
     const copies = []
     const drags = []
+    const folders = []
     const endpoints = new Map([
       [window.__TAURI_INTERNALS__.convertFileSrc('open_document', 'ipc'), calls],
+      [window.__TAURI_INTERNALS__.convertFileSrc('open_directory', 'ipc'), folders],
       [window.__TAURI_INTERNALS__.convertFileSrc('reveal_document', 'ipc'), reveals],
       [window.__TAURI_INTERNALS__.convertFileSrc('copy_file', 'ipc'), copies],
       [window.__TAURI_INTERNALS__.convertFileSrc('drag_file', 'ipc'), drags],
@@ -206,7 +212,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
         headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
       })
     }
-    return { calls, reveals, copies, drags, restore: () => (window.fetch = original) }
+    return { calls, reveals, copies, drags, folders, restore: () => (window.fetch = original) }
   })
   try {
     const calls = () => intercepted.evaluate((stub) => stub.calls)
@@ -241,7 +247,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     const expectedDrags = []
     const drags = () => intercepted.evaluate((stub) => stub.drags)
     const selection = () => page.evaluate(() => String(window.getSelection()))
-    async function dragFile(from, name, clickCount = 1) {
+    async function dragItem(from, path, clickCount = 1) {
       await from.scrollIntoViewIfNeeded()
       const box = await from.boundingBox()
       const x = box.x + box.width / 2
@@ -256,20 +262,38 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       await page.mouse.move(x - 26, y, { steps: 8 })
       assert.equal(await selection(), '')
       await page.mouse.up({ clickCount })
-      expectedDrags.push({ cwd, path: join(docs, name) })
+      expectedDrags.push({ cwd, path })
       assert.deepEqual(await drags(), expectedDrags)
       assert.equal(await selection(), '')
     }
     const file = link('session state.js')
-    await dragFile(file, 'session state.js')
+    const filePath = join(docs, 'session state.js')
+    await dragItem(file, filePath)
     await file.evaluate((el) => {
       const text = el.querySelector('.reference-label').lastChild
       window.getSelection().setBaseAndExtent(text, 3, text, 10)
     })
     assert.equal(await selection(), 'sion st')
-    await dragFile(file, 'session state.js')
-    await dragFile(file, 'session state.js', 2)
-    await dragFile(file.locator('.reference-icon'), 'session state.js')
+    await dragItem(file, filePath)
+    await dragItem(file, filePath, 2)
+    await dragItem(file.locator('.reference-icon'), filePath)
+
+    // A user mention has a trailing slash. The reply gets the folder icon
+    // asynchronously from the on-disk directory probe, without changing its path.
+    const mention = prompt.locator('.file-link').filter({ hasText: folder })
+    await dragItem(mention, relativeFolder)
+    const directory = link(folder)
+    await directory.scrollIntoViewIfNeeded()
+    await directory.locator('.lucide-folder').waitFor()
+    assert.equal(await directory.getAttribute('data-directory'), 'true')
+    await dragItem(directory, folderPath)
+    await dragItem(directory.locator('.reference-icon'), folderPath)
+    const folders = () => intercepted.evaluate((stub) => stub.folders)
+    assert.deepEqual(await folders(), [])
+    await directory.click()
+    await page.waitForFunction((stub) => stub.folders.length > 0, intercepted)
+    assert.deepEqual(await folders(), [{ cwd, path: folderPath }])
+    assert.deepEqual(await drags(), expectedDrags)
     assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
 
     await link(slides).click({ button: 'right' })
@@ -293,7 +317,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
     await link('custom.ccgnote').click()
     assert.equal(await view.locator('.document-source').textContent(), customText)
-    await dragFile(view.locator('.document-path'), 'custom.ccgnote')
+    await dragItem(view.locator('.document-path'), join(docs, 'custom.ccgnote'))
 
     await link('project icon.png').click()
     const image = page.locator('dialog.image-viewer[open] img')

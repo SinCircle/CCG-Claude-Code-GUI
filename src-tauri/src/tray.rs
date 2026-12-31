@@ -56,12 +56,34 @@ unsafe extern "system" fn foreground_event(
     }
 }
 
-struct Icon(isize);
+pub(crate) struct Icon(isize);
+impl Icon {
+    pub(crate) fn from_png(png: &[u8]) -> Option<Self> {
+        // SAFETY: only bundled PNG resources are supplied. No LR_SHARED:
+        // the returned HICON belongs to this caller.
+        let handle = unsafe {
+            CreateIconFromResourceEx(
+                png.as_ptr(),
+                png.len().try_into().ok()?,
+                1,
+                0x0003_0000,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                0,
+            )
+        };
+        (!handle.is_null()).then(|| Self(handle as isize))
+    }
+
+    pub(crate) fn handle(&self) -> HICON {
+        self.0 as HICON
+    }
+}
 impl Drop for Icon {
     fn drop(&mut self) {
-        // Only handles created by CreateIcon are stored here.
+        // Only owned, non-shared handles are stored here.
         unsafe {
-            DestroyIcon(self.0 as HICON);
+            DestroyIcon(self.handle());
         }
     }
 }

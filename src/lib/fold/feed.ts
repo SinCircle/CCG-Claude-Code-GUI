@@ -9,6 +9,7 @@ import { imageUrl, promptBlocks } from '../inlineImages'
 import { imagePaths, restoredImageNames } from '../imageNames'
 import { commandText, internalPrompt, isInterruptMarker, readSubtaskNote } from '../claude'
 import { failureDetail, turnFailed } from '../turnFailure'
+import { isContinuation } from '../turnContinuation'
 import { TurnTimeline, type TimelineRow } from './turns'
 
 // The CLI emits partial blocks, a canonical message for each completed block,
@@ -24,6 +25,7 @@ export type TextRow = {
   error?: boolean
   failure?: string
   interrupted?: boolean
+  resumedAt?: number
   manualCompact?: boolean
   subtask?: { id?: string; status: 'completed' | 'failed' | 'stopped'; output?: string }
   uuid?: string
@@ -269,13 +271,13 @@ export class Feed {
 
   // One stop can surface in the CLI transcript, the live client and a final
   // result. A synthetic prompt must never turn into a second user bubble.
-  private interrupted(uuid?: string) {
+  private interrupted(uuid?: string, text = 'Interrupted') {
     const previous = this.rows.at(-1)
     if (!(previous?.kind === 'notice' && previous.interrupted)) {
       this.rows.push({
         kind: 'notice',
         key: ++this.keys,
-        text: 'Interrupted',
+        text,
         interrupted: true,
         uuid,
         through: this.timestamp,
@@ -547,7 +549,12 @@ export class Feed {
       !this.standaloneAgent &&
       mainTurnEvent(event)
     ) {
-      this.commandNotice(content.map((b) => b.text).join('\n'))
+      const text = content.map((b) => b.text).join('\n')
+      // On --resume the CLI may fill the unanswered interrupt marker with
+      // a synthetic assistant block. It isn't a separate command receipt.
+      const last = this.rows.at(-1)
+      if (last?.kind === 'notice' && last.interrupted && text.trim() === 'No response requested.') return
+      this.commandNotice(text)
       return
     }
     const stream = this.streams.get(parent)
@@ -592,7 +599,22 @@ export class Feed {
       const report = readSubtaskNote(text)
       if (report) return this.subtaskResult(report.text, { status: 'completed', output: report.output })
     }
-    if (internalPrompt(e) && !task) return
+    if (internalPrompt(e) && !task) {
+      // Saved sessions include the hidden Continue request. Its time closes
+      // the pause without introducing another bubble or edit checkpoint.
+      const last = this.rows.at(-1)
+      if (
+        !parent &&
+        last?.kind === 'notice' &&
+        last.interrupted &&
+        this.timestamp != null &&
+        isContinuation(e)
+      ) {
+        this.rows[this.rows.length - 1] = { ...last, resumedAt: this.timestamp }
+        this.changed = Math.min(this.changed, this.rows.length - 1)
+      }
+      return
+    }
     if (parent || task) {
       if (task && this.childTask(task.call, task.id)) return
       const progress = task ? text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1]?.trim() : undefined
@@ -883,6 +905,7 @@ export class Feed {
       case 'ccg_notice': {
         const text = printable(e.text || e.message)
         if (/^(?:Interrupted|已中断)$/.test(text.trim())) this.interrupted()
+        else if (e.ccgInterrupted) this.interrupted(e.uuid, text)
         else if (text) this.text('notice', text)
         break
       }

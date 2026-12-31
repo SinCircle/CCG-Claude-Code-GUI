@@ -1,6 +1,6 @@
 //! The application is unpackaged. Register the display name and icon in the
 //! current user's volatile hive, never a startup command or a COM server.
-use super::{sound, Notice, MAX_PENDING};
+use super::{icons, sound, Notice, MAX_PENDING};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -34,12 +34,7 @@ const NOTIFICATION_MARK: &[u8] = include_bytes!("../../icons/notification.png");
 const MARK_FILE: &str = "ccg-notification-color-v1.png";
 
 fn install_mark(dir: &Path) -> std::io::Result<std::path::PathBuf> {
-    let path = dir.join(MARK_FILE);
-    if std::fs::read(&path).as_deref().ok() != Some(NOTIFICATION_MARK) {
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(&path, NOTIFICATION_MARK)?;
-    }
-    Ok(path)
+    icons::install(dir, MARK_FILE, NOTIFICATION_MARK)
 }
 
 pub fn identify() {
@@ -193,9 +188,24 @@ fn tag(key: &str) -> HSTRING {
     format!("{:016x}", hasher.finish()).into()
 }
 
-fn content(notice: &Notice, silent: bool) -> windows::core::Result<XmlDocument> {
+fn content(
+    notice: &Notice,
+    silent: bool,
+    dir: Option<&Path>,
+) -> windows::core::Result<XmlDocument> {
     let doc = XmlDocument::new()?;
     doc.LoadXml(h!(r#"<toast duration="short"><visual><binding template="ToastGeneric"><text hint-wrap="true" hint-maxLines="2"/><text hint-wrap="true" hint-maxLines="4"/></binding></visual></toast>"#))?;
+    // Keep the app mark in the attribution area. An unavailable local cache
+    // must never prevent the text, activation or sound from being delivered.
+    if let Some(uri) = dir.and_then(|dir| notice.icon.uri(dir, icons::dark_background())) {
+        let image = doc.CreateElement(h!("image"))?;
+        image.SetAttribute(h!("placement"), h!("appLogoOverride"))?;
+        image.SetAttribute(h!("src"), &HSTRING::from(uri.as_str()))?;
+        image.SetAttribute(h!("alt"), h!(""))?;
+        doc.GetElementsByTagName(h!("binding"))?
+            .Item(0)?
+            .AppendChild(&image)?;
+    }
     if silent {
         let audio = doc.CreateElement(h!("audio"))?;
         audio.SetAttribute(h!("silent"), h!("true"))?;
@@ -231,9 +241,13 @@ fn complete(app: &AppHandle, id: u64, failure: Option<Failure>) {
     });
 }
 
-fn prepare(notice: &Notice, chime: bool) -> windows::core::Result<ToastNotification> {
+fn prepare(
+    notice: &Notice,
+    chime: bool,
+    dir: Option<&Path>,
+) -> windows::core::Result<ToastNotification> {
     let toast =
-        ToastNotification::CreateToastNotification(&content(notice, !notice.sound || chime)?)?;
+        ToastNotification::CreateToastNotification(&content(notice, !notice.sound || chime, dir)?)?;
     toast.SetTag(&tag(&notice.key))?;
     toast.SetGroup(&group())?;
     let _ = toast.SetNotificationMirroring(NotificationMirroring::Disabled);
@@ -263,10 +277,11 @@ fn submit(notifier: &ToastNotifier, toast: &ToastNotification) -> Result<(), Fai
 }
 
 pub(super) fn show(app: &AppHandle, notice: &Notice) -> Result<(), Failure> {
-    let client = acquire(|| Client::new(app.path().app_local_data_dir().ok().as_deref()))?;
+    let dir = app.path().app_local_data_dir().ok();
+    let client = acquire(|| Client::new(dir.as_deref()))?;
     let notifier = &client.notifier;
     let chime = notice.sound && sound::can_play(APP_ID);
-    let toast = prepare(notice, chime)?;
+    let toast = prepare(notice, chime, dir.as_deref())?;
     let id = NEXT.with(|next| next.replace(next.get() + 1));
     let target = app.clone();
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
@@ -345,7 +360,7 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notifications::wide;
+    use crate::notifications::{wide, Icon};
     use std::time::Instant;
 
     #[test]
@@ -368,6 +383,7 @@ mod tests {
     fn item(id: u64, key: &str) -> Visible {
         let notice = Notice {
             key: key.to_owned(),
+            icon: Icon::resolve("done"),
             title: wide("CCG · 会话完成"),
             body: wide("A & <action/> 🧪\u{202e}"),
             created: Instant::now(),
@@ -375,7 +391,7 @@ mod tests {
         };
         Visible {
             id,
-            toast: prepare(&notice, false).unwrap(),
+            toast: prepare(&notice, false, None).unwrap(),
             notice,
         }
     }
@@ -386,9 +402,68 @@ mod tests {
     fn in_memory_toast_lifecycle() {
         let _runtime = Apartment::new().unwrap();
         toast_contains_only_literal_text_and_a_per_session_tag();
+        task_image_uses_a_local_uri_and_falls_back_to_text();
         muting_and_custom_playback_silence_the_shell();
         out_of_order_clicks_and_failures_resolve_each_delivery_once();
         shutdown_retires_pending_toasts_and_blocks_late_delivery();
+    }
+
+    fn task_image_uses_a_local_uri_and_falls_back_to_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("通知 & icons #1");
+        let mut original = item(1, "private-session").notice;
+        original.icon = Icon::resolve("write");
+        let toast = prepare(&original, true, Some(&dir)).unwrap();
+        let path = task_image(&toast);
+        let dark = icons::dark_background();
+        let file = if dark { "write-dark.png" } else { "write.png" };
+        assert_eq!(path, dir.join("notification-icons-v2").join(file));
+        assert_eq!(std::fs::read(&path).unwrap(), original.icon.png(dark));
+        assert_silent(toast);
+        let plain = content(&original, false, Some(&path)).unwrap();
+        assert_eq!(
+            plain
+                .GetElementsByTagName(h!("image"))
+                .unwrap()
+                .Length()
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            plain
+                .GetElementsByTagName(h!("text"))
+                .unwrap()
+                .Length()
+                .unwrap(),
+            2
+        );
+    }
+
+    fn task_image(toast: &ToastNotification) -> std::path::PathBuf {
+        let doc = toast.Content().unwrap();
+        let images = doc.GetElementsByTagName(h!("image")).unwrap();
+        assert_eq!(images.Length().unwrap(), 1);
+        let image = images.Item(0).unwrap();
+        assert_eq!(image.ParentNode().unwrap().NodeName().unwrap(), "binding");
+        let attrs = image.Attributes().unwrap();
+        assert_eq!(
+            attrs
+                .GetNamedItem(h!("placement"))
+                .unwrap()
+                .InnerText()
+                .unwrap(),
+            "appLogoOverride"
+        );
+        let src = attrs
+            .GetNamedItem(h!("src"))
+            .unwrap()
+            .InnerText()
+            .unwrap()
+            .to_string();
+        let url = tauri::Url::parse(&src).unwrap();
+        assert_eq!(url.scheme(), "file");
+        assert!(url.fragment().is_none());
+        url.to_file_path().unwrap()
     }
 
     fn shutdown_retires_pending_toasts_and_blocks_late_delivery() {
@@ -439,9 +514,9 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert_silent(prepare(&original.notice, true).unwrap());
+        assert_silent(prepare(&original.notice, true, None).unwrap());
         original.notice.sound = false;
-        assert_silent(prepare(&original.notice, false).unwrap());
+        assert_silent(prepare(&original.notice, false, None).unwrap());
     }
 
     fn assert_silent(toast: ToastNotification) {
@@ -458,7 +533,7 @@ mod tests {
                 .unwrap(),
             "true"
         );
-        assert!(!doc.GetXml().unwrap().to_string().contains("src="));
+        assert!(node.Attributes().unwrap().GetNamedItem(h!("src")).is_err());
     }
 
     fn out_of_order_clicks_and_failures_resolve_each_delivery_once() {
@@ -476,15 +551,18 @@ mod tests {
     fn local_silent_notification() {
         identify();
         let client = Client::new(None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let toast = prepare(
             &Notice {
                 key: "local-silent-probe".into(),
+                icon: Icon::resolve("plan"),
                 title: wide("CCG"),
                 body: wide("系统通知测试"),
                 created: Instant::now(),
                 sound: false,
             },
             false,
+            Some(dir.path()),
         )
         .unwrap();
         toast.SetSuppressPopup(true).unwrap();
@@ -493,25 +571,27 @@ mod tests {
         let probe_tag = toast.Tag().unwrap();
         let probe_group = toast.Group().unwrap();
         let sent = submit(&client.notifier, &toast);
-        let probe_present = || {
+        let probe = || {
             std::thread::sleep(Duration::from_millis(100));
-            history.GetHistoryWithId(&app_id).is_ok_and(|items| {
-                items.into_iter().any(|row| {
+            history.GetHistoryWithId(&app_id).ok().and_then(|items| {
+                items.into_iter().find(|row| {
                     row.Group().as_ref().ok() == Some(&probe_group)
                         && row.Tag().as_ref().ok() == Some(&probe_tag)
                 })
             })
         };
-        let found = (0..30).any(|_| probe_present());
+        let found = (0..30).find_map(|_| probe());
         history
             .RemoveGroupedTagWithId(&probe_tag, &probe_group, &app_id)
             .unwrap();
         sent.unwrap();
-        assert!(found, "Windows did not retain the test notification");
+        let found = found.expect("Windows did not retain the test notification");
         assert!(
-            (0..30).any(|_| !probe_present()),
+            (0..30).any(|_| probe().is_none()),
             "Test notification was not withdrawn"
         );
+        assert_eq!(task_image(&found), task_image(&toast));
+        assert_silent(found);
     }
 
     #[test]

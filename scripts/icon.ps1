@@ -32,3 +32,11 @@ $svg = Join-Path $staging 'notification.svg'
 & (Join-Path $root 'node_modules\.bin\tauri.cmd') icon $svg --output $staging --png 96
 if ($LASTEXITCODE) { throw 'Notification icon generation failed' }
 Copy-Item -LiteralPath (Join-Path $staging '96x96.png') -Destination (Join-Path $icons 'notification.png') -Force
+
+Push-Location -LiteralPath $root
+try {
+    node scripts/notification-icons.mjs
+    if ($LASTEXITCODE) { throw 'Notification task icon generation failed' }
+} finally {
+    Pop-Location
+}

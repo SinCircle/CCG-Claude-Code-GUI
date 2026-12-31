@@ -9,11 +9,13 @@ describe('system notification text', () => {
   it('omits titles, paths, questions and previews when only status is requested', () => {
     const request = { tool_name: 'AskUserQuestion', input: { questions: [{ question: '私人问题' }] } }
     expect(noticeText({ ...session, event: 'action', request }, false)).toEqual({
+      icon: 'action',
       title: '会话需要操作',
       body: '打开会话查看详情。',
     })
     expect(noticeText({ ...session, title: '', prompt: '私人问题', answer: '私人回复' }, false)).toEqual(
       {
+        icon: 'done',
         title: '会话已完成',
         body: '打开会话查看详情。',
       },
@@ -27,7 +29,7 @@ describe('system notification text', () => {
         answer:
           '## **已完成**\n\n- [下载报告](https://example.org/a?key=private) 或打开 `D:\\Team Files\\draft\\report.md`。',
       }),
-    ).toEqual({ title: '已完成 · 整理报告', body: '已完成 下载报告 或打开 report.md。' })
+    ).toEqual({ icon: 'done', title: '已完成 · 整理报告', body: '已完成 下载报告 或打开 report.md。' })
   })
 
   it('puts the completion status first and falls back to a safe task or project name', () => {
@@ -61,6 +63,7 @@ describe('system notification text', () => {
       },
     }
     expect(noticeText({ ...session, event: 'action', request, answer: 'old reply' })).toEqual({
+      icon: 'question',
       title: '需要回答 · 整理报告',
       body: '选择语言？（中文 / English）',
     })
@@ -72,11 +75,12 @@ describe('system notification text', () => {
         plan: '# 更新索引\n- 先验证文件\n- 再执行部署',
         allowedPrompts: [{ tool: 'Bash', prompt: 'private' }],
       }),
-    ).toEqual({ title: '需要确认计划 · 整理报告', body: '更新索引 先验证文件' })
+    ).toEqual({ icon: 'plan', title: '需要确认计划 · 整理报告', body: '更新索引 先验证文件' })
   })
 
   it('describes an approval without passing through commands, prompts, file contents or arguments', () => {
     expect(action('Bash', { description: '检查文档', command: 'echo private' })).toEqual({
+      icon: 'command',
       title: '需要授权 · 整理报告',
       body: 'Bash · 检查文档',
     })
@@ -90,6 +94,31 @@ describe('system notification text', () => {
     expect(action('mcp__internal__review', { prompt: 'private', args: { query: 'private' } }).body).toBe(
       'review',
     )
+  })
+
+  it.each([
+    ['PowerShell', 'command'],
+    ['Read', 'read'],
+    ['Write', 'write'],
+    ['Edit', 'write'],
+    ['NotebookEdit', 'write'],
+    ['WebFetch', 'web'],
+    ['WebSearch', 'web'],
+    ['Workflow', 'workflow'],
+    ['mcp__private__example', 'mcp'],
+    ['UNKNOWN', 'approval'],
+  ])('selects a local icon for %s without using request content', (tool_name, icon) => {
+    const request = { tool_name, input: { description: 'Bash · Write', icon: 'error' } }
+    const notice = { ...session, event: 'action' as const, request }
+    expect(noticeText(notice).icon).toBe(icon)
+    expect(noticeText(notice, false).icon).toBe('action')
+  })
+
+  it('only identifies completed subtasks and side chats when previews are enabled', () => {
+    for (const source of ['side', 'subtask'] as const) {
+      expect(noticeText({ ...session, source }).icon).toBe(source)
+      expect(noticeText({ ...session, source }, false).icon).toBe('done')
+    }
   })
 
   it('does not surface credentials, query strings, fenced code or control characters', () => {
@@ -133,6 +162,7 @@ describe('system notification text', () => {
 
   it('uses English labels and a safe project fallback for missing or malformed payloads', () => {
     expect(noticeText({ ...session, lang: 'en', title: '', answer: 'Ready to publish.' })).toEqual({
+      icon: 'done',
       title: 'Completed · reports',
       body: 'Ready to publish.',
     })
@@ -144,10 +174,12 @@ describe('system notification text', () => {
         request: { tool_name: 'AskUserQuestion', input: { questions: [null] } },
       }),
     ).toEqual({
+      icon: 'question',
       title: 'Question for you · 整理报告',
       body: 'reports',
     })
     expect(noticeText({ ...session, lang: 'en', event: 'action', cwd: '', title: '' })).toEqual({
+      icon: 'action',
       title: 'Action required · CCG',
       body: 'Open the session for details.',
     })
@@ -163,6 +195,8 @@ describe('system notification text', () => {
         answer: 'Previous success',
       })
       expect(notice.title).toBe('Action required · 整理报告')
+      expect(notice.icon).toBe('error')
+      expect(noticeText({ ...session, event, error: true }, false).icon).toBe('action')
       expect(notice.body).toContain('error')
       expect(notice.body).not.toContain('Previous success')
     }
