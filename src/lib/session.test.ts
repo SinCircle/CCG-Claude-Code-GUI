@@ -30,6 +30,137 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('launches a manual fork without steering, routes approvals by connection and appends only its result', async () => {
+  const app = await chat()
+  app.caps = { claude_code_version: '2.1.358' }
+  app.model = 'sonnet'
+  app.permission = 'plan'
+  app.effort = 'high'
+  await app.turn({ text: 'parent', files: [] })
+  const parent = app.checkpoints[0].id
+  app.draft = {
+    text: '/subtask Check the logs\nand summarize',
+    files: [{ name: 'log', path: 'D:/log' }],
+  }
+  await app.submit()
+  const [task] = app.subtasks.values()
+  expect(invoke).toHaveBeenCalledWith(
+    'start_cli',
+    expect.objectContaining({
+      generation: task.generation,
+      cwd: app.cwd,
+      resume: 'chat',
+      fork: true,
+      subtask: true,
+      model: 'sonnet',
+      effort: 'high',
+      permission: 'plan',
+    }),
+  )
+  expect(app.waitingSteers).toEqual([])
+  expect(app.agents.map((r) => r.key)).toEqual([task.id])
+  expect(app.draft.text).toBe('')
+  const init = { type: 'control_response', response: { request_id: 'ccg-init', subtype: 'success' } }
+  task.consume(init)
+  task.consume(init)
+  const sends = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([key]) => key === 'send_cli')
+      .map(([, args]) => args as { generation: number; message: any })
+  expect(sends()).toHaveLength(2)
+  expect(sends()[1].generation).toBe(task.generation)
+  expect(sends()[1].message.message.content[0].text).toBe('@"D:/log"\nCheck the logs\nand summarize')
+  const request = {
+    type: 'control_request',
+    request_id: 'shared',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'Bash',
+      tool_use_id: 'private',
+      input: { command: 'echo ok' },
+    },
+  }
+  app.consume(request)
+  task.consume(request)
+  task.consume({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'private', name: 'Bash' }] },
+  })
+  expect(app.approvals).toHaveLength(2)
+  app.consume({ type: 'control_cancel_request', request_id: 'shared' })
+  expect(app.approvals[0].ccgSubtask).toBe(task.id)
+  await app.reply(app.approvals[0], false)
+  expect(sends().at(-1)).toMatchObject({
+    generation: task.generation,
+    message: { response: { response: { behavior: 'deny' } } },
+  })
+  expect(app.waitingForInput).toBe(false)
+  task.consume({ type: 'result', parent_tool_use_id: 'nested', result: 'ignore' })
+  expect(task.running).toBe(true)
+  task.consume({ type: 'result', subtype: 'success', result: 'Verified by child' })
+  expect(task.running).toBe(false)
+  expect(task.row.toolCount).toBe(1)
+  expect(app.busy).toBe(true)
+  expect(sends()).toHaveLength(3)
+  expect(app.events.map((e) => e.type)).toEqual(['user', 'ccg_subtask'])
+  app.consume({ type: 'result', subtype: 'success', user_message_uuids: [parent] })
+  expect(sends().at(-1)).toMatchObject({
+    generation: app.generation,
+    message: { uuid: task.id, isSynthetic: true, shouldQuery: false },
+  })
+  expect(sends().at(-1)?.message.message.content[0].text).toContain('Verified by child')
+  expect(app.running).toBe(false)
+  await app.turn({ text: 'next', files: [] })
+  app.consume({ type: 'result', user_message_uuids: [task.id], num_turns: 0 })
+  expect(app.busy).toBe(true)
+  expect(app.checkpoints.map((c) => c.title)).toEqual(['parent', 'next'])
+  expect(app.events.filter((e) => e.type === 'result')).toHaveLength(1)
+  expect(invoke).toHaveBeenCalledWith('stop_cli', { generation: task.generation })
+})
+
+it('can stop a single manual child before initialization and ignore its late events', async () => {
+  const app = await chat()
+  app.id = ''
+  for (const text of ['/subtask one', '/subtask two']) {
+    app.draft.text = text
+    await app.submit()
+  }
+  const [one, two] = app.subtasks.values()
+  expect(app.blocksRestart).toBe(true)
+  expect(app.busy).toBe(false)
+  expect(vi.mocked(invoke).mock.calls[0][1]).toMatchObject({ resume: null, fork: false, subtask: true })
+  one.stop()
+  one.consume({ type: 'control_response', response: { request_id: 'ccg-init', subtype: 'success' } })
+  one.consume({ type: 'result', result: 'too late' })
+  await Promise.resolve()
+  expect(invoke).toHaveBeenCalledWith('stop_cli', { generation: one.generation })
+  expect(one.row.status).toBe('stopped')
+  expect(two.running).toBe(true)
+  expect(app.running).toBe(true)
+  two.consume({ type: 'ccg_exit', error: 'bad launch' })
+  await Promise.resolve()
+  expect(two.row.status).toBe('failed')
+  expect(app.running).toBe(false)
+  expect(app.events.map((e) => e.status)).toEqual(['stopped', 'failed'])
+  expect(invoke).not.toHaveBeenCalledWith('send_cli', expect.anything())
+})
+
+it('does not forward empty subtask commands or trigger a query on an unverified CLI', async () => {
+  const app = await chat()
+  app.draft.text = '/subtask'
+  await app.submit()
+  expect(app.draft.text).toBe('/subtask')
+  expect(app.error).toMatch(/task after/)
+  expect(invoke).not.toHaveBeenCalled()
+  app.draft.text = '/subtask check'
+  await app.submit()
+  const [task] = app.subtasks.values()
+  task.consume({ type: 'result', subtype: 'success', result: 'visible' })
+  expect(app.events.at(-1)).toMatchObject({ type: 'ccg_subtask', output: 'visible' })
+  expect(invoke).not.toHaveBeenCalledWith('send_cli', expect.anything())
+})
+
 it('keeps a fork pending until the next message, and cancels without losing a draft', async () => {
   const app = await chat()
   app.checkpoints = [{ id: 'u', title: 'Original' }]
@@ -766,7 +897,148 @@ it('places a steer only once if it starts before send resolves and releases pend
   expect(app.draft.text).toBe('')
 })
 
-it('recognizes autonomous work before the first stream frame and keeps a queued steer on interrupt', async () => {
+it('stops the active turn and cancels only waiting steers without draining them or replacing a draft', async () => {
+  const app = await chat()
+  app.meta = { capabilities: ['interrupt_cancel_queued_v1'] }
+  await app.turn({ text: 'original', files: [] })
+  const original = app.checkpoints[0].id
+  const file = { name: 'readme.md', path: 'D:/readme.md' }
+  await app.turn({ text: 'later', files: [file] }, true)
+  await app.turn({ text: 'also later', files: [] }, true)
+  const [, first, second] = app.checkpoints.map((c) => c.id)
+  const state = (command_uuid: string, state: string) =>
+    app.consume({ type: 'command_lifecycle', command_uuid, state })
+  state(first, 'queued')
+  state(second, 'queued')
+  app.draft.text = 'new idea'
+  vi.mocked(app.control).mockImplementationOnce(async () => {
+    state(first, 'cancelled')
+    return { cancelled: [first, second], still_queued: [] }
+  })
+  await app.interrupt()
+  expect(app.control).toHaveBeenCalledWith({ subtype: 'interrupt', cancel_queued: true })
+  app.consume({ type: 'result', is_error: true, user_message_uuids: [original] })
+  state(original, 'cancelled')
+  state(second, 'started')
+  expect(app.queuedInputs.size).toBe(0)
+  expect(app.waitingSteers).toEqual([])
+  expect(app.busy || app.stopping || app.canRetry).toBe(false)
+  expect(app.events.filter((event) => event.ccgInterrupted)).toHaveLength(1)
+  expect(app.checkpoints.map((c) => c.id)).toEqual([original])
+  expect(app.events.filter((e) => e.type === 'user').map((e) => e.uuid)).toEqual([original])
+  expect(app.unsent).toEqual([
+    { text: 'later', files: [file] },
+    { text: 'also later', files: [] },
+  ])
+  expect(app.draft.text).toBe('new idea')
+  await app.submit()
+  app.consume({ type: 'result', subtype: 'success' })
+  expect(app.busy).toBe(false)
+  expect(app.queue).toHaveLength(0)
+  expect(app.unsent).toHaveLength(2)
+})
+
+it('does not resurrect a cancelled input when its send promise settles late', async () => {
+  const app = await chat()
+  await app.turn({ text: 'first', files: [] })
+  const sending = app.turn({ text: 'pending', files: [] }, true)
+  const { message } = vi.mocked(invoke).mock.calls.at(-1)![1] as { message: { uuid: string } }
+  app.consume({ type: 'command_lifecycle', command_uuid: message.uuid, state: 'cancelled' })
+  await sending
+  expect(app.inputEvents.map((e) => e.uuid)).not.toContain(message.uuid)
+  expect(app.checkpoints).toHaveLength(1)
+  expect(app.unsent[0].text).toBe('pending')
+})
+
+it('stops an older connection rather than letting a plain interrupt run its queue', async () => {
+  const app = await chat()
+  await app.turn({ text: 'first', files: [] })
+  await app.turn({ text: 'pending', files: [] }, true)
+  await app.interrupt()
+  expect(app.control).not.toHaveBeenCalled()
+  expect(invoke).toHaveBeenCalledWith('stop_cli', { generation: 0 })
+  expect(app.busy).toBe(false)
+  expect(app.unsent[0].text).toBe('pending')
+  expect(app.waitingSteers).toEqual([])
+})
+
+it.each([true, false])('keeps Insert now in the same live turn (prompt IDs: %s)', async (ids) => {
+  const app = await chat()
+  const { Feed, liveGroupFor } = await import('./fold/feed')
+  const feed = new Feed()
+  await app.turn({ text: 'question', files: [] })
+  app.consume({
+    type: 'assistant',
+    message: {
+      id: 'm',
+      usage: { output_tokens: 35 },
+      content: [{ type: 'tool_use', name: 'Read', id: 'read' }],
+    },
+  })
+  for (const text of ['first', 'second']) await app.turn({ text, files: [] }, true)
+  const [initial, first, second] = app.checkpoints.map((c) => c.id)
+  const state = (command_uuid: string, state: string) =>
+    app.consume({ type: 'command_lifecycle', command_uuid, state })
+  state(first, 'queued')
+  state(second, 'queued')
+  const start = app.progress.snapshot()
+  vi.mocked(app.control).mockResolvedValueOnce({ send_now: 'stopped', still_queued: [first, second] })
+  await app.insertSteer(second)
+  await app.insertSteer(first)
+  expect(app.control).toHaveBeenCalledTimes(1)
+  expect(app.stopping).toBe(false)
+  app.consume({
+    type: 'user',
+    message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] },
+  })
+  app.consume({
+    type: 'result',
+    subtype: 'error_during_execution',
+    is_error: true,
+    usage: { output_tokens: 0 },
+    ...(ids && { user_message_uuids: [initial] }),
+  })
+  expect(app.busy).toBe(true)
+  expect(app.waitingSteers).toHaveLength(2)
+  expect(app.progress.snapshot()).toMatchObject({ started: start.started, tokens: 35 })
+  state(initial, 'cancelled')
+  state(first, 'started')
+  state(second, 'started')
+  const rows = feed.display(app.events, app.busy)
+  expect(rows).toMatchObject([
+    { kind: 'user', text: 'question' },
+    { kind: 'group', ended: true },
+    { kind: 'user', steer: true, text: 'first' },
+    { kind: 'user', steer: true, text: 'second' },
+  ])
+  expect(liveGroupFor(rows, app.busy)).toBeUndefined()
+  expect(app.notice).toBe('')
+  expect(app.unsent).toHaveLength(0)
+  app.consume({
+    type: 'result',
+    subtype: 'success',
+    result: 'done',
+    user_message_uuids: [first, second],
+  })
+  expect(app.busy).toBe(false)
+  expect(feed.update(app.events).at(-1)).toMatchObject({ kind: 'assistant', text: 'done' })
+})
+
+it('ignores late insert clicks and a lost race with the CLI starting a queued input', async () => {
+  const app = await chat()
+  await app.turn({ text: 'first', files: [] })
+  await app.turn({ text: 'pending', files: [] }, true)
+  const id = app.checkpoints.at(-1)!.id
+  vi.mocked(app.control).mockResolvedValueOnce({ send_now: 'nothing_waiting' })
+  await app.insertSteer(id)
+  expect(app.stopping).toBe(false)
+  app.consume({ type: 'command_lifecycle', command_uuid: id, state: 'started' })
+  await app.insertSteer(id)
+  expect(app.control).toHaveBeenCalledTimes(1)
+  expect(app.busy).toBe(true)
+})
+
+it('recognizes autonomous work before the first stream frame and inserts a steer on request', async () => {
   const app = await chat()
   const request = { type: 'system', subtype: 'status', status: 'requesting' }
   app.consume({ ...request, parent_tool_use_id: 'child' })
@@ -777,9 +1049,11 @@ it('recognizes autonomous work before the first stream frame and keeps a queued 
   await app.submit()
   const id = app.checkpoints[0].id
   expect(app.inputEvents.at(-1)).toMatchObject({ uuid: id, priority: 'next' })
-  await app.interrupt()
+  await app.insertSteer(id)
+  expect(app.control).toHaveBeenCalledWith({ subtype: 'interrupt', send_now: true, message_uuid: id })
   app.consume({ type: 'result', subtype: 'error_during_execution', queued_turn_count: 0 })
   expect([app.busy, app.stopping, app.draft.text]).toEqual([true, false, ''])
+  expect(app.events.some((e) => e.ccgInterrupted)).toBe(false)
   app.consume({ type: 'result', is_error: true, user_message_uuid: id })
   expect([app.busy, app.draft.text, app.canRetry]).toEqual([false, '', true])
 })

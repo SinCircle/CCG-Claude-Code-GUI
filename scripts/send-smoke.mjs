@@ -262,7 +262,8 @@ try {
 
   // The CLI can continue the same tool group after accepting a steer into
   // its queue. Only "started" establishes a boundary in the transcript.
-  await page.evaluate(async () => {
+  const firstAdjustment = 'First adjustment with enough text to wrap in a narrow chat pane'
+  await page.evaluate(async (text) => {
     const app = window.workspace
     app.send = async () => {}
     window.command = (id) =>
@@ -287,17 +288,83 @@ try {
       })
     window.command('Initial check')
     window.finish('Initial check')
-    await app.turn({ text: 'First adjustment', files: [] }, true)
+    await app.turn({ text, files: [] }, true)
     window.receipt(-1, 'queued')
     window.command('Check more files')
     await app.turn({ text: 'Second adjustment', files: [] }, true)
     window.receipt(-1, 'queued')
-  })
+  }, firstAdjustment)
   const live = page.locator('.timeline .summary.live')
   const waiting = page.locator('.timeline .prompt[aria-busy=true]')
   await live.filter({ hasText: 'Check more files' }).waitFor()
   assert.equal(await page.locator('.timeline .summary').count(), 1)
-  assert.deepEqual(await waiting.allInnerTexts(), ['First adjustment', 'Second adjustment'])
+  assert.deepEqual(await waiting.allInnerTexts(), [firstAdjustment, 'Second adjustment'])
+  const insert = page.locator('.timeline [data-waiting] .insert')
+  assert.equal(await insert.count(), 2)
+  await page.mouse.move(8, 8)
+  await page.waitForFunction(
+    () => getComputedStyle(document.querySelector('.insert').parentElement).opacity === '0',
+  )
+  async function settleSlide(prompt) {
+    await prompt.evaluate((node) =>
+      Promise.all(
+        node
+          .getAnimations()
+          .filter((a) => a instanceof CSSTransition)
+          .map((a) => a.finished),
+      ),
+    )
+    return prompt.boundingBox()
+  }
+  for (const width of [1050, 410, 720]) {
+    await page.setViewportSize({ width, height: 740 })
+    const index = width === 410 ? 0 : 1
+    const prompt = waiting.nth(index)
+    const button = insert.nth(index)
+    const before = await prompt.boundingBox()
+    await prompt.hover()
+    const shifted = await settleSlide(prompt)
+    await button.hover()
+    const geometry = await button.evaluate((button) => {
+      const box = button.getBoundingClientRect()
+      const bubble = button.closest('article').querySelector('.prompt').getBoundingClientRect()
+      const copy = button.nextElementSibling.getBoundingClientRect()
+      return {
+        gap: box.left - bubble.right,
+        end: Math.max(box.right, copy.right),
+        horizontal: copy.left >= box.right && copy.top === box.top,
+        slot: copy.left - box.left,
+        visible: getComputedStyle(button.parentElement).opacity === '1',
+      }
+    })
+    assert.ok(
+      geometry.gap >= 0 &&
+        geometry.gap <= 8 &&
+        geometry.end <= width &&
+        geometry.horizontal &&
+        geometry.visible,
+      JSON.stringify(geometry),
+    )
+    assert.deepEqual(shifted, { ...before, x: before.x - geometry.slot })
+    await page.mouse.move(8, 8)
+    assert.deepEqual(await settleSlide(prompt), before)
+  }
+  await page.setViewportSize({ width: 1050, height: 740 })
+  // Both buttons must remain reachable without a mouse or a motion delay.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const rest = await waiting.last().boundingBox()
+  await insert.last().focus()
+  await page.keyboard.press('Tab')
+  const copy = page.locator('.timeline [data-waiting] [data-copy]').last()
+  assert.equal(await copy.evaluate((el) => el.matches(':focus-visible')), true)
+  const shifted = await waiting.last().boundingBox()
+  assert.ok(shifted.x < rest.x)
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await insert.last().evaluate((el) => el.matches(':focus-visible')), true)
+  assert.deepEqual(await waiting.last().boundingBox(), shifted)
+  await editor.focus()
+  assert.deepEqual(await waiting.last().boundingBox(), rest)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   const retained = await waiting.evaluateAll((nodes) => {
     window.steerNodes = nodes
     return nodes[0].closest('article').previousElementSibling.matches('section:has(.summary.live)')
@@ -326,6 +393,7 @@ try {
   })
   await live.filter({ hasText: 'Apply second adjustment' }).waitFor()
   assert.equal(await waiting.count(), 0)
+  assert.equal(await insert.count(), 0)
   assert.ok(await page.evaluate(() => window.steerNodes.every((node) => node.isConnected)))
   assert.equal(await editor.inputValue(), 'Recover this draft')
 

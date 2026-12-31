@@ -67,13 +67,34 @@ fn rewind_rejects_partial_resumes_without_a_valid_branch() {
         (Some("bad"), Some(anchor), true),
         (Some(sid), Some("--help"), true),
     ] {
-        assert!(apply_fork(&mut cmd, resume, at, fork).is_err());
+        assert!(apply_fork(&mut cmd, resume, at, fork, false).is_err());
     }
     assert_eq!(cmd.get_args().len(), 0);
-    apply_fork(&mut cmd, Some(sid), Some(anchor), true).unwrap();
+    apply_fork(&mut cmd, Some(sid), Some(anchor), true, false).unwrap();
     assert_eq!(
         cmd.get_args().collect::<Vec<_>>(),
         ["--resume-session-at", anchor, "--fork-session"]
+    );
+}
+
+#[test]
+fn a_manual_subtask_is_ephemeral_and_never_reuses_a_session() {
+    let sid = "887cfed7-0288-475b-923f-40cb78d5c6bf";
+    let mut cmd = Command::new("claude");
+    assert!(apply_fork(&mut cmd, None, None, true, true).is_err());
+    assert!(apply_fork(&mut cmd, Some("bad"), None, true, true).is_err());
+    assert!(apply_fork(&mut cmd, Some(sid), None, false, true).is_err());
+    assert!(apply_fork(&mut cmd, Some(sid), Some(sid), true, true).is_err());
+    apply_fork(&mut cmd, Some(sid), None, true, true).unwrap();
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        ["--fork-session", "--no-session-persistence"]
+    );
+    let mut fresh = Command::new("claude");
+    apply_fork(&mut fresh, None, None, false, true).unwrap();
+    assert_eq!(
+        fresh.get_args().collect::<Vec<_>>(),
+        ["--no-session-persistence"]
     );
 }
 
@@ -325,7 +346,7 @@ fn local_cli_smoke() {
     }));
     for fork in [false, true] {
         let mut command = mock.command(Some(sid));
-        apply_fork(&mut command, Some(sid), None, fork).unwrap();
+        apply_fork(&mut command, Some(sid), None, fork, false).unwrap();
         let (session, events) = start(command);
         session
             .tx
@@ -391,7 +412,7 @@ fn local_cli_rewind_and_branch() {
 
     // An earlier turn branches directly at the preceding assistant message.
     let mut command = mock.command(Some(&sid));
-    apply_fork(&mut command, Some(&sid), Some(&anchor), true).unwrap();
+    apply_fork(&mut command, Some(&sid), Some(&anchor), true, false).unwrap();
     let (branch, replies) = start(command);
     let (new_sid, new_answer) = turn(&branch, &replies, revised, "Replacement");
     assert_ne!(new_sid, sid);

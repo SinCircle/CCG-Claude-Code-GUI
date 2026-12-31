@@ -62,6 +62,12 @@ export function internalPrompt(event: any): boolean {
   return !!(event?.isSynthetic || event?.isMeta || event?.isCompactSummary)
 }
 
+export function isInterruptMarker(text: unknown) {
+  return (
+    typeof text === 'string' && /^\[Request interrupted by user(?: for tool use)?\]$/i.test(text.trim())
+  )
+}
+
 export function commandText(text: string): string {
   const cmd = text.match(
     /^\s*(?:<command-message>[\s\S]*?<\/command-message>\s*)?<command-name>(.*?)<\/command-name>/,
@@ -90,6 +96,18 @@ export function editablePrompt(message: any, lang: Lang): Prompt {
 }
 export const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path
 export const newId = () => crypto.randomUUID()
+export const subtaskCommand = /^\/subtask(?:\s+|$)/i
+const reportPrefix = 'CCG /subtask result: '
+export function subtaskNote(title: string, output: string) {
+  return reportPrefix + title.replace(/\s+/g, ' ') + '\n' + output
+}
+export function readSubtaskNote(text: string) {
+  const note = text.replace(/^\[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT\]\r?\n/, '')
+  if (!note.startsWith(reportPrefix)) return
+  const end = note.indexOf('\n')
+  if (end <= reportPrefix.length) return
+  return { text: note.slice(reportPrefix.length, end).trim(), output: note.slice(end + 1) }
+}
 export function messageFor({ text, files }: Prompt, id: string, session: string, steer = false) {
   const paths = files
     .filter((f) => !f.data && f.path)
@@ -111,19 +129,29 @@ export function messageFor({ text, files }: Prompt, id: string, session: string,
 
 // Modern results identify the submitted prompts they answer. A background
 // turn can report zero queued turns without answering any user prompt.
-function answeredIds(result: any, pending: Map<string, Prompt>): Iterable<string> {
+function answeredIds(
+  result: any,
+  pending: Map<string, Prompt>,
+  waiting?: ReadonlyMap<string, unknown>,
+): Iterable<string> {
   if (Array.isArray(result.user_message_uuids) && result.user_message_uuids.length)
     return result.user_message_uuids
   if (result.user_message_uuid) return [result.user_message_uuid]
   if ('queued_turn_count' in result || 'user_message_uuids' in result || 'user_message_uuid' in result)
     return []
   // Legacy CLIs have neither queue metadata nor per-prompt receipts.
+  // An insert interrupts only the old turn. Its waiting prompts still need a reply.
+  if (waiting) return [...pending.keys()].filter((id) => !waiting.has(id))
   return pending.keys()
 }
 
-export function takeAnswered(pending: Map<string, Prompt>, result: any) {
+export function takeAnswered(
+  pending: Map<string, Prompt>,
+  result: any,
+  waiting?: ReadonlyMap<string, unknown>,
+) {
   const answered: Prompt[] = []
-  for (const id of answeredIds(result, pending)) {
+  for (const id of answeredIds(result, pending, waiting)) {
     const prompt = pending.get(id)
     if (prompt) answered.push(prompt)
     pending.delete(id)

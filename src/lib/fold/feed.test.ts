@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { toolElapsed } from '../taskTime'
+import { subtaskNote } from '../claude'
 import { Feed, formatValue, liveGroupFor, outputImages, outputText, type Group } from './feed'
 import {
   changeLines,
@@ -46,6 +47,41 @@ const delta = (value: string, index = 0) =>
   stream('content_block_delta', { delta: { type: 'text_delta', text: value } }, index)
 const partial = (partial_json: string) =>
   stream('content_block_delta', { delta: { type: 'input_json_delta', partial_json } })
+
+it('keeps manual subtask reports outside an active parent tool group, even after replay', () => {
+  const feed = new Feed()
+  const events: any[] = [assistant(use('first'))]
+  const group = liveGroupFor(feed.display(events, true), true)!
+  events.push({ type: 'ccg_subtask', status: 'completed', id: 'child', text: 'Check', output: 'ok' })
+  expect(liveGroupFor(feed.display(events, true), true)?.key).toBe(group.key)
+  expect(feed.subtaskResults[0].subtask).toMatchObject({ id: 'child', output: 'ok' })
+  events.push(result('first'), assistant(use('second')))
+  expect(liveGroupFor(feed.display(events, true), true)?.actions.map((a) => a.toolUseId)).toEqual([
+    'first',
+    'second',
+  ])
+  const next = { type: 'user', uuid: 'next', message: { content: 'Next' } }
+  events.push(result('second'), assistant(text('Done')), next)
+  expect(feed.update(events).slice(-2)).toMatchObject([
+    { kind: 'notice', text: 'Check' },
+    { kind: 'user', text: 'Next' },
+  ])
+  expect(feed.subtaskResults).toEqual([])
+  const meta = {
+    type: 'user',
+    isMeta: true,
+    message: {
+      content:
+        '[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n' + subtaskNote('Check', 'first\nsecond'),
+    },
+  }
+  expect(feed.update([meta, next])[0]).toMatchObject({
+    kind: 'notice',
+    text: 'Check',
+    subtask: { output: 'first\nsecond' },
+  })
+  expect(feed.update([{ ...meta, isMeta: false }])[0].kind).toBe('user')
+})
 
 it.each([
   ['Edit', 'C:\\Users\\me\\.claude\\projects\\D--demo\\memory\\MEMORY.md', 'Memory'],
@@ -441,6 +477,38 @@ it('replays CLI interruption markers just once and never as a user prompt', () =
     { kind: 'user', text: 'Explain [Request interrupted by user]' },
     { kind: 'notice', interrupted: true },
   ])
+})
+
+it('replays Insert now as a steer, preserving real stops and ambiguous history', () => {
+  const timestamp = '2026-12-31T03:26:43.165Z'
+  const marker = {
+    type: 'user',
+    uuid: 'notice',
+    timestamp,
+    message: { content: [text('[Request interrupted by user]')] },
+  }
+  const follow = {
+    type: 'user',
+    uuid: 'steer',
+    parentUuid: marker.uuid,
+    sentAtMs: Date.parse(timestamp) - 400,
+    message: { content: 'adjust' },
+  }
+  const feed = new Feed()
+  expect(feed.display([marker], false)).toMatchObject([{ kind: 'notice', interrupted: true }])
+  expect(feed.display([marker, follow], false)).toMatchObject([
+    { kind: 'user', text: 'adjust', steer: true, uuid: 'steer' },
+  ])
+  for (const changes of [
+    { parentUuid: 'other' },
+    { sentAtMs: Date.parse(timestamp) + 1 },
+    { sentAtMs: undefined },
+  ]) {
+    expect(new Feed().update([marker, { ...follow, ...changes }])).toMatchObject([
+      { kind: 'notice', interrupted: true },
+      { kind: 'user', steer: false },
+    ])
+  }
 })
 
 it('keeps concrete error details and tool text without protocol wrappers', () => {

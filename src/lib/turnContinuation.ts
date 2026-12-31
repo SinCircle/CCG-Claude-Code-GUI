@@ -1,4 +1,4 @@
-import { internalPrompt } from './claude'
+import { internalPrompt, isInterruptMarker } from './claude'
 import { isThought, isToolResult, isToolUse, mainTurnEvent } from './streamProgress'
 import { turnFailed } from './turnFailure'
 
@@ -36,8 +36,7 @@ export function unfinishedTurn(events: any[]) {
     const content = m.message?.content
     const text = textOf(content)
     if (m.type === 'user') {
-      if (isContinuation(m) || /^\[Request interrupted by user(?: for tool use)?\]$/i.test(text))
-        return true
+      if (isContinuation(m) || isInterruptMarker(text)) return true
       if (internalPrompt(m) || /^<task-notification\b/.test(text)) continue
       if (/^<(local-command-|command-name|command-message)/.test(text)) return false
       if (

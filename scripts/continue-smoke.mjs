@@ -17,7 +17,11 @@ await desktopSmoke(async ({ page, screenshot }) => {
     await ready()
   }
   for (const restart of [false, true]) {
-    if (restart) await page.keyboard.press('Control+n')
+    if (restart) {
+      await page.keyboard.press('Control+n')
+      // The previous toolbar can still be ready while the new chat mounts.
+      await users.first().waitFor({ state: 'detached' })
+    }
     await ready()
     assert.equal(await resume.count(), 0)
     const marker = 'CCG_CONTINUE_TEST_' + (restart ? 'saved' : 'live')

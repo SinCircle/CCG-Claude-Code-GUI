@@ -2,6 +2,7 @@ import { t } from './session.svelte'
 export const builtin = () =>
   [
     ['btw', t('在侧聊中提问', 'Ask a side question')],
+    ['subtask', t('带着当前上下文启动后台子代理', 'Start a background subagent with this context')],
     ['agents', t('查看子代理', 'View subagents')],
     ['workflows', t('查看工作流和阶段进度', 'View workflows and phases')],
     ['tasks', t('查看任务和后台命令', 'View tasks and background commands')],

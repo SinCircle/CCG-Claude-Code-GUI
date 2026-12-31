@@ -374,7 +374,7 @@
     class:pointed={s.id === cursor}
     aria-busy={removing || undefined}
     inert={removing}
-    transition:disclose|global={!ui.retiring && !(overflow && revealing === overflow)}
+    transition:disclose|global={!ui.retiring && !(revealing && revealing === overflow)}
   >
     <button
       class="main"
@@ -516,7 +516,7 @@
   {@const status = expanded ? undefined : signals(g.visible)}
   <div
     class="project-group"
-    transition:disclose|global={!ui.retiring && !(overflow && revealing === 'projects')}
+    transition:disclose|global={!ui.retiring && !(revealing === 'projects' && overflow)}
   >
     <div class="project sidebar-row">
       <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>

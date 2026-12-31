@@ -60,6 +60,41 @@ async function nextBlock(messages) {
   const dialog = messages.filter((m) => m.role === 'user' || m.role === 'assistant')
   const last = dialog.at(-1)
   const prompt = last?.role === 'user' ? messageText(last) : ''
+  if (gui && dialog.some((m) => messageText(m).includes('CCG_CHILD_PERMISSION'))) {
+    const file_path = join(cwd, 'subtask-permission.txt')
+    if (last.content?.some?.((b) => b.type === 'tool_result'))
+      return { type: 'text', text: existsSync(file_path) ? 'Write accepted' : 'Child write denied' }
+    return {
+      type: 'tool_use',
+      id: 'toolu_' + randomUUID(),
+      name: 'Write',
+      input: { file_path, content: 'requires permission' },
+    }
+  }
+  if (gui && prompt.includes('CCG_PARENT_FOLLOWUP')) {
+    const context = dialog.map(messageText).join('\n')
+    const seen = context.match(/Inherited parent context/g)?.length
+    return {
+      type: 'text',
+      text: seen === 1 ? 'Parent saw one report' : 'Parent report missing or duplicated',
+    }
+  }
+  if (gui && prompt.includes('CCG_STEER_CANCEL')) {
+    writeFileSync(join(cwd, 'cancelled-delivered'), prompt)
+    return { type: 'text', text: 'Unexpected delivery' }
+  }
+  if (gui && prompt.includes('CCG_STEER_NOW')) {
+    return { type: 'text', text: 'Received waiting messages' }
+  }
+  if (gui && prompt.includes('CCG_SUBTASK_CHECK')) {
+    const inherited = dialog.slice(0, -1).some((m) => messageText(m).includes('CCG_STEER_HOLD'))
+    await delay(900)
+    return { type: 'text', text: inherited ? 'Inherited parent context' : 'Missing context' }
+  }
+  if (gui && prompt.includes('CCG_STEER_HOLD')) {
+    return { type: 'text', text: 'Waiting for steering input' }
+  }
+  if (gui && prompt.includes('CCG_AFTER_STOP')) return { type: 'text', text: 'Independent request' }
   if (gui && dialog.some((m) => messageText(m).includes('CCG_CONTINUE_TEST'))) {
     if (prompt.includes('Continue from where you left off.'))
       return { type: 'text', text: 'CCG resumed successfully' }
@@ -404,6 +439,10 @@ async function handle(req, res) {
     })
   }
   if (late) await delay(3500) // Observe the path before the canonical message arrives.
+  if (data === 'Waiting for steering input') {
+    for (let i = 0; i < 600 && !res.destroyed; i++) await delay(50)
+    if (res.destroyed) return
+  }
   send('content_block_stop', { index: 0 })
   send('message_delta', {
     delta: { stop_reason: message.stop_reason, stop_sequence: null },

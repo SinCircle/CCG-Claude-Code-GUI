@@ -385,7 +385,7 @@ try {
   await focus(false)
   assert.deepEqual(await titles(), normal)
   await page.evaluate(() => window.fixture.finish())
-  const finished = '✓ Title test'
+  const finished = '✅ Title test'
   await page.waitForFunction((title) => window.fixture.titles.at(-1) === title, finished)
   const preview = (value) =>
     page.evaluate(async (enabled) => {

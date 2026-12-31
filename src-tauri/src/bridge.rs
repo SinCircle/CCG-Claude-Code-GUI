@@ -215,7 +215,11 @@ fn apply_fork(
     resume: Option<&str>,
     resume_at: Option<&str>,
     fork: bool,
+    subtask: bool,
 ) -> Result<(), String> {
+    if subtask && (resume_at.is_some() || resume.is_some_and(|id| !fork || !crate::valid_id(id))) {
+        return Err("A resumed subtask requires a fork of an existing session".into());
+    }
     // A partial resume must never replace the active branch of the source
     // session. Claude includes the anchor itself in the new conversation.
     if let Some(anchor) = resume_at {
@@ -229,6 +233,11 @@ fn apply_fork(
             return Err("Fork requires an existing session".into());
         }
         command.arg("--fork-session");
+    }
+    if subtask {
+        // The child has a separate process and history cursor. Only the parent
+        // should appear in the session picker after a manual delegation.
+        command.arg("--no-session-persistence");
     }
     Ok(())
 }
@@ -258,6 +267,7 @@ pub fn start_cli(
     resume: Option<String>,
     resume_at: Option<String>,
     fork: Option<bool>,
+    subtask: Option<bool>,
     model: Option<String>,
     permission: Option<String>,
     effort: Option<String>,
@@ -276,6 +286,7 @@ pub fn start_cli(
         resume.as_deref(),
         resume_at.as_deref(),
         fork.unwrap_or(false),
+        subtask.unwrap_or(false),
     )?;
     let prompt = crate::settings::system_prompt(prompt_keys.as_deref().unwrap_or_default())?;
     state.start(generation, command, prompt, move |event| {

@@ -42,6 +42,7 @@
     basename,
     modelName,
     resolvedName,
+    subtaskCommand,
     type Attachment,
     type Model,
     type Prompt,
@@ -153,6 +154,8 @@
   const draftLocked = $derived(!!app.connectingSend || app.rewindPending)
   let reading = $state.raw<Promise<void>>()
   const canSend = $derived(!reading && !!(app.draft.text.trim() || app.draft.files.length))
+  const delegating = $derived(!app.editing && subtaskCommand.test(app.draft.text.trimStart()))
+  const delegateLabel = $derived(t('启动子代理', 'Start subagent'))
   let word = $state(''),
     position = $state(0)
   const recall = new PromptRecall(ui.app)
@@ -735,7 +738,7 @@
         e.key === 'Tab' ||
         (e.key === 'Enter' &&
           (suggestions[cursor]?.label !== word ||
-            (word === '/autocompact' && suggestions[cursor]?.hint)))
+            (['/autocompact', '/subtask'].includes(word) && suggestions[cursor]?.hint)))
       ) {
         e.preventDefault()
         if (!e.repeat) await insert(suggestions[cursor]?.label || word)
@@ -1175,18 +1178,19 @@
         </button>
       {/if}
       {#if !app.editing && (app.busy || app.connectingSend)}
-        {#if canSend && app.busy}<button
-            class="send-secondary"
-            onclick={() => send(true)}
-            title={t('排队发送', 'Queue message') + '  Ctrl+Enter'}
-          >
-            <ArrowUpToLine size={17} />
-          </button>
+        {#if canSend && app.busy}
+          {#if !delegating}<button
+              class="send-secondary"
+              onclick={() => send(true)}
+              title={t('排队发送', 'Queue message') + '  Ctrl+Enter'}
+            >
+              <ArrowUpToLine size={17} />
+            </button>{/if}
           {#if !app.stopping}
             <button
               class="send-secondary"
               onclick={() => send()}
-              title={t('补充指令', 'Steer') + '  Enter'}
+              title={(delegating ? delegateLabel : t('补充指令', 'Steer')) + '  Enter'}
             >
               <ArrowUp size={18} />
             </button>
@@ -1212,7 +1216,7 @@
         <button
           class="send"
           disabled={!canSend || app.configuring || draftLocked || app.busy}
-          title={t('发送', 'Send')}
+          title={delegating ? delegateLabel : t('发送', 'Send')}
           onclick={() => send()}
         >
           <ArrowUp size={18} />

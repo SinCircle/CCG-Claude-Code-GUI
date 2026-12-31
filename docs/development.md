@@ -61,6 +61,7 @@ npm run desktop
 - `.\scripts\msvc.cmd cargo test --release --manifest-path src-tauri/Cargo.toml bridge:: -- --include-ignored` 使用本机 CLI 和临时目录的模拟模型接口。
 - `node scripts/landing-smoke.mjs release/ccg.exe` 用模拟 CLI 验证全局历史页自动初始化、读取设置和隔离参数，检查进入项目时释放连接，全程不发送消息。
 - `node scripts/cli-compat-smoke.mjs release/ccg.exe` 模拟两种 CLI 参数支持情况，验证历史页隔离、项目重连及首次消息仅发送一次。
+- `node scripts/steer-smoke.mjs release/ccg.exe` 用本地模拟响应验证停止与立即插入、未发送的补充指令和草稿保留，以及手动子代理的上下文、审批、停止与结果回传。
 - `node scripts/startup-smoke.mjs release/ccg.exe` 用本机 CLI 和本地模拟接口验证首次打开目录直接连接、切换项目不自动发送消息及首次发送复用连接。
 - `node scripts/ui-smoke.mjs release/ccg.exe` 用 WebView2 和本地模拟接口验证窗口交互，包括单项和多项后台活动默认折叠、详情跳转、展开后的首行和缩进对齐。
 - `node scripts/update-smoke.mjs release/ccg.exe` 用隔离的模拟 CLI 验证更新检查、缓存、下载进度、版本复查与失败重试。

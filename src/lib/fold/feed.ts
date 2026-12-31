@@ -7,7 +7,7 @@ import type { CommandTarget } from '../jobs'
 import { destination, StreamPath, writeTool } from './streamPath'
 import { imageUrl, promptBlocks } from '../inlineImages'
 import { imagePaths, restoredImageNames } from '../imageNames'
-import { commandText, internalPrompt } from '../claude'
+import { commandText, internalPrompt, isInterruptMarker, readSubtaskNote } from '../claude'
 import { failureDetail, turnFailed } from '../turnFailure'
 import { TurnTimeline, type TimelineRow } from './turns'
 
@@ -25,6 +25,7 @@ export type TextRow = {
   failure?: string
   interrupted?: boolean
   manualCompact?: boolean
+  subtask?: { id?: string; status: 'completed' | 'failed' | 'stopped'; output?: string }
   uuid?: string
   steer?: boolean
   timestamp?: number
@@ -162,6 +163,9 @@ export class Feed {
   agentProgress?: StreamProgress
   goal = ''
   private rows: Row[] = []
+  // A manual child can finish between any two parent tokens. Until the next
+  // real prompt, render its result independently of the parent's live tail.
+  subtaskResults: TextRow[] = []
   private keys = 0
   private touched = new Set<number>()
   private count = 0
@@ -217,6 +221,7 @@ export class Feed {
       const previous = this.rows
       const limit = Math.min(events.length, this.count)
       this.rows = []
+      this.subtaskResults = []
       this.changed = 0
       this.count = 0
       this.seen.clear()
@@ -249,6 +254,10 @@ export class Feed {
     error = false,
     steer = false,
   ): Ref {
+    if (kind === 'user' && !steer && this.subtaskResults.length) {
+      this.rows.push(...this.subtaskResults)
+      this.subtaskResults = []
+    }
     const timestamp = kind === 'notice' ? undefined : this.timestamp
     this.rows.push({ kind, text, images, key: ++this.keys, error, steer, timestamp })
     if (kind === 'user') {
@@ -260,7 +269,7 @@ export class Feed {
 
   // One stop can surface in the CLI transcript, the live client and a final
   // result. A synthetic prompt must never turn into a second user bubble.
-  private interrupted() {
+  private interrupted(uuid?: string) {
     const previous = this.rows.at(-1)
     if (!(previous?.kind === 'notice' && previous.interrupted)) {
       this.rows.push({
@@ -268,6 +277,7 @@ export class Feed {
         key: ++this.keys,
         text: 'Interrupted',
         interrupted: true,
+        uuid,
         through: this.timestamp,
       })
     }
@@ -573,11 +583,15 @@ export class Feed {
     const { images, text: raw } = promptBlocks(content, true)
     let text = raw.trim()
     if (!text && !images.length) return
-    if (!images.length && /^\[Request interrupted by user(?: for tool use)?\]$/.test(text)) {
-      if (!parent) this.interrupted()
+    if (!images.length && isInterruptMarker(text)) {
+      if (!parent) this.interrupted(e.uuid)
       return
     }
     const task = taskNotice(text)
+    if (e.isMeta && !parent) {
+      const report = readSubtaskNote(text)
+      if (report) return this.subtaskResult(report.text, { status: 'completed', output: report.output })
+    }
     if (internalPrompt(e) && !task) return
     if (parent || task) {
       if (task && this.childTask(task.call, task.id)) return
@@ -608,8 +622,24 @@ export class Feed {
     if (this.commandOutput(text)) return
     text = commandText(text)
     if (e.isReplay && this.rows.some((r) => r.kind === 'user' && r.text === text)) return
+    // On disk the CLI records the interruption before the queued prompt.
+    // Only join a direct successor that was sent before that interruption.
+    // A new message typed after Stop must retain the original notice.
+    const last = this.rows.at(-1)
+    const handoff =
+      last?.kind === 'notice' &&
+      last.interrupted &&
+      last.uuid &&
+      e.parentUuid === last.uuid &&
+      last.through != null &&
+      Number.isFinite(e.sentAtMs) &&
+      e.sentAtMs < last.through
+    if (handoff) {
+      this.rows.pop()
+      this.changed = Math.min(this.changed, this.rows.length)
+    }
     const queued = e.type === 'attachment'
-    const inserted = this.text('user', text, images, false, queued || e.priority === 'next')
+    const inserted = this.text('user', text, images, false, queued || e.priority === 'next' || !!handoff)
     const row = this.rows[inserted.row] as TextRow
     if (images.length) {
       row.imageNames = restoredImageNames(e, images.length)
@@ -621,6 +651,9 @@ export class Feed {
     if (!queued && e.uuid) row.uuid = e.uuid
   }
 
+  private subtaskResult(text: string, subtask: TextRow['subtask']) {
+    this.subtaskResults = [...this.subtaskResults, { kind: 'notice', key: ++this.keys, text, subtask }]
+  }
   private accept(e: any) {
     if (!e || typeof e.type !== 'string') return
     // The agent panel consumes these events directly. Remember only IDs
@@ -844,6 +877,9 @@ export class Feed {
         }
         break
       }
+      case 'ccg_subtask':
+        this.subtaskResult(e.text, { id: e.id, status: e.status, output: e.output })
+        break
       case 'ccg_notice': {
         const text = printable(e.text || e.message)
         if (/^(?:Interrupted|已中断)$/.test(text.trim())) this.interrupted()

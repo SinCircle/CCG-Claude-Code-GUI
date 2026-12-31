@@ -36,6 +36,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { afterDisclosure } from './motion'
 import { newMonitorOutput, taskUpdates } from './sideUnread'
 import { WorkflowIndex } from './workflows'
+import { Subtask } from './subtask.svelte'
 import { ChecklistIndex, currentChecklist } from './checklist'
 import {
   isAgent,
@@ -74,8 +75,11 @@ import { recentProjects } from './historyRows'
 import {
   editablePrompt,
   internalPrompt,
+  isInterruptMarker,
   normalize,
   messageFor,
+  subtaskCommand,
+  subtaskNote,
   takeAnswered,
   newId,
   basename,
@@ -146,7 +150,7 @@ let historySeq = 0
 let noticeSequence = 0
 let sequence = 0
 let viewKey = 0
-const connections = new Map<number, Workspace>()
+const connections = new Map<number, Workspace | Subtask>()
 // Keep only launchable CLI values for this run of CCG. A toolbar label can
 // omit a provider or be localized, and must never be passed to --model.
 type ModelSelection = { model: string; effort: string }
@@ -163,7 +167,7 @@ class Workspace {
     return !!this.approvals.length
   }
   get running() {
-    return !!(this.busy || this.sidePending || this.hasTasks())
+    return !!(this.busy || this.sidePending || this.hasTasks() || this.runningSubtasks)
   }
   get blocksRestart() {
     return (
@@ -542,7 +546,12 @@ class Workspace {
       .filter(
         (w) =>
           w.cwd &&
-          (w.title || w.historyDraft || w.hasActivity() || w.sideHistory.length || w.sideFailed),
+          (w.title ||
+            w.historyDraft ||
+            w.hasActivity() ||
+            w.sideHistory.length ||
+            w.sideFailed ||
+            w.subtasks.size),
       )
       .map((w) => ({
         id: w.rowId,
@@ -606,12 +615,24 @@ class Workspace {
   }
   status = $state<'off' | 'starting' | 'ready'>('off')
   busy = $state(false)
-  stopping = $state(false)
+  // The CLI uses interrupt for both Stop and Insert now. Only Stop ends the task.
+  private interruptRequest = $state.raw<{ insert?: string }>()
+  get stopping() {
+    return !!this.interruptRequest && !this.interruptRequest.insert
+  }
   activity = $state('')
   private retryEvent = $state.raw<any>(null)
   retry = $derived(this.retryEvent ? retryReason(this.retryEvent, this.lang) : '')
   events = $state.raw<any[]>([])
-  approvals = $state.raw<any[]>([])
+  private mainApprovals = $state.raw<any[]>([])
+  readonly subtasks = new SvelteMap<string, Subtask>()
+  private pendingNotes = new Map<string, string>()
+  private sentNotes = new Set<string>()
+  private runningSubtasks = $derived([...this.subtasks.values()].some((task) => task.running))
+  approvals = $derived([
+    ...this.mainApprovals,
+    ...[...this.subtasks.values()].flatMap((task) => task.approvals),
+  ])
   tasks = $state.raw<Record<string, any>>({})
   // A monitor can outlive the full report. Its closing acknowledgement
   // should not replace that report, even though the turn is still open.
@@ -640,12 +661,15 @@ class Workspace {
   agentCatalog = $state.raw<{ sessionId: string; files: AgentFile[] }>()
   agents = $derived.by(() => {
     const history = this.side === 'agents'
-    if (!history && !this.busy && !Object.keys(this.tasks).length) return []
+    const manual = [...this.subtasks.values()]
+      .filter((task) => history || task.running)
+      .map((task) => task.row)
+    if (!history && !this.busy && !Object.keys(this.tasks).length) return manual
     // Both surfaces use the same incremental event index. Only the open
     // panel requests archives, but their call IDs also resolve live tasks.
     void this.jobs
     const files = this.agentCatalog?.sessionId === this.id ? this.agentCatalog.files : undefined
-    return this.jobIndex.agents.rows(this.tasks, { busy: this.busy, history, files })
+    return this.jobIndex.agents.rows(this.tasks, { busy: this.busy, history, files }).concat(manual)
   })
   private taskJobs = $derived(Object.keys(this.tasks).length ? this.jobs : [])
   runningCommands = $derived(this.taskJobs.filter((job) => activeJobSection(job) === 'commands'))
@@ -688,6 +712,8 @@ class Workspace {
   editing = $state.raw<{ id: string; previous: Prompt; scrollTop: number } | null>(null)
   private failedPrompt = $state.raw<{ id: string; prompt: Prompt; rewound?: boolean } | null>(null)
   queue = $state.raw<Prompt[]>([])
+  // Cancelled steers can be edited or discarded, never drained as a new turn.
+  unsent = $state.raw<Prompt[]>([])
   usage = $state.raw<any>({})
   context = $state.raw<any>(null)
   summary = $state.raw<any>(null)
@@ -951,6 +977,7 @@ class Workspace {
   // Track placement from submission, even when the CLI's "queued" receipt
   // arrives after the local send promise. Only that receipt drives the pulse.
   private pendingSteers = new SvelteMap<string, ReturnType<typeof messageFor> | null>()
+  private cancelledSends = new Set<string>()
   waitingSteers = $derived([...this.pendingSteers.values()].filter((event) => event !== null))
   get inputEvents() {
     return this.waitingSteers.length ? this.events.concat(this.waitingSteers) : this.events
@@ -1259,33 +1286,25 @@ class Workspace {
       this.sideDraft ||
       this.draft.text ||
       this.draft.files.length ||
+      this.unsent.length ||
       this.hasActivity()
     )
   }
   private hasActivity() {
-    return !!(
-      this.busy ||
-      this.connectingSend ||
-      this.sidePending ||
-      this.queue.length ||
-      this.approvals.length ||
-      this.hasTasks()
-    )
+    return !!(this.running || this.connectingSend || this.queue.length || this.approvals.length)
   }
   // Park the conversation, not an idle process. Never stop a running job,
   // an outstanding approval, or a request still being delivered to the CLI.
   private releaseIdle() {
-    if (this.busy || this.sidePending || this.hasTasks() || this.status === 'off') return
+    if (this.running || this.status === 'off') return
     clearTimeout(this.idleTimer)
     this.idleTimer = window.setTimeout(() => {
       if (
         active === this ||
         !parked.includes(this) ||
-        this.busy ||
+        this.running ||
         this.stopping ||
         this.approvals.length ||
-        this.sidePending ||
-        this.hasTasks() ||
         this.queue.length ||
         this.configuring ||
         this.connectingSend ||
@@ -1525,6 +1544,7 @@ class Workspace {
           this.notice ||
           this.naming ||
           this.occupied() ||
+          this.subtasks.size ||
           this.sideHistory.length ||
           this.sideFailed ||
           this.fork)
@@ -1626,7 +1646,7 @@ class Workspace {
           m.uuid &&
           !internalPrompt(m) &&
           !m.parent_tool_use_id &&
-          !/^\[Request interrupted by user(?: for tool use)?\]$/i.test(this.promptText(m).trim()) &&
+          !isInterruptMarker(this.promptText(m)) &&
           !/^<(task-notification|local-command-)/.test(this.promptText(m)) &&
           (this.promptText(m) || m.message?.content?.some?.((b: any) => b.type === 'image')),
       )
@@ -1675,6 +1695,19 @@ class Workspace {
   private finishSteers() {
     for (const id of this.pendingSteers.keys()) this.startSteer(id)
   }
+  private cancelSteer(id: string) {
+    // The CLI also emits "cancelled" for the interrupted, already-started turn.
+    // Only inputs still waiting for their first start belong on the unsent shelf.
+    if (!this.pendingSteers.has(id)) return
+    if (!this.pendingSteers.get(id)) this.cancelledSends.add(id)
+    this.pendingSteers.delete(id)
+    this.queuedInputs.delete(id)
+    this.pendingImageNames.delete(id)
+    this.checkpoints = this.checkpoints.filter((entry) => entry.id !== id)
+    const prompt = this.outgoing.get(id)
+    this.outgoing.delete(id)
+    if (prompt) this.unsent = [...this.unsent, prompt]
+  }
   note(text: string) {
     this.append({ type: 'ccg_notice', text })
   }
@@ -1688,6 +1721,7 @@ class Workspace {
     connections.delete(generation)
     this.generation = ++sequence
     this.outgoing.clear()
+    this.sentNotes.clear()
     this.finishSteers()
     this.queuedInputs.clear()
     this.pendingImageNames.clear()
@@ -1722,8 +1756,8 @@ class Workspace {
     }
     this.busy = false
     this.retryEvent = null
-    this.stopping = false
-    this.approvals = []
+    this.interruptRequest = undefined
+    this.mainApprovals = []
     for (const p of this.pending.values()) {
       clearTimeout(p.timer)
       p.reject(t('会话已断开', 'Session closed'))
@@ -1882,21 +1916,20 @@ class Workspace {
       if (generation === this.generation && seq === this.prefSeq) this.initialSettings = false
     }
   }
-  async refreshContext(full = false) {
-    const generation = this.generation,
-      seq = ++this.contextSeq
+  private cliAtLeast(patch: number) {
     const version = String(this.caps.claude_code_version || '')
       .split('.')
       .map(Number)
-    // Older CLIs ignore detail. Only the local summary is safe to request in the background.
-    if (
-      !full &&
-      !(
-        version[0] > 2 ||
-        (version[0] === 2 && (version[1] > 1 || (version[1] === 1 && version[2] >= 352)))
-      )
+    return (
+      version[0] > 2 ||
+      (version[0] === 2 && (version[1] > 1 || (version[1] === 1 && version[2] >= patch)))
     )
-      return
+  }
+  async refreshContext(full = false) {
+    const generation = this.generation,
+      seq = ++this.contextSeq
+    // Older CLIs ignore detail. Only the local summary is safe to request in the background.
+    if (!full && !this.cliAtLeast(352)) return
     this.contextBusy = full
     try {
       const r = await this.control(
@@ -2044,6 +2077,78 @@ class Workspace {
     this.agentId = id
     this.side = 'agents'
   }
+  // A non-query append is stored by Claude Code as a non-user source. Drain
+  // only between turns so a stop cannot discard a finished agent's report.
+  private writeSubtaskNotes() {
+    if (!this.pendingNotes.size || this.busy || this.stopping || this.status !== 'ready' || this.fork)
+      return
+    // Older builds may ignore shouldQuery. Never risk starting an unsolicited turn.
+    if (!this.cliAtLeast(358)) return
+    for (const [id, text] of this.pendingNotes) {
+      this.pendingNotes.delete(id)
+      this.sentNotes.add(id)
+      void this.send({
+        ...messageFor({ text, files: [] }, id, this.id),
+        isSynthetic: true,
+        shouldQuery: false,
+      }).catch((error) => {
+        if (this.sentNotes.delete(id)) this.fail(error)
+      })
+    }
+  }
+  private startSubtask(prompt: Prompt) {
+    if (!prompt.text) {
+      this.fail(t('请在 /subtask 后输入任务。', 'Enter a task after /subtask.'))
+      return
+    }
+    if ((this.started && !this.id) || this.fork || this.loading) {
+      this.fail(
+        t(
+          '请等当前会话就绪，再启动子代理。',
+          'Wait for this chat to be ready before starting a subagent.',
+        ),
+      )
+      return
+    }
+    const task = new Subtask(
+      ++sequence,
+      prompt,
+      this.lang,
+      () => this.report('action'),
+      () => {
+        connections.delete(task.generation)
+        this.notifyTab('agents')
+        this.append({
+          type: 'ccg_subtask',
+          id: task.id,
+          text: task.row.title,
+          status: task.row.status,
+          output: task.row.output,
+        })
+        this.flush()
+        if (task.row.status === 'completed' && typeof task.row.output === 'string' && task.row.output) {
+          this.pendingNotes.set(task.id, subtaskNote(task.row.title || '', task.row.output))
+          this.writeSubtaskNotes()
+        }
+        if (task.row.error) this.report('action')
+        else if (task.row.status === 'completed') this.completeIfIdle(String(task.row.output || ''))
+        if (this !== active) this.releaseIdle()
+      },
+    )
+    this.error = ''
+    this.subtasks.set(task.id, task)
+    connections.set(task.generation, task)
+    task.start({
+      cwd: this.cwd,
+      resume: this.started ? this.id : null,
+      model: this.model || null,
+      permission: this.permission,
+      effort: this.selectedEffort() || null,
+      promptKeys: this.status === 'ready' ? (this.connectedPrompts ?? this.promptKeys) : this.promptKeys,
+    })
+    this.draft = { text: '', files: [] }
+    this.publishDraft()
+  }
   clearQuestions() {
     this.unread.delete('question')
     this.sideHistory = []
@@ -2137,6 +2242,11 @@ class Workspace {
       })
       return
     }
+    const subtask = subtaskCommand.exec(prompt.text.trim())
+    if (subtask) {
+      this.startSubtask({ text: prompt.text.trim().slice(subtask[0].length), files: prompt.files })
+      return
+    }
     if (prompt.files.length && /^\/btw(?:\s|$)/i.test(prompt.text.trim())) {
       this.fail(
         t(
@@ -2198,6 +2308,7 @@ class Workspace {
       !this.removing &&
       !this.sidePending &&
       !this.fork &&
+      !this.runningSubtasks &&
       !this.hasTasks() &&
       this.view === 'chat'
     )
@@ -2303,7 +2414,7 @@ class Workspace {
     if (steer) this.pendingSteers.set(uuid, null)
     try {
       await this.send(message)
-      if (generation !== this.generation) return
+      if (generation !== this.generation || this.cancelledSends.has(uuid)) return
       if (replaceId) {
         const index = this.events.findLastIndex((m) => m.type === 'user' && m.uuid === replaceId)
         if (index >= 0) {
@@ -2339,7 +2450,7 @@ class Workspace {
         },
       ]
     } catch (e) {
-      if (generation !== this.generation) return
+      if (generation !== this.generation || this.cancelledSends.has(uuid)) return
       this.title = initialTitle
       this.fail(e)
       if (steer) {
@@ -2351,6 +2462,8 @@ class Workspace {
       }
       if (!replaceId) this.recover([prompt])
       await this.disconnect()
+    } finally {
+      this.cancelledSends.delete(uuid)
     }
   }
   private recover(prompts: Prompt[]) {
@@ -2412,7 +2525,12 @@ class Workspace {
     remember = false,
   ) {
     try {
-      await this.send(respond(req, allow, answers, reason, remember))
+      const response = respond(req, allow, answers, reason, remember)
+      if (req.ccgSubtask) {
+        await this.subtasks.get(req.ccgSubtask)?.reply(req, response)
+        return
+      }
+      await this.send(response)
       const { tool_name, tool_use_id } = req.request
       if (tool_use_id && (!allow || timedTool(tool_name))) {
         // Declined calls stop immediately, including edits that have no timer.
@@ -2421,33 +2539,93 @@ class Workspace {
         this.append(decision)
         this.flush()
       }
-      this.approvals = this.approvals.filter((q) => q.request_id !== req.request_id)
+      this.mainApprovals = this.mainApprovals.filter((q) => q.request_id !== req.request_id)
     } catch (e) {
       this.fail(e)
     }
   }
+  private async forceStop() {
+    for (const id of this.pendingSteers.keys()) this.cancelSteer(id)
+    await this.disconnect()
+    this.interrupted(t('进程已终止。', 'Process stopped.'))
+  }
+  async insertSteer(id: string) {
+    if (!this.busy || this.interruptRequest || !this.pendingSteers.has(id)) return
+    await this.requestInterrupt(id)
+  }
   async interrupt() {
-    if (this.status === 'starting' || this.stopping) {
-      this.outgoing.clear()
-      await this.disconnect()
-      this.interrupted(t('进程已终止。', 'Process stopped.'))
-      return
-    }
+    if (this.status === 'starting' || this.interruptRequest) return this.forceStop()
     if (!this.busy) return
-    this.stopping = true
+    // An older CLI resumes its queue on a plain interrupt. Close just this
+    // connection when it cannot cancel queued prompts atomically.
+    if (this.pendingSteers.size && !this.meta?.capabilities?.includes('interrupt_cancel_queued_v1'))
+      return this.forceStop()
+    this.mainApprovals = []
+    await this.requestInterrupt()
+  }
+  private async requestInterrupt(insert?: string) {
+    const cancel = !insert && this.pendingSteers.size > 0
+    const request = { insert }
+    this.interruptRequest = request
     const generation = this.generation
-    this.approvals = []
     try {
-      await this.control({ subtype: 'interrupt' })
+      const receipt = await this.control({
+        subtype: 'interrupt',
+        ...(cancel && { cancel_queued: true }),
+        ...(insert && { send_now: true, message_uuid: insert }),
+      })
+      if (generation !== this.generation) return
+      if (
+        insert &&
+        this.interruptRequest === request &&
+        receipt?.send_now &&
+        receipt.send_now !== 'stopped'
+      )
+        this.interruptRequest = undefined
+      if (cancel) {
+        for (const id of receipt?.cancelled ?? []) this.cancelSteer(id)
+        if (this.stopping && receipt?.still_queued?.some((id: string) => this.pendingSteers.has(id)))
+          await this.forceStop()
+      }
     } catch (e) {
-      if (this.busy && this.stopping && generation === this.generation) {
-        this.stopping = false
+      if (this.busy && this.interruptRequest === request && generation === this.generation) {
+        if (cancel && this.pendingSteers.size) return this.forceStop()
+        this.interruptRequest = undefined
         this.fail(e)
       }
     }
   }
   consume(m: any) {
     const main = mainTurnEvent(m)
+    // Claude emits a synthetic user marker before the interrupted result.
+    // Keep tool receipts, but never paint a stop notice during an insertion.
+    if (
+      main &&
+      this.interruptRequest?.insert &&
+      m.type === 'user' &&
+      isInterruptMarker(this.promptText(m))
+    ) {
+      const content = m.message.content
+      if (!Array.isArray(content) || content.length === 1) return
+      m = {
+        ...m,
+        message: {
+          ...m.message,
+          content: content.filter((b) => b?.type !== 'text' || !isInterruptMarker(b.text)),
+        },
+      }
+    }
+    if (main && m.type === 'result' && this.sentNotes.size) {
+      // Appends also get a zero-turn result. It must not finish a concurrent
+      // prompt, change its retry state, drain the queue or signal completion.
+      const ids: string[] = m.user_message_uuids ?? [m.user_message_uuid]
+      const notesOnly = ids.length > 0 && ids.every((id) => this.sentNotes.has(id))
+      for (const id of ids) this.sentNotes.delete(id)
+      if (notesOnly) {
+        if (turnFailed(m)) this.fail(failureDetail(m) || failureLabel(m.subtype, this.lang))
+        return
+      }
+    }
     if (m.type === 'active_goal') {
       if (main) this.append(m)
       return
@@ -2456,6 +2634,7 @@ class Workspace {
       const id = m.command_uuid
       if (!main || !this.outgoing.has(id)) return
       if (m.state === 'queued') this.queuedInputs.add(id)
+      else if (m.state === 'cancelled') this.cancelSteer(id)
       else if (this.startSteer(id)) this.flush()
       return
     }
@@ -2504,6 +2683,7 @@ class Workspace {
         // The model catalogue default may differ from this project's applied model.
         this.initialSettings = true
         this.status = 'ready'
+        this.writeSubtaskNotes()
         this.actualModel = this.models.find((m) => m.value === 'default')?.resolvedModel || ''
         void this.syncSettings()
         if (this.view === 'history') this.recordLandingVersion()
@@ -2523,7 +2703,7 @@ class Workspace {
     }
     if (m.type === 'control_request') {
       if (m.request?.subtype === 'can_use_tool') {
-        this.approvals = [...this.approvals, m]
+        this.mainApprovals = [...this.mainApprovals, m]
         this.report('action')
       } else {
         void this.send({
@@ -2535,7 +2715,7 @@ class Workspace {
       return
     }
     if (m.type === 'control_cancel_request') {
-      this.approvals = this.approvals.filter((q) => q.request_id !== m.request_id)
+      this.mainApprovals = this.mainApprovals.filter((q) => q.request_id !== m.request_id)
       if (!this.approvals.length && this.notice !== 'done') this.acknowledge()
       return
     }
@@ -2576,7 +2756,8 @@ class Workspace {
         this.ensureConnected()
         return
       }
-      const interrupted = !this.stopping && (this.running || this.connectingSend)
+      const interrupted =
+        !this.stopping && (this.busy || this.sidePending || this.hasTasks() || this.connectingSend)
       const sideOnly = this.sidePending && !this.busy && !this.connectingSend && !this.hasTasks()
       this.finishSteers()
       if (this.stopping) this.interrupted()
@@ -2675,14 +2856,35 @@ class Workspace {
       // autonomous turn. Only its own prompts can become editable or retryable.
       const id = this.checkpoints.at(-1)?.id
       const prompt = id && this.outgoing.get(id)
-      const answered = takeAnswered(this.outgoing, m)
+      const insert = this.interruptRequest?.insert
+      const answered = takeAnswered(this.outgoing, m, insert ? this.pendingSteers : undefined)
       for (const id of this.pendingSteers.keys()) if (!this.outgoing.has(id)) this.startSteer(id)
       for (const id of this.queuedInputs) if (!this.outgoing.has(id)) this.queuedInputs.delete(id)
       const wasBusy = this.busy
       const stopped = this.stopping
       const failed = turnFailed(m)
       this.busy = this.outgoing.size > 0
-      this.stopping = false
+      this.interruptRequest = undefined
+      if (insert && this.outgoing.has(insert)) {
+        // Close the old stream, not the conversation. The CLI reports this
+        // boundary as an error with zero usage, even after streaming tokens.
+        // Batch it with the upcoming "started" so the status moves only once.
+        const boundary = {
+          type: 'result',
+          ccgContinues: true,
+          timestamp: m.timestamp ?? new Date().toISOString(),
+        }
+        this.append(boundary)
+        const now = Date.now()
+        this.progress.consume(boundary, now)
+        this.progress.heartbeat(now)
+        this.activity = ''
+        this.interimReply = false
+        this.mainApprovals = []
+        this.identifySession(m.session_id)
+        return
+      }
+      this.writeSubtaskNotes()
       // A shell can detach in the same batch as this result. Index its
       // tool receipt before deciding whether the response is final.
       if (this.buf.some((event) => event.type === 'user') && this.hasTasks()) this.flush()
@@ -2710,7 +2912,7 @@ class Workspace {
       void this.syncSettings()
       void this.refreshContext()
       this.activity = ''
-      this.approvals = []
+      this.mainApprovals = []
       if (failed && !stopped && id && prompt && answered.includes(prompt)) {
         this.failedPrompt = { id, prompt }
       } else if (wasBusy || !failed) this.failedPrompt = null
@@ -2776,15 +2978,7 @@ class Workspace {
     }
   }
   private canRewind() {
-    if (
-      this.removing ||
-      this.busy ||
-      this.sidePending ||
-      this.rewindPending ||
-      this.hasTasks() ||
-      this.fork ||
-      this.queue.length
-    ) {
+    if (this.removing || this.running || this.rewindPending || this.fork || this.queue.length) {
       this.fail(t('请先结束正在运行的任务，再回退。', 'Finish running tasks before rewinding.'))
       return false
     }

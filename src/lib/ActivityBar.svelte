@@ -92,7 +92,7 @@
   }
 
   function metrics(item: Activity) {
-    if (item.target) return app.tasks[item.target]
+    if (item.target) return app.tasks[item.target] ?? app.subtasks.get(item.target)?.row
     if (item.category === 'question') return { started: app.sideStarted }
     if (item.checklistId) return app.checklist.find((i) => i.id === item.checklistId)
   }

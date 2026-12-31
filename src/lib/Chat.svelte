@@ -71,7 +71,7 @@
   const reply = createReplyStatus()
   // Only resize for swaps between composer and approval. Avoid
   // replaying an animation on each keystroke or question selection.
-  const approvalId = $derived(Approval && app.approvals[0]?.request_id)
+  const approvalId = $derived(Approval && app.approvals[0])
   let resizing: Animation | undefined
   $effect.pre(() => {
     void approvalId
@@ -139,12 +139,13 @@
     edges()
     document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
   }
-  function editQueued(i: number) {
-    const q = app.queue[i]
-    const rest = app.queue.filter((_, j) => j !== i)
+  const shelves = ['unsent', 'queue'] as const
+  function editQueued(list: (typeof shelves)[number], i: number) {
+    const q = app[list][i]
+    const rest = app[list].filter((_, j) => j !== i)
     if (app.draft.text || app.draft.files.length) rest.unshift($state.snapshot(app.draft))
     app.draft = q
-    app.queue = rest
+    app[list] = rest
   }
 </script>
 
@@ -211,7 +212,7 @@
   <div bind:this={feed} class="scroll" class:pinned class:fadedBottom onscroll={edges}>
     <div class="content" bind:this={content}>
       <!-- Replacing the first prompt can temporarily leave a started chat empty. -->
-      {#if app.started || app.events.length > 0}
+      {#if app.started || app.events.length > 0 || app.subtasks.size}
         <div class="thread">
           {#await getTimeline() then component}{@const Timeline = component.default}<Timeline
               cwd={app.cwd}
@@ -235,6 +236,8 @@
               editing={app.editing?.id}
               events={app.events}
               waitingSteers={app.waitingSteers}
+              onagent={(id) => app.openAgent(id)}
+              oninsert={app.busy && !app.stopping ? (id) => void app.insertSteer(id) : undefined}
               queuedInputs={app.queuedInputs}
               runningCommands={app.runningCommands}
               lang={app.lang}
@@ -261,20 +264,23 @@
         >
           <ArrowDown size={16} />
         </button>{/if}
-      {#if app.queue.length}
+      {#if app.unsent.length || app.queue.length}
         <div class="queue-slot" transition:disclose>
           <div class="queue">
-            {#each app.queue as p, i (p)}<div class="row" transition:disclose>
-                <button class="edit" onclick={() => editQueued(i)}>
-                  <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
-                </button><button
-                  class="icon"
-                  aria-label={t('移除', 'Remove')}
-                  onclick={() => (app.queue = app.queue.filter((_, j) => i !== j))}
-                >
-                  <X size={14} />
-                </button>
-              </div>{/each}
+            {#each shelves as source}
+              {#each app[source] as p, i (p)}<div class="row" transition:disclose>
+                  <button class="edit" onclick={() => editQueued(source, i)}>
+                    {#if source === 'unsent'}<small>{t('未发送', 'Unsent')}</small>{/if}
+                    <span class="ellipsis">{promptLabel(p.text, p.files) || p.files[0]?.name}</span>
+                  </button><button
+                    class="icon"
+                    aria-label={t('移除', 'Remove')}
+                    onclick={() => (app[source] = app[source].filter((_, j) => i !== j))}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>{/each}
+            {/each}
           </div>
         </div>
       {/if}
@@ -285,7 +291,16 @@
       {:else if awaitingApproval && approvalError}
         <div class="input-slot" transition:dockSwap>
           <p>{approvalError}</p>
-          <button class="secondary" onclick={() => app.interrupt()}>{t('中断', 'Interrupt')}</button>
+          <button
+            class="secondary"
+            onclick={() => {
+              const child = app.subtasks.get(app.approvals[0]?.ccgSubtask)
+              if (child) child.stop()
+              else void app.interrupt()
+            }}
+          >
+            {t('中断', 'Interrupt')}
+          </button>
         </div>
       {:else}
         <div class="input-slot" transition:dockSwap><Composer oncancel={cancelEdit} /></div>
@@ -489,10 +504,15 @@
     color: var(--ink);
   }
   .edit {
+    gap: 8px;
     min-width: 0;
     flex: 1;
     justify-content: start;
     padding: 5px 5px 5px 15px;
+  }
+  .edit small {
+    flex: none;
+    color: var(--muted);
   }
   .jump {
     position: absolute;

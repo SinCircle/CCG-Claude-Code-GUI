@@ -45,7 +45,7 @@ function windowNotice(unread: WindowTab[], lang: Lang) {
   const zh = lang === 'zh'
   const names = unread.slice(0, 2).map((tab) => {
     const topic = noticeTopic(tab.title, tab.cwd, unread.length === 1 ? 48 : 18)
-    return (needsAction(tab) ? '! ' : '✓ ') + (topic || (zh ? '新会话' : 'New chat'))
+    return (needsAction(tab) ? '! ' : '✅ ') + (topic || (zh ? '新会话' : 'New chat'))
   })
   if (unread.length === 1 && needsAction(unread[0]))
     return names[0] + (zh ? ' · 需要操作' : ' · Needs attention')

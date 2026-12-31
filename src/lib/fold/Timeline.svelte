@@ -6,7 +6,7 @@
   import ImageStrip from '../ImageStrip.svelte'
   import References from '../References.svelte'
   import { tick, untrack, type Snippet } from 'svelte'
-  import { ChevronDown, Pencil } from 'lucide-svelte'
+  import { ArrowLeftToLine, ChevronDown, ChevronRight, Pencil, UsersRound } from 'lucide-svelte'
   import FailureNotice from './FailureNotice.svelte'
   import type { Job } from '../jobs'
   import Activity from './Activity.svelte'
@@ -41,6 +41,8 @@
     oninspect,
     onsession,
     onedit,
+    oninsert,
+    onagent,
     onretry,
     retryDisabled = false,
     editing,
@@ -62,15 +64,17 @@
     oninspect?: () => void
     onsession?: (id: string) => void
     onedit?: (uuid: string) => void
+    oninsert?: (uuid: string) => void
+    onagent?: (id: string) => void
     onretry?: () => void
     retryDisabled?: boolean
     editing?: string
     footer?: Snippet<[goal: string]>
   } = $props()
   const feed = new Feed(untrack(() => embedded))
-  const { rows, goal } = $derived.by(() => {
+  const { rows, goal, subtaskResults } = $derived.by(() => {
     const rows = feed.display(events, busy)
-    return { rows, goal: feed.goal }
+    return { rows, goal: feed.goal, subtaskResults: feed.subtaskResults }
   })
   const commands = $derived.by(() => {
     if (!runningCommands.length) return
@@ -132,7 +136,7 @@
   // One keyed list keeps the same bubble, selection and attachment nodes
   // when the CLI starts a steer and the status moves to the other side.
   const waiting = $derived(waitingSteers.length ? new Feed().update(waitingSteers) : [])
-  const entries = $derived([...displayed, null, ...waiting])
+  const entries = $derived([...displayed, ...(editing ? [] : subtaskResults), null, ...waiting])
   // Only measure the queue at the receipt boundary, never on token deltas.
   $effect.pre(() => {
     const next = waitingSteers
@@ -140,14 +144,22 @@
     const finish = trackSteers(root, next)
     if (finish) void tick().then(finish)
   })
-  // Only animate rows that actually disappear into a closed disclosure.
-  const folded = $derived.by(() => {
-    const keys = new Set<number>()
-    for (const row of displayed) {
-      if (row.kind === 'process' && !opened.has(row.key))
-        for (const detail of row.rows) keys.add(detail.key)
-    }
-    return keys
+  // Global outros can finish after a session switch. Capture the projection
+  // now and only compute fold targets if a row actually leaves this lane.
+  $effect.pre(() => {
+    if (!root || embedded) return
+    const snapshot = displayed
+    const expanded = opened
+    let keys: Set<number> | undefined
+    foldTargets(root, () => {
+      if (keys) return keys
+      keys = new Set()
+      for (const row of snapshot) {
+        if (row.kind === 'process' && !expanded.has(row.key))
+          for (const detail of row.rows) keys.add(detail.key)
+      }
+      return keys
+    })
   })
   // Switching back to a busy chat mounts an existing reply. Only a new row
   // or its next copy-on-write update is incoming prose.
@@ -231,7 +243,36 @@
       toggle={() => toggle(row.key)}
     />
   {:else if row.kind === 'notice'}
-    {#if row.error}
+    {#if row.subtask}
+      {@const task = row.subtask}
+      {@const status =
+        task.status === 'stopped'
+          ? zh
+            ? '子代理已停止'
+            : 'Subagent stopped'
+          : task.status === 'failed'
+            ? zh
+              ? '子代理失败'
+              : 'Subagent failed'
+            : zh
+              ? '子代理'
+              : 'Subagent'}
+      <button
+        class="subtask"
+        data-message={row.key}
+        disabled={!task.id || !onagent}
+        onclick={() => task.id && onagent?.(task.id)}
+      >
+        <UsersRound size={15} />
+        <span class="ellipsis">{status} · {row.text}</span>
+        {#if task.id && onagent}<ChevronRight size={14} />{/if}
+      </button>
+      {#if task.output}
+        <div class="subtask-result" class:error={task.status === 'failed'}>
+          <Markdown text={task.output} {lang} {cwd} />
+        </div>
+      {/if}
+    {:else if row.error}
       {@const retry = row === rows.at(-1) && !editing && !busy ? onretry : undefined}
       <FailureNotice
         rowKey={row.key}
@@ -252,9 +293,10 @@
   {:else}
     {@const userText =
       row.kind === 'user' ? mentions(row.text, true, row.images?.length, row.imageNames) : undefined}
+    {@const waitingId = row.kind === 'user' && row.steer && waiting.includes(row) ? row.uuid : undefined}
     <article
       data-message={row.key}
-      data-waiting={row.kind === 'user' && row.steer && waiting.includes(row) ? row.uuid : undefined}
+      data-waiting={waitingId}
       class:user={row.kind === 'user'}
       class:error={row.error}
       out:foldTurn|global={row.key}
@@ -274,9 +316,23 @@
       {:else}
         <Markdown text={row.text} {lang} {cwd} streaming={row === liveReply && row !== initialTail} />
       {/if}
-      {#if row.text || (onedit && row.kind === 'user' && row.uuid)}
+      {#if row.text || (onedit && row.kind === 'user' && row.uuid) || (waitingId && oninsert)}
         <div class="actions">
-          {#if onedit && row.kind === 'user' && row.uuid && !busy && !editing}
+          {#if waitingId && oninsert}
+            {@const label = zh ? '立即插入' : 'Insert now'}
+            <button
+              class="insert"
+              aria-label={label}
+              title={waiting.length > 1
+                ? zh
+                  ? '立即插入所有等待中的消息'
+                  : 'Insert all waiting messages now'
+                : label}
+              onclick={() => oninsert?.(waitingId)}
+            >
+              <ArrowLeftToLine size={15} />
+            </button>
+          {:else if onedit && row.kind === 'user' && row.uuid && !busy && !editing}
             <button
               class="edit-message"
               aria-label={zh ? '编辑消息' : 'Edit message'}
@@ -297,7 +353,7 @@
   {/if}
 {/snippet}
 
-<div class="timeline" bind:this={root} class:embedded use:foldTargets={() => folded}>
+<div class="timeline" bind:this={root} class:embedded>
   {#if start}
     <button type="button" class="earlier" onclick={showEarlier}>
       {zh ? '加载更早的消息' : 'Show earlier messages'}
@@ -489,6 +545,8 @@
     user-select: text;
   }
   .user {
+    --action-size: 26px;
+    --action-gap: 1px;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -501,6 +559,20 @@
   .user + .user {
     margin-top: calc(8px - var(--turn-gap));
   }
+  /* Keep the article's hit area and the copy button still. The message
+     slides one slot, including any attachments, without rewrapping. */
+  .user:has(.insert):has(.prompt) {
+    --insert-offset: calc(-1 * (var(--action-size) + var(--action-gap)));
+  }
+  .user:hover,
+  .user:has(.actions :global(:focus-visible)) {
+    --message-offset: var(--insert-offset, none);
+    --reveal-delay: 50ms;
+  }
+  .user > :global(.strip) {
+    translate: var(--message-offset, none);
+    transition: translate 180ms var(--ease-out);
+  }
   .prompt {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
@@ -510,7 +582,9 @@
     padding: 10px 16px;
     max-width: 100%;
     box-sizing: border-box;
+    translate: var(--message-offset, none);
     transition:
+      translate 180ms var(--ease-out),
       opacity 130ms var(--ease-out),
       box-shadow 130ms var(--ease-out);
   }
@@ -551,7 +625,7 @@
     left: 100%;
     padding: 0 0 0 4px;
     display: flex;
-    gap: 1px;
+    gap: var(--action-gap);
   }
   .user .actions:has(.edit-message) {
     /* Wrap the controls in the available gutter without moving the bubble. */
@@ -561,9 +635,28 @@
     top: min(30px, 50%);
     transform: translateY(-50%);
   }
+  .user .actions:has(.insert) {
+    left: calc(100% + var(--insert-offset, 0px));
+    width: max-content;
+    /* Don't catch a click on the text while the button is still hidden. */
+    transition:
+      opacity 90ms var(--ease-out),
+      pointer-events 0s allow-discrete;
+    transition-delay: var(--reveal-delay, 0s);
+  }
+  @media (hover: none) {
+    .user {
+      --message-offset: var(--insert-offset, none);
+    }
+    .user .actions:has(.insert) {
+      pointer-events: auto;
+      opacity: 1;
+    }
+  }
+  .insert,
   .edit-message {
-    width: 26px;
-    height: 26px;
+    width: var(--action-size);
+    height: var(--action-size);
     color: var(--muted);
     border-radius: 6px;
   }
@@ -578,6 +671,24 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
+  }
+  .subtask {
+    align-self: flex-start;
+    max-width: 100%;
+    color: var(--muted);
+    font: var(--fold-font);
+    gap: 7px;
+  }
+  .subtask:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+  .subtask:enabled:hover {
+    color: var(--ink);
+  }
+  .subtask-result {
+    margin-top: calc(7px - var(--turn-gap));
+    min-width: 0;
   }
   .error {
     color: var(--red);

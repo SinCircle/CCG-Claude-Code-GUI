@@ -1,0 +1,167 @@
+// The installed CLI runs against the disposable loopback model and project.
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { desktopSmoke } from './desktop-smoke.mjs'
+
+await desktopSmoke(async ({ page, screenshot, cwd }) => {
+  const input = page.locator('.composer textarea')
+  const stop = page.locator('.bar button.send')
+  const waiting = page.locator('.timeline [data-waiting] .prompt[aria-busy=true]')
+  const thread = page.locator('.thread')
+  const users = thread.locator('article.user')
+  const shelf = page.locator('.queue .row')
+  async function send(text) {
+    await input.fill(text)
+    await input.press('Enter')
+  }
+  async function hold(suffix = '') {
+    await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
+    await send('CCG_STEER_HOLD' + suffix)
+    await thread
+      .locator('.prose')
+      .filter({ hasText: 'Waiting for steering input' })
+      .last()
+      .waitFor({ timeout: 25000 })
+  }
+  await hold()
+  await send('CCG_STEER_CANCEL A')
+  await send('CCG_STEER_CANCEL B')
+  await waiting.nth(1).waitFor()
+  await input.fill('Leave this draft alone')
+  await stop.click()
+  await shelf.nth(1).waitFor()
+  await waiting.first().waitFor({ state: 'detached' })
+  await thread
+    .locator('.notice')
+    .filter({ hasText: /已中断|Interrupted/ })
+    .waitFor()
+  assert.equal(await users.count(), 1)
+  assert.equal(await input.inputValue(), 'Leave this draft alone')
+  await send('CCG_AFTER_STOP')
+  await thread.getByText('Independent request').waitFor()
+  assert.equal(await shelf.count(), 2)
+  assert.equal(existsSync(join(cwd, 'cancelled-delivered')), false)
+  await screenshot('steer-actions/unsent')
+  console.log('Stop cancelled both, draft untouched, no automatic resend')
+  await page.keyboard.press('Control+n')
+  await hold('_INSERT')
+  await send('CCG_STEER_NOW')
+  await waiting.hover()
+  const insert = thread.locator('.insert')
+  await insert.hover()
+  await screenshot('steer-actions/insert')
+  // A final screenshot misses a transient Stopping label and the extra
+  // row that used to push the bubble down during the CLI handoff.
+  await waiting.evaluate((bubble) => {
+    const lane = bubble.closest('.timeline')
+    const top = bubble.getBoundingClientRect().top
+    const issues = new Set()
+    const observer = new MutationObserver(() => {
+      if (/正在停止|已中断|Stopping|Interrupted/.test(lane.textContent)) issues.add('stop notice')
+      if (!bubble.isConnected) issues.add('remounted bubble')
+      if (bubble.closest('[data-waiting]') && bubble.getBoundingClientRect().top > top + 12)
+        issues.add('extra line')
+    })
+    observer.observe(lane, { childList: true, characterData: true, subtree: true })
+    window.finishInsert = () => {
+      observer.disconnect()
+      return [...issues]
+    }
+  })
+  await insert.click()
+  await thread.getByText('Received waiting messages').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.finishInsert()), [])
+  assert.equal(await waiting.count(), 0)
+  assert.equal(await insert.count(), 0)
+  assert.equal(await users.count(), 2)
+  await page.reload()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
+  await page.keyboard.press('Control+k')
+  await page
+    .locator('.history .session .main')
+    .filter({ hasText: 'CCG_STEER_HOLD_INSERT' })
+    .first()
+    .click()
+  await thread.getByText('Received waiting messages').waitFor()
+  assert.equal(await users.count(), 2)
+  assert.doesNotMatch(await thread.innerText(), /已中断|Interrupted/)
+  console.log('Insert now kept a continuous turn and no stop notice, including after reload')
+
+  await page.keyboard.press('Control+n')
+  await hold('_PARENT')
+  await input.fill('/subtask')
+  await page.locator('.hint.selected').filter({ hasText: '/subtask' }).waitFor()
+  await input.press('Enter')
+  assert.equal(await input.inputValue(), '/subtask ')
+  await send('/subtask CCG_SUBTASK_CHECK')
+  const agents = page.locator('[data-category="agents"]')
+  await agents.click()
+  await page
+    .locator('.activity-details')
+    .getByText('CCG_SUBTASK_CHECK', { exact: false })
+    .first()
+    .click()
+  await page
+    .locator('.agents .answer')
+    .filter({ hasText: 'Inherited parent context' })
+    .waitFor({ timeout: 20000 })
+  await thread.locator('.subtask-result').filter({ hasText: 'Inherited parent context' }).waitFor()
+  assert.equal(await thread.locator('.status.reporting').count(), 1)
+  assert.equal(await users.count(), 1)
+  assert.equal(await waiting.count(), 0)
+  assert.equal(await input.inputValue(), '')
+  await screenshot('steer-actions/child')
+  await stop.click()
+  await page.locator('.bar button.continue').waitFor()
+  await thread.locator('.subtask').click()
+  await page
+    .locator('.agents .meta')
+    .getByRole('button', { name: /Quote result|引用结果/ })
+    .click()
+  await page.waitForFunction(() => document.querySelector('.composer textarea').value.length > 0)
+  assert.equal(await users.count(), 1)
+  await send('CCG_PARENT_FOLLOWUP')
+  await thread.getByText('Parent saw one report').waitFor()
+  assert.equal(await users.count(), 2)
+  await page.reload()
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
+  await page.keyboard.press('Control+k')
+  await page
+    .locator('.history .session .main')
+    .filter({ hasText: 'CCG_STEER_HOLD_PARENT' })
+    .first()
+    .click()
+  await thread.locator('.subtask-result').filter({ hasText: 'Inherited parent context' }).waitFor()
+  assert.equal(await users.count(), 2)
+  assert.doesNotMatch(await thread.innerText(), /NON-USER SOURCE|CCG \/subtask result:/)
+  console.log(
+    'Manual fork inherited context during a turn, returned a result, and kept the parent independent',
+  )
+  await page.keyboard.press('Control+n')
+  await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
+  await send('/subtask CCG_STEER_HOLD_CHILD')
+  await agents.click()
+  await page.locator('.activity-details [data-side=agents]').first().click()
+  await page.locator('.agents .trigger.stop').click()
+  await page.locator('.agents .confirm .danger-text').click()
+  await thread
+    .locator('.subtask')
+    .filter({ hasText: /已停止|stopped/ })
+    .waitFor()
+  await agents.waitFor({ state: 'detached' })
+  assert.equal(await users.count(), 0)
+  await send('CCG_AFTER_STOP')
+  await thread.getByText('Independent request').waitFor()
+  console.log('Stopped an independent first-message subtask without closing the chat')
+  await send('/subtask CCG_CHILD_PERMISSION')
+  await page.locator('.origin').filter({ hasText: 'CCG_CHILD_PERMISSION' }).waitFor({ timeout: 20000 })
+  await page.locator('button.decline').click()
+  await thread.locator('.subtask-result').filter({ hasText: 'Child write denied' }).waitFor()
+  assert.equal(existsSync(join(cwd, 'subtask-permission.txt')), false)
+  assert.equal(await users.count(), 1)
+  assert.equal(await thread.locator('.summary').count(), 0)
+  console.log(
+    'The parent displayed and routed a child permission request without leaking child tool calls',
+  )
+})

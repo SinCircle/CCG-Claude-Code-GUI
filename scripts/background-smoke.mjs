@@ -17,7 +17,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const close = page.locator('header .sys .close')
   const history = page.locator('.history')
   const dots = history.locator('.session .unread-dot')
-  const complete = (name) => '✓ ' + name
+  const complete = (name) => '✅ ' + name
   const start = await page.evaluate(() => performance.timeOrigin)
   const native = (key) =>
     page.evaluate(
@@ -288,7 +288,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   const waitingTitle = 'CCG_TEST 请创建一个示例文件。'
   const waiting = await background(waitingTitle)
   await waiting.locator('.state.attention svg').waitFor()
-  await checkStatus('! ' + waitingTitle.slice(0, 17) + '… · ✓ ' + parkedTitle.slice(0, 17) + '…')
+  await checkStatus('! ' + waitingTitle.slice(0, 17) + '… · ✅ ' + parkedTitle.slice(0, 17) + '…')
   assert.equal(await stateX(waiting), right)
   assert.equal((await waiting.locator('.state').innerText()).trim(), '')
   assert.equal(await waiting.locator('.unread-dot').count(), 0, 'Do not duplicate the action icon')

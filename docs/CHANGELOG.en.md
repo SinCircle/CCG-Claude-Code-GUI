@@ -2,6 +2,13 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.80 Manual subagents and follow-up messages
+
+- Type `/subtask` followed by a task to start a subagent in the background while you keep chatting. Open Subagents to check progress or stop it independently. The result appears in the main chat, with the full activity in the subagent view.
+- Stop interrupts the current task and marks pending follow-ups as Unsent. You can edit them without losing your draft. Unsent messages stay in the current window and never resend automatically.
+- Hover over a pending message to slide it left and reveal Insert now and Copy. Insert now brings all waiting messages into the conversation in order. The timer keeps running and no interruption notice appears.
+- Completed chats now show a more prominent ✅ before the chat name in the Windows taskbar.
+
 ## 0.4.79 Sidebars, chat branches and time spent
 
 - History and Settings share a width. Drag either divider to resize or double-click to reset. Search results keep their own width.

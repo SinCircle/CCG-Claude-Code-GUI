@@ -18,6 +18,7 @@
   import { toolName, writeTool } from './fold/detail'
 
   let { req }: { req: any } = $props()
+  const subtask = $derived(app.subtasks.get(req.ccgSubtask))
   const r = $derived(req.request)
   const name: string = $derived(r.tool_name)
   const input = $derived(r.input ?? {})
@@ -97,9 +98,10 @@
     if (plainEscape(e) && mainShortcut(e)) {
       e.preventDefault()
       void decide(false)
-    } else if (app.busy && !app.stopping && interruptKey(e) && mainShortcut(e)) {
+    } else if ((subtask || (app.busy && !app.stopping)) && interruptKey(e) && mainShortcut(e)) {
       e.preventDefault()
-      void app.interrupt()
+      if (subtask) subtask.stop()
+      else void app.interrupt()
     }
   }
 </script>
@@ -118,6 +120,11 @@
     {#if !questions.length && !workflow && !mcp}<code>{name}</code>{/if}
   </div>
   <div class="body">
+    {#if subtask}
+      <button class="origin ellipsis" onclick={() => app.openAgent(subtask.id)}>
+        {t('子代理', 'Subagent')} · {subtask.row.title}
+      </button>
+    {/if}
     {#each questions as q, i}
       <div class="question">
         <div class="prompt">
@@ -213,6 +220,16 @@
 </section>
 
 <style>
+  .origin {
+    display: block;
+    max-width: 100%;
+    color: var(--muted);
+    font: var(--fold-font);
+    margin-bottom: 8px;
+  }
+  .origin:hover {
+    color: var(--ink);
+  }
   section {
     display: flex;
     flex-direction: column;

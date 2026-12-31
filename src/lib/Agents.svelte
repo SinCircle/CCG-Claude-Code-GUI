@@ -14,6 +14,7 @@
   } from './agents'
   import { ui, desktop, t } from './session.svelte'
   import { agentActivity, agentName } from './activity'
+  import { currentComposer, dropInto } from './composerDrop'
   const app = $derived(ui.app)
   import { basename, modelName } from './claude'
   import TaskMetrics from './TaskMetrics.svelte'
@@ -284,6 +285,8 @@
   }
   async function stop(row: AgentView) {
     const id = row.taskId
+    const subtask = app.subtasks.get(row.key)
+    if (subtask) return subtask.stop()
     if (!id || app.status !== 'ready' || !app.tasks[id] || stopping) return
     stopping = id
     try {
@@ -313,7 +316,9 @@
   {#if selected}
     {@const row = selected}
     {@const stopAllowed =
-      row.taskId && app.status === 'ready' && (row.status === 'running' || row.status === 'paused')}
+      row.taskId &&
+      (app.subtasks.has(row.key) || app.status === 'ready') &&
+      (row.status === 'running' || row.status === 'paused')}
     {@const showDetails = detailsFor === row.key}
     {@const showActivity = activityFor === row.key}
     {@const extra = info(row)}
@@ -340,6 +345,17 @@
           <RunIcon state={row.status} label={status(row)} />
           {#if roleLabel}<span class="role ellipsis" title={roleLabel}>{roleLabel}</span>{/if}
           <TaskMetrics task={row} />
+          {#if answer && !row.error && app.subtasks.has(row.key) && !app.waitingForInput}
+            <button
+              class="side-row"
+              onclick={() => {
+                const node = currentComposer()
+                if (node) dropInto(node, { source: name(row), text: answer })
+              }}
+            >
+              {t('引用结果', 'Quote result')}
+            </button>
+          {/if}
           {#if prompt || extra || parent}
             <button
               class="info side-row"
