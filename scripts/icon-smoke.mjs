@@ -67,7 +67,7 @@ try {
   svg{stroke-width:1.6}
   ${css}
   </style><main><header><h1>工具图标</h1><small>CCG &nbsp;·&nbsp; 16 px</small></header><section>${tiles}</section></main></html>`
-  const samples = ['Bash', 'PowerShell', 'WebSearch', 'EnterPlanMode'].map((name) => {
+  const samples = ['Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'EnterPlanMode'].map((name) => {
     const svg = icon(name, true)
     return `<tr><th scope="row">${labels.get(name)}</th><td>${svg}</td><td>${svg}</td></tr>`
   })
@@ -219,6 +219,26 @@ try {
     }
     return issues
   })
+  // The arrowhead grows in both directions from the endpoint of the map route.
+  await page.locator('[data-tool="EnterPlanMode"]').evaluate((map) => {
+    const route = map.querySelector('.route')
+    const head = map.querySelector('.north')
+    const animations = map.getAnimations({ subtree: true })
+    let drawing = false
+    let complete = false
+    for (let ms = 0; ms < 1800; ms += 10) {
+      for (const a of animations) a.currentTime = ms
+      const offset = parseFloat(getComputedStyle(route).strokeDashoffset)
+      const style = getComputedStyle(head)
+      const arm = parseFloat(style.strokeDasharray) / 2
+      if (style.transform !== 'none' || Math.abs(arm - parseFloat(style.strokeDashoffset) - 1) > 0.001)
+        throw Error('Plan arrow lost its fixed tip at ' + ms + 'ms')
+      if (offset > 0 && arm > 0) throw Error('Arrowhead appeared ahead of the route')
+      if (offset === 0 && arm > 0 && arm < 1) drawing = true
+      if (offset === 0 && arm === 1) complete = true
+    }
+    if (!drawing || !complete) throw Error('Expected a drawn and then complete plan arrow')
+  })
   // Check the actual interpolated SVG geometry, including the part of the
   // loop where a longitude leaves the visible hemisphere.
   const projection = await page.locator('[data-tool="WebSearch"] .globe').evaluate((grid) => {
@@ -231,25 +251,71 @@ try {
     const [north, south] = coords(grid.previousElementSibling)
     if (!(north[13] < north[1] && south[13] > south[1])) throw Error('Inverted latitude curvature')
     const limb = Math.acos(1 / 4)
+    const positions = []
+    let crossings = 0
+    let onRight = 0
     let maxError = 0
-    for (let ms = 0; ms < 1800; ms += 10) {
-      animation.currentTime = ms
+    for (let ms = 0; ms <= 1800; ms += 10) {
+      // Read the outgoing paths just before CSS resets their identities.
+      animation.currentTime = Math.min(ms, 1799.99)
       const t = ms / 1800
-      const phase = t - (0.2 * Math.sin(2 * Math.PI * t)) / (2 * Math.PI)
+      const phase = 2 * (t - (0.72 * Math.sin(2 * Math.PI * t)) / (2 * Math.PI))
       const arcs = coords(grid)
-      if (arcs.length !== 3) throw Error('Missing meridian')
+      if (arcs.length !== 4) throw Error('Missing meridian')
+      const right = arcs.filter((arc) => arc[12] >= 8).length
+      if (ms > 0) {
+        if (right < onRight) throw Error('Globe reversed at ' + ms + 'ms')
+        crossings += right - onRight
+      }
+      onRight = right
+      // Track the whole grid, since each individual arc slows near the rim.
+      if (ms % 150 === 0) positions.push(arcs.reduce((sum, arc) => sum + arc[12], 0))
       arcs.forEach((arc, i) => {
-        const angle = Math.max(-limb, Math.min(limb, ((i - 1.5 + phase) * Math.PI) / 3))
+        const angle = Math.max(-limb, Math.min(limb, ((i - 2.5 + phase) * Math.PI) / 3))
         // The midpoint of each four-cubic arc is the equator intersection.
         const dx = (6.5 * Math.sqrt(15) * Math.sin(angle)) / (4 - Math.cos(angle))
         maxError = Math.max(maxError, Math.hypot(arc[12] - 8 - dx, arc[13] - 8))
         if (Math.abs(arc[1] + arc[25] - 16) > 0.002) throw Error('Meridian lost polar symmetry')
       })
     }
-    return maxError
+    if (crossings !== 2) throw Error('Expected two meridians per cycle, saw ' + crossings)
+    const travel = positions.slice(1).map((x, i) => x - positions[i])
+    return { maxError, travel }
   })
-  console.log('Globe equator, maximum error (px)', projection)
-  assert.ok(projection < 0.06)
+  console.log('Globe equator, error and travel per 150 ms (px)', projection)
+  const { maxError, travel } = projection
+  assert.ok(maxError < 0.06)
+  assert.ok(travel[0] > 0 && travel[5] > 4 * travel[0], 'Expected a visible change in globe speed')
+  for (let i = 0; i < 6; i++) {
+    if (i) assert.ok(travel[i] > travel[i - 1], 'Repeated acceleration within a turn')
+    assert.ok(Math.abs(travel[i] - travel.at(-1 - i)) < 0.01, 'Uneven globe slowdown')
+  }
+  const checkDownload = () =>
+    page.locator('[data-tool="WebFetch"] .downloads').evaluate((group) => {
+      if (group.childElementCount !== 1) throw Error('Expected a single download arrow')
+      const arrow = group.firstElementChild
+      const [loop] = arrow.getAnimations()
+      const { duration, delay } = loop?.effect.getTiming() ?? { duration: 1, delay: 0 }
+      let previousTip = 0
+      for (let ms = 0; ms < duration; ms += 5) {
+        if (loop) loop.currentTime = ms - delay
+        const { y, height, width } = arrow.getBBox()
+        const length = arrow.getTotalLength()
+        const tail = arrow.getPointAtLength(0)
+        const tip = arrow.getPointAtLength((length + height) / 2)
+        // The vertical shaft spans the height, then two equal diagonals meet at its foot.
+        if (
+          Math.abs(length - height - Math.SQRT2 * width) > 0.01 ||
+          Math.hypot(tail.x - 8, tail.y - y) > 0.01 ||
+          Math.hypot(tip.x - 8, tip.y - y - height) > 0.01 ||
+          tip.y < previousTip ||
+          ((!loop || ms === duration / 2) && (height < 5 || width < 4))
+        )
+          throw Error('Malformed or detached download arrow at ' + ms + 'ms')
+        previousTip = tip.y
+      }
+    })
+  await checkDownload()
   const failed = state.filter(
     (icon) => !icon.motion || icon.geometry < 2 || icon.appearance !== 1 || icon.stroke !== '1px',
   )
@@ -260,6 +326,7 @@ try {
   await page.screenshot({ path: '.qa/icons-dark.png', fullPage: true })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
+  await checkDownload()
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' })
   await page.setContent(
     html.replace(
@@ -268,6 +335,7 @@ try {
     ),
   )
   assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
+  await checkDownload()
 
   // Compare the actual painted silhouettes, including dash gaps and transforms.
   const focus = [
@@ -362,11 +430,7 @@ try {
             mask(document.querySelector('article svg[data-tool="' + name + '"][data-ms="' + ms + '"]'))
           const start = at(0)
           const seams = [1800, 3600, 5400].map((ms) => diff(start, at(ms)))
-          // WebFetch advances one entire chevron every 600 ms. Check its
-          // half-step as well as the seam between successive chevrons.
-          if (name === 'WebFetch' && diff(at(1800), at(2400)) !== 0)
-            throw Error('WebFetch changed spacing between arrows')
-          return { name, seams, motion: diff(at(1800), at(name === 'WebFetch' ? 2100 : 2400)) }
+          return { name, seams, motion: diff(at(1800), at(2400)) }
         })
         const coverage = masks('Retry').map((mask) => {
           const sectors = new Set()
@@ -393,15 +457,8 @@ try {
   const contacts = await sheet(audit, [...labels.keys()], cycle, true)
   console.log('Ink in outer 0.5 CSS px (ms:pixel count)', contacts)
   await audit.close()
-  await page.setViewportSize({ width: 870, height: 490 })
-  const { coverage, difference, loops } = await sheet(page, focus, [
-    ...cycle,
-    1800,
-    2100,
-    2400,
-    3600,
-    5400,
-  ])
+  await page.setViewportSize({ width: 826, height: 490 })
+  const { coverage, difference, loops } = await sheet(page, focus, [...cycle, 1800, 2400, 3600, 5400])
   console.log('Retry ring sectors', coverage, 'Terminal pixel differences', difference)
   assert.ok(
     coverage.every((n) => n >= 16),

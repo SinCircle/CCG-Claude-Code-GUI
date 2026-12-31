@@ -40,8 +40,8 @@ export const parallels = [17 * rad, -17 * rad]
   .join('')
 
 export function meridians(phase: number) {
-  // One revolution of the repeating grid advances by one longitude interval.
-  return [-1.5, -0.5, 0.5]
+  // Two meridians enter from behind the rim while two leave on the right.
+  return [-2.5, -1.5, -0.5, 0.5]
     .map((index) => {
       const lng = Math.min(limb, Math.max(-limb, (index + phase) * step))
       return arc(horizon(lng), (lat) => project(-lat, lng))
@@ -54,9 +54,10 @@ let track: string | undefined
 export function rotation() {
   // Only active search icons need the interpolated paths. Share them across
   // sessions and let the browser handle the in-between frames.
-  return (track ??= Array.from({ length: 9 }, (_, i) => {
-    const t = i / 8
-    const phase = t - (0.2 * Math.sin(2 * Math.PI * t)) / (2 * Math.PI)
-    return '--longitude-' + i + ':path("' + meridians(phase) + '")'
+  return (track ??= Array.from({ length: 17 }, (_, i) => {
+    const t = i / 16
+    // Advance two intervals on a single speed curve, without slowing midway.
+    const phase = t - (0.72 * Math.sin(2 * Math.PI * t)) / (2 * Math.PI)
+    return '--longitude-' + i + ':path("' + meridians(2 * phase) + '")'
   }).join(';'))
 }

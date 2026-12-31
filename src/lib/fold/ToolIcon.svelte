@@ -121,9 +121,7 @@
     <path d="M4 12.5h-.5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H12M1.5 5.5h13" />
     <circle cx="4" cy="3.5" r=".65" fill="currentColor" stroke="none" />
     <g class="downloads">
-      <path class="motion download" d="m5.75 8 2.25 2.25 2.25-2.25" />
-      <path class="motion download second" d="m5.75 8 2.25 2.25 2.25-2.25" />
-      {#if playing}<path class="motion download third" d="m5.75 8 2.25 2.25 2.25-2.25" />{/if}
+      <path class="motion download" d="M8 8V14M5.75 11.75 8 14 10.25 11.75" />
     </g>
   {:else if name === 'Workflow'}
     <rect x="1" y="6" width="4" height="4" rx="1" />
@@ -157,7 +155,7 @@
   {:else if name.endsWith('PlanMode')}
     <path d="m1.5 3.5 4-1.75 5 1.75 4-1.75v10.75l-4 1.75-5-1.75-4 1.75zM5.5 1.75v3.5m5 5.5v3.5" />
     <path class="motion route" pathLength="1" d="M3.5 10.25 6.25 7.5l2.5 1.5 3.5-3.5" />
-    <path class="motion north" d="M9.75 5.5h2.5V8" />
+    <path class="motion north" pathLength="2" d="M9.75 5.5h2.5V8" />
   {:else if name.startsWith('Task') || name === 'TodoWrite'}
     <path d="M5.5 2.5H4Q2.5 2.5 2.5 4v9q0 1.5 1.5 1.5h8q1.5 0 1.5-1.5V4q0-1.5-1.5-1.5h-1.5" />
     <rect x="5.5" y="1.5" width="5" height="3" rx="1" />
@@ -235,12 +233,6 @@
   .downloads {
     clip-path: inset(7px 0 1px) view-box;
   }
-  .download.second {
-    transform: translateY(3.75px);
-  }
-  .download.third {
-    display: none;
-  }
   .sheets {
     clip-path: inset(6.5px 0 3.5px 0) view-box;
   }
@@ -259,13 +251,6 @@
     }
     .playing .rest {
       display: none;
-    }
-    .playing .download.third {
-      display: block;
-      animation-delay: -1.2s;
-    }
-    .playing .download.second {
-      animation-delay: -0.6s;
     }
     .playing .terminal-window {
       display: block;
@@ -348,7 +333,6 @@
     }
     .playing .globe {
       animation-name: longitude;
-      animation-timing-function: cubic-bezier(0.32, 0.31, 0.68, 0.69);
     }
     .playing .branch {
       display: block;
@@ -358,19 +342,24 @@
     .playing .route,
     .playing .tick {
       stroke-dasharray: 1 1;
-      animation-name: draw;
       animation-timing-function: cubic-bezier(0.42, 0.04, 0.26, 0.98);
     }
+    .playing .tick {
+      animation-name: draw;
+    }
     .playing .route {
+      animation-name: route;
       stroke-linecap: butt;
     }
     .playing .north {
       animation-name: north;
-      transform-origin: 12.25px 5.5px;
+      stroke-linecap: butt;
     }
     .playing .download {
       animation-name: download;
-      animation-timing-function: cubic-bezier(0.35, 0.29, 0.65, 0.71);
+      /* Start with a fully visible arrow halfway through the shared cycle. */
+      animation-delay: -0.9s;
+      animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 0.9);
     }
     .playing .pulse {
       --travel: -13px;
@@ -490,25 +479,47 @@
       stroke-dashoffset: -1;
     }
   }
-  @keyframes north {
-    from,
-    28% {
-      transform: scale(0);
+  /* Hold the completed route while the two arms draw from its tip. */
+  @keyframes route {
+    from {
+      stroke-dashoffset: 1;
     }
-    50%,
-    78% {
-      transform: scale(1);
+    52%,
+    74% {
+      stroke-dashoffset: 0;
     }
     to {
-      transform: scale(0);
+      stroke-dashoffset: -1;
     }
   }
+  @keyframes north {
+    from,
+    52%,
+    to {
+      stroke-dasharray: 0 4;
+      stroke-dashoffset: -1;
+    }
+    65%,
+    82% {
+      stroke-dasharray: 2 4;
+      stroke-dashoffset: 0;
+    }
+  }
+  /* The head and shaft share a tip. Fold both into the edge before the next pass. */
   @keyframes download {
     from {
-      transform: translateY(-4px);
+      d: path('M8 6.5V6.5M8 6.5 8 6.5 8 6.5');
+    }
+    24% {
+      d: path('M8 7.75V12.25M5.75 10 8 12.25 10.25 10');
+      animation-timing-function: cubic-bezier(0.35, 0.29, 0.65, 0.71);
+    }
+    76% {
+      d: path('M8 8.5V14.5M5.75 12.25 8 14.5 10.25 12.25');
+      animation-timing-function: cubic-bezier(0.6, 0.1, 0.8, 0.4);
     }
     to {
-      transform: translateY(7.5px);
+      d: path('M8 15.5V15.5M8 15.5 8 15.5 8 15.5');
     }
   }
   @keyframes scroll {
@@ -595,33 +606,75 @@
       transform: rotate(360deg) translateX(var(--radius)) rotate(-360deg);
     }
   }
+  /* Each segment continues the angular speed in globe.ts. With x controls at
+     1/3 and 2/3, its end slopes are the boundary speeds divided by its mean. */
   @keyframes longitude {
     0% {
       d: var(--longitude-0);
+      animation-timing-function: cubic-bezier(0.33333, 0.31282, 0.66667, 0.62595);
+    }
+    6.25% {
+      d: var(--longitude-1);
+      animation-timing-function: cubic-bezier(0.33333, 0.27544, 0.66667, 0.59616);
     }
     12.5% {
-      d: var(--longitude-1);
+      d: var(--longitude-2);
+      animation-timing-function: cubic-bezier(0.33333, 0.27156, 0.66667, 0.59922);
+    }
+    18.75% {
+      d: var(--longitude-3);
+      animation-timing-function: cubic-bezier(0.33333, 0.28066, 0.66667, 0.6126);
     }
     25% {
-      d: var(--longitude-2);
+      d: var(--longitude-4);
+      animation-timing-function: cubic-bezier(0.33333, 0.29251, 0.66667, 0.62689);
+    }
+    31.25% {
+      d: var(--longitude-5);
+      animation-timing-function: cubic-bezier(0.33333, 0.30425, 0.66667, 0.64003);
     }
     37.5% {
-      d: var(--longitude-3);
+      d: var(--longitude-6);
+      animation-timing-function: cubic-bezier(0.33333, 0.31542, 0.66667, 0.65196);
+    }
+    43.75% {
+      d: var(--longitude-7);
+      animation-timing-function: cubic-bezier(0.33333, 0.32619, 0.66667, 0.66307);
     }
     50% {
-      d: var(--longitude-4);
+      d: var(--longitude-8);
+      animation-timing-function: cubic-bezier(0.33333, 0.33693, 0.66667, 0.67381);
+    }
+    56.25% {
+      d: var(--longitude-9);
+      animation-timing-function: cubic-bezier(0.33333, 0.34804, 0.66667, 0.68458);
     }
     62.5% {
-      d: var(--longitude-5);
+      d: var(--longitude-10);
+      animation-timing-function: cubic-bezier(0.33333, 0.35997, 0.66667, 0.69575);
+    }
+    68.75% {
+      d: var(--longitude-11);
+      animation-timing-function: cubic-bezier(0.33333, 0.37311, 0.66667, 0.70749);
     }
     75% {
-      d: var(--longitude-6);
+      d: var(--longitude-12);
+      animation-timing-function: cubic-bezier(0.33333, 0.3874, 0.66667, 0.71934);
+    }
+    81.25% {
+      d: var(--longitude-13);
+      animation-timing-function: cubic-bezier(0.33333, 0.40078, 0.66667, 0.72844);
     }
     87.5% {
-      d: var(--longitude-7);
+      d: var(--longitude-14);
+      animation-timing-function: cubic-bezier(0.33333, 0.40384, 0.66667, 0.72456);
+    }
+    93.75% {
+      d: var(--longitude-15);
+      animation-timing-function: cubic-bezier(0.33333, 0.37405, 0.66667, 0.68718);
     }
     100% {
-      d: var(--longitude-8);
+      d: var(--longitude-16);
     }
   }
   @keyframes retry {
