@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  addProjects,
   archiveGroup,
   archivedSessions,
   forgetSystemPrompt,
   historySize,
+  moveProject,
   pinGroup,
   pinnedSessions,
   readHistory,
+  readProjectOrder,
   readSessionIds,
   readSystemPrompts,
   rememberHistory,
@@ -14,10 +17,56 @@ import {
   setArchived,
   setPinned,
 } from './historyPreferences'
-import { historyPage, historyRows, recentProjects } from './historyRows'
+import { historyPage, historyRows, projectChats, projectPage, recentProjects } from './historyRows'
 import { search } from './claude'
 
 describe('history sidebar', () => {
+  it('seeds project order once and prepends only genuinely new directories', () => {
+    expect(readProjectOrder('{')).toEqual([])
+    const order = readProjectOrder(JSON.stringify(['C:\\One', 'C:/ONE/', null, '', 'D:/One', 4]))
+    expect(order).toEqual(['c:/one', 'd:/one'])
+    expect(addProjects(order, ['d:/One', 'C:/One/'])).toBe(order)
+    expect(addProjects(order, ['d:/One'])).toBe(order)
+    expect(addProjects(order, ['E:/三', 'D:/One', 'C:/Four', 'e:/三/'])).toEqual([
+      'e:/三',
+      'c:/four',
+      ...order,
+    ])
+  })
+
+  it('moves exactly one project across a filtered list and ignores invalid drops', () => {
+    const order = ['a', 'hidden', 'b', 'c']
+    expect(moveProject(order, 'a', 'b', true)).toEqual(['hidden', 'b', 'a', 'c'])
+    expect(moveProject(order, 'c', 'a', false)).toEqual(['c', 'a', 'hidden', 'b'])
+    expect(moveProject(order, 'b', 'c', false)).toBe(order)
+    expect(moveProject(order, 'c', 'c', false)).toBe(order)
+    expect(moveProject(order, 'a', 'gone', false)).toBe(order)
+    expect(moveProject(order, 'gone', 'b', true)).toBe(order)
+  })
+
+  it('keeps the saved order through age cutoffs, activity and paging, and dates within a folder', () => {
+    const now = Date.now()
+    const order = Array.from({ length: 35 }, (_, i) => 'd:/' + i)
+    const rows = order.map((cwd, i) => ({ id: String(i), title: cwd, cwd, updated: now - i }))
+    const keep = (id: string) => id === '34' || id === 'active'
+    const before = projectPage(historyRows(rows, now, keep), order, [], keep, 0)
+    expect(before.visible.map((g) => g.key)).toEqual([...order.slice(0, 30), 'd:/34'])
+    const old = now - 96 * 3600000
+    rows[0].updated = old
+    rows[32].updated = now + 500
+    rows.push({ ...rows[0], id: 'active', updated: old - 1000 })
+    const dates = historyRows(
+      rows.sort((a, b) => b.updated - a.updated),
+      now,
+      keep,
+    )
+    const page = projectPage(dates, order, [], keep, 30)
+    expect([...page.visible, ...page.extra].map((g) => g.key)).toEqual(order)
+    const chats = projectChats(page.visible[0], 6, keep, 30)
+    expect([...chats.visible, ...chats.extra].map((s) => s.id)).toEqual(['0', 'active'])
+    expect(dates.all.recent[0].id).toBe('32')
+  })
+
   it('expands for results, keeps the chat usable and restores separate saved widths', () => {
     expect(historySize(1024, false, 0, false, 0).width).toBe(256)
     expect(historySize(1024, false, 0, true, 0).width).toBe(369)

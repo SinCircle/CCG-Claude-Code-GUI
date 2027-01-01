@@ -78,6 +78,7 @@ function desktop({ version, latest }) {
           return 'D:\\Mock\\claude.exe'
         case 'send_cli':
           if (args.message.type === 'user') {
+            test.receive = (message) => emit(args.generation, message)
             test.finish = () =>
               emit(args.generation, { type: 'result', subtype: 'success', result: 'Done' })
           } else reply(args.generation, args.message.request_id)
@@ -394,11 +395,47 @@ try {
       notificationPreview.value = enabled
     }, value)
   await preview(false)
-  await page.waitForFunction(() => window.fixture.titles.at(-1) === '1 session completed')
+  await page.waitForFunction(() => window.fixture.titles.at(-1) === '✅ 1')
   await preview(true)
   await page.waitForFunction((title) => window.fixture.titles.at(-1) === title, finished)
   await focus(true)
-  assert.deepEqual(await titles(), [...normal, finished, '1 session completed', finished, normal.at(-1)])
+  assert.deepEqual(await titles(), [...normal, finished, '✅ 1', finished, normal.at(-1)])
+
+  // The title follows the first remaining request, independently of toast delivery.
+  await reset()
+  await editor.fill('Action test')
+  await editor.press('Enter')
+  await page.waitForFunction(() => !!window.fixture.receive)
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    ui.app.setNotifications(false)
+  })
+  await focus(false)
+  const receive = (message) => page.evaluate((event) => window.fixture.receive(event), message)
+  const expectTitle = (title) =>
+    page.waitForFunction((value) => window.fixture.titles.at(-1) === value, title)
+  const request = (tool, input) =>
+    receive({
+      type: 'control_request',
+      request_id: tool,
+      request: { subtype: 'can_use_tool', tool_name: tool, tool_use_id: tool, input },
+    })
+  await request('AskUserQuestion', { questions: [{ question: 'Choose', options: [{ label: 'A' }] }] })
+  await expectTitle('❓ Action test')
+  await preview(false)
+  await expectTitle('❗ 1')
+  await preview(true)
+  await expectTitle('❓ Action test')
+  await request('Write', { file_path: 'private.txt', content: 'private' })
+  await receive({ type: 'control_cancel_request', request_id: 'AskUserQuestion' })
+  await expectTitle('❗ Action test')
+  await receive({ type: 'control_cancel_request', request_id: 'Write' })
+  await expectTitle('Action test')
+  await receive({ type: 'result', subtype: 'error_during_execution', is_error: true })
+  await expectTitle('❌ Action test')
+  await focus(true)
+  await expectTitle('Action test')
+  console.log('Taskbar title marks, queued requests, private counts and focus restoration passed')
 
   // A real submitted turn remains active in the parked chat while the new chat is idle.
   await reset()

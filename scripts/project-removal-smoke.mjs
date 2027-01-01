@@ -64,7 +64,7 @@ function mockDesktop({ cwd, other, ids }) {
 }
 
 async function checkSessionRemoval(page, sidebar) {
-  // Notebook is newer than all but the first Alpha chat. Removing that one reorders both projects.
+  // Notebook is newer than all but the first Alpha chat. Removing that one must not reorder projects.
   await page.evaluate(
     async ({ cwd, other }) => {
       const now = Date.now()
@@ -143,10 +143,10 @@ async function checkSessionRemoval(page, sidebar) {
   await remove('a2', { a3: -h, b: 0 }) // 8 → 7. A hidden chat fills the gap.
   await remove('a3', { a4: -h, b: -h }) // 7 → 6. Show more disappears.
   assert.equal(await more.count(), 0)
-  await remove('a0', { b: -7 * h }) // Notebook moves above the Alpha heading and its six chats.
+  await remove('a0', { b: -h }) // Only the deleted row goes away.
   await row('a4').click()
   await sidebar.locator('[data-session-id=a4][aria-current=page]').waitFor()
-  await remove('a4', { a5: -h, b: 0 })
+  await remove('a4', { a5: -h, b: -h })
   assert.deepEqual(await page.evaluate(() => fixture.starts), ['a4', null])
 
   // Opening another chat during the exit must not start a second, abandoned CLI.

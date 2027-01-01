@@ -25,9 +25,9 @@
   import { dailyUpdates } from './dailyUpdates.svelte'
   import { onboarding } from './onboarding.svelte'
   const app = $derived(ui.app)
-  import { historyRows, historyPage } from './historyRows'
-  import { dragSession } from './sessionDrag'
-  import { basename, type Session } from './claude'
+  import { historyRows, historyPage, projectChats, projectPage } from './historyRows'
+  import { dragProject, dragSession } from './sessionDrag'
+  import { basename, normalize, type Session } from './claude'
   import { invoke } from '@tauri-apps/api/core'
   import { chatDetails, matchingMetadata, matchesFilters, findInRows, type TextHit } from './chatLibrary'
   import {
@@ -49,6 +49,7 @@
     check: t('需要操作', 'Needs attention'),
   })
   const initial = historyView()
+  const projectHint = $props.id()
   let mode = $state<HistoryMode>(initial.mode)
   let query = $state('')
   let closed = $state.raw(initial.collapsed)
@@ -84,8 +85,11 @@
   let hits = $state.raw(new Map<string, TextHit[]>())
   let searching = $state(false)
   let incomplete = $state(false)
+  const results = $derived({ hits, searching, incomplete })
+  let heldResults = $state.raw<typeof results>()
+  const displayed = $derived(heldResults ?? results)
   const items = $derived(
-    term ? candidates.filter((s) => matches.has(s.id) || hits.has(s.id)) : candidates,
+    term ? candidates.filter((s) => matches.has(s.id) || displayed.hits.has(s.id)) : candidates,
   )
   $effect(() => {
     const needle = term
@@ -206,14 +210,13 @@
     historyPage(dates.all.recent, dates.all.older, 50, (s) => keep(s.id), expandedRows.recents || 0),
   )
   const recents = $derived([...recentPage.visible, ...recentPage.extra])
+  const emptyProjects = $derived(
+    term || filtered
+      ? []
+      : app.emptyProjects.filter((cwd) => !app.scope || normalize(cwd) === normalize(app.scope)),
+  )
   const projects = $derived(
-    historyPage(
-      dates.recent,
-      dates.older,
-      30,
-      (g) => g.recent.some((row) => keep(row.id)),
-      expandedRows.projects || 0,
-    ),
+    projectPage(dates, app.projectOrder, emptyProjects, keep, expandedRows.projects || 0),
   )
   function resetList() {
     cursor = ''
@@ -243,19 +246,39 @@
     }
   }
   function folderRows(group: (typeof dates.recent)[number]) {
-    const { key, recent, older: past } = group
+    const { key } = group
     const oldKey = 'old/' + key
-    // An old-only project has already been revealed by the projects disclosure.
-    const page = historyPage(
-      recent.length ? recent : past,
-      recent.length ? past : [],
-      query.trim() ? 30 : 6,
-      (s) => keep(s.id),
-      expandedRows[oldKey] || 0,
-    )
+    const page = projectChats(group, term ? 30 : 6, keep, expandedRows[oldKey] || 0)
     return { key, cwd: group.cwd, oldKey, ...page }
   }
   const shown = $derived([...projects.visible, ...projects.extra].map(folderRows))
+  function startProjectDrag(event: PointerEvent, cwd: string) {
+    const gesture = dragProject(event, cwd, list, reorder)
+    if (!gesture || !term) return
+    // Keep the drop target still if a batch of search results arrives
+    // or the progress line disappears under a captured pointer.
+    heldResults = results
+    gesture.addEventListener('abort', () => (heldResults = undefined), { once: true })
+  }
+  function reorder(from: string, to: string, after: boolean) {
+    const move = trackReorder(list)
+    boundaries[boundaryKey('projects')] = ''
+    app.reorderProject(from, to, after)
+    if (move) void tick().then(move)
+  }
+  async function moveFolder(event: KeyboardEvent, key: string) {
+    if (!event.altKey || !key || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    const folder = event.currentTarget as HTMLButtonElement
+    const down = event.key === 'ArrowDown'
+    const index = shown.findIndex((g) => g.key === key)
+    const target = shown[index + (down ? 1 : -1)]
+    if (!target?.key) return
+    reorder(key, target.key, down)
+    await tick()
+    folder.focus({ preventScroll: true })
+    folder.scrollIntoView({ block: 'nearest' })
+  }
   // Keep the button next to the same preview row if an earlier session is
   // removed. A promoted row must not jump over it during the collapse.
   const boundaries = $state<Record<string, string>>({})
@@ -297,7 +320,7 @@
     return { destroy: () => observer.disconnect() }
   }
   async function choose(s: Session, index = 0) {
-    const hit = hits.get(s.id)?.[index],
+    const hit = displayed.hits.get(s.id)?.[index],
       needle = term
     const process = includeProcess
     await app.choose(s)
@@ -365,7 +388,7 @@
 {#snippet session(s: Session, overflow = '')}
   {@const state = app.sessionState(s.id)}
   {@const removing = ui.removing(s.id)}
-  {@const previews = hits.get(s.id)}
+  {@const previews = displayed.hits.get(s.id)}
   {@const firstInTitle = previews?.[0]?.snippet === s.title}
   {@const hasPreview = previews && (!firstInTitle || previews.length > 1)}
   <div
@@ -513,16 +536,24 @@
 {/snippet}
 {#snippet project(g: ReturnType<typeof folderRows>, overflow: boolean)}
   {@const expanded = !collapsed.has(g.key)}
-  {@const status = expanded ? undefined : signals(g.visible)}
+  {@const status = expanded ? undefined : signals([...g.visible, ...g.extra])}
   <div
     class="project-group"
+    data-project-key={g.key}
     transition:disclose|global={!ui.retiring && !(revealing === 'projects' && overflow)}
   >
     <div class="project sidebar-row">
-      <button class="folder" title={g.cwd} aria-expanded={expanded} onclick={() => toggleProject(g.key)}>
+      <button
+        class="folder"
+        title={g.cwd}
+        aria-expanded={expanded}
+        aria-describedby={g.key ? projectHint : undefined}
+        onkeydown={(e) => moveFolder(e, g.key)}
+        onpointerdown={(e) => startProjectDrag(e, g.cwd)}
+        onclick={() => toggleProject(g.key)}
+      >
         <RowIndicator><Folder size={15} /></RowIndicator>
         <span class="ellipsis">{basename(g.cwd) || t('其他', 'Other')}</span>
-        <!-- historyPage keeps active sessions in visible, even past the preview limit. -->
         {#if status}{@render groupState(status)}{/if}
       </button>
       <button class="create row-action" title={t('新会话', 'New chat')} onclick={() => app.enter(g.cwd)}>
@@ -614,8 +645,8 @@
         </button>{/if}
     </div>
   {/if}
-  {#if incomplete || searching}<div class="search-status" role="status">
-      {incomplete
+  {#if displayed.incomplete || displayed.searching}<div class="search-status" role="status">
+      {displayed.incomplete
         ? t('部分正文未能检索', 'Some messages could not be searched')
         : t('正在搜索正文…', 'Searching messages…')}
     </div>{/if}
@@ -632,6 +663,12 @@
       <span class="ellipsis">{basename(app.scope)}</span>
     </button>
   {/if}
+  <span hidden id={projectHint}>
+    {t(
+      '拖动或按 Alt 加上下方向键排序，拖到对话区引用文件夹',
+      'Drag or use Alt and the arrow keys to reorder. Drop in a chat to reference this folder.',
+    )}
+  </span>
   <div class="items" class:flat={mode === 'recents'} bind:this={list} data-count={items.length}>
     {#if dates.pinned.length}
       <div class="pinned" out:disclose={!ui.retiring}>
@@ -685,7 +722,7 @@
         {/if}
       </div>
     {/if}
-    {#if !items.length && !searching}
+    {#if !items.length && !displayed.searching && (mode === 'recents' || !emptyProjects.length)}
       <div class="empty" class:wait={app.historyLoading} in:disclose={!ui.retiring}>
         {app.historyLoading
           ? t('正在读取…', 'Loading…')
@@ -873,6 +910,30 @@
   .project-group {
     /* Headings and titles must stay legible as projects cross. */
     background: var(--history-bg);
+    position: relative;
+  }
+  .project-group:global([data-insert])::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset-inline: 9px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+  .project-group:global([data-insert='before'])::before {
+    top: 0;
+  }
+  .project-group:global([data-insert='after'])::before {
+    bottom: 0;
+  }
+  .folder:global([data-dragging]) {
+    opacity: 0.55;
+    cursor: grabbing;
+  }
+  .project .folder:global([data-dragging]) + .row-action {
+    visibility: hidden;
   }
   .pinned:not(:last-child) {
     margin-bottom: 7px;

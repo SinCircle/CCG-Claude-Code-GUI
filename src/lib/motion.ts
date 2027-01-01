@@ -189,9 +189,8 @@ export function afterDisclosure(work: () => void) {
   window.setTimeout(work, instant() ? 0 : disclosureDuration)
 }
 
-// Project order follows the newest remaining chat. Only a deletion can
-// reorder projects while their children are also collapsing. Measure the
-// displacement once, leaving the height changes to the normal disclosure.
+// Animate a manual reorder or removal once. Leave changes in each
+// project's height to its own disclosure.
 export function trackReorder(list: HTMLElement) {
   if (instant()) return
   const before = Array.from(list.querySelectorAll<HTMLElement>('.project-group'), (node) => ({

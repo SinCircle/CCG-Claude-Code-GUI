@@ -48,7 +48,7 @@ describe('window activity', () => {
     expect(sessionStatus(sessions, 'zh')).toEqual({
       label: '2 个会话需要操作 · 2 个会话已完成',
       noticeLabel: '1 个会话需要操作 · 2 个会话已完成',
-      windowNotice: '! 确认计划 · ✅ 修复图表 +1',
+      windowNotice: '❗ 确认计划 · ✅ 修复图表 +1',
       next: request,
     })
     request.notice = ''
@@ -67,8 +67,8 @@ describe('window activity', () => {
     const recent = { ...tab('done'), noticeOrder: 3, title: 'Render chart' }
     const request = { ...tab('action'), noticeOrder: 2, title: 'Check logs' }
     const tabs = [old, recent, request]
-    expect(sessionStatus(tabs, 'en').windowNotice).toBe('! Check logs · ✅ Render chart +1')
-    expect(sessionStatus([request], 'en').windowNotice).toBe('! Check logs · Needs attention')
+    expect(sessionStatus(tabs, 'en').windowNotice).toBe('❗ Check logs · ✅ Render chart +1')
+    expect(sessionStatus([request], 'en').windowNotice).toBe('❗ Check logs')
     request.notice = ''
     expect(sessionStatus(tabs, 'en')).toMatchObject({
       windowNotice: '✅ Render chart · ✅ Old chat',
@@ -80,6 +80,23 @@ describe('window activity', () => {
     expect(sessionStatus(tabs, 'en').windowNotice).toBe('')
   })
 
+  it('uses one leading symbol for each unread chat and keeps private counts generic', () => {
+    const question = { ...tab('action', true, true), attentionKind: 'question' as const, title: '选图' }
+    const error = { ...tab('action'), attentionKind: 'error' as const, noticeOrder: 2, title: '导出' }
+    const done = { ...tab('done'), noticeOrder: 3, title: '校对' }
+    const tabs = [done, question, error]
+    expect(sessionStatus([question], 'zh').windowNotice).toBe('❓ 选图')
+    expect(sessionStatus([error], 'zh').windowNotice).toBe('❌ 导出')
+    expect(sessionStatus(tabs, 'zh').windowNotice).toBe('❌ 导出 · ❓ 选图 +1')
+    expect(sessionStatus(tabs, 'zh', false)).toMatchObject({
+      windowNotice: '❗ 2 · ✅ 1',
+      noticeLabel: '2 个会话需要操作 · 1 个会话已完成',
+      next: error,
+    })
+    expect(sessionStatus([question], 'en', false).windowNotice).toBe('❗ 1')
+    expect(sessionStatus([tab('', true, true)], 'en', false).windowNotice).toBe('')
+  })
+
   it('uses safe names, the project as fallback, and counts only with previews disabled', () => {
     const done = { ...tab('done'), title: 'New chat', cwd: 'D:\\Private\\绘图' }
     expect(sessionStatus([done], 'zh').windowNotice).toBe('✅ 绘图')
@@ -87,7 +104,7 @@ describe('window activity', () => {
     expect(sessionStatus([done], 'en').windowNotice).toBe('✅ 绘图')
     done.title = '图表展示\n正文'
     expect(sessionStatus([done], 'zh').windowNotice).toBe('✅ 图表展示')
-    expect(sessionStatus([done], 'zh', false).windowNotice).toBe('1 个会话已完成')
+    expect(sessionStatus([done], 'zh', false).windowNotice).toBe('✅ 1')
     done.title = '图'.repeat(46) + '👩‍💻项目'
     expect(sessionStatus([done], 'zh').windowNotice).toBe('✅ ' + '图'.repeat(46) + '…')
   })

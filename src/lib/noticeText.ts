@@ -101,6 +101,13 @@ function approval(tool: string, input: Record<string, unknown>, description: unk
   return [...new Set([name, detail, file].filter(Boolean))].join(' · ')
 }
 
+// The taskbar and the desktop notification share the same broad action types.
+export type ActionKind = 'action' | 'error' | 'question'
+export function actionKind(tool: unknown, error = false): ActionKind {
+  if (error) return 'error'
+  return tool === 'AskUserQuestion' ? 'question' : 'action'
+}
+
 function approvalIcon(tool: string) {
   if (tool === 'Bash' || tool === 'PowerShell' || tool === 'Shell') return 'command'
   if (writeTool(tool)) return 'write'
@@ -151,17 +158,18 @@ export function noticeText(
   const req = fields(request)
   const tool = typeof req.tool_name === 'string' ? req.tool_name : ''
   const input = fields(req.input)
+  const kind = actionKind(tool, error)
   let label = zh ? '会话需要操作' : 'Action required'
   let body = ''
   let icon = 'action'
-  if (error) {
+  if (kind === 'error') {
     icon = 'error'
     body = zh ? '执行出错，请打开会话查看详情。' : 'An error occurred. Open the session for details.'
   } else if (event === 'done') {
     icon = source ?? 'done'
     label = zh ? '已完成' : 'Completed'
     body = plain(answer, 2)
-  } else if (tool === 'AskUserQuestion') {
+  } else if (kind === 'question') {
     icon = 'question'
     label = zh ? '需要回答' : 'Question for you'
     body = question(input, zh)

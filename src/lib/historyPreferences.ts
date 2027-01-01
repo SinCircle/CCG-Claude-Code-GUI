@@ -7,6 +7,47 @@ const key = 'cf:historyView'
 export const pinGroup = '@pinned'
 export const archiveGroup = '@archived'
 
+export function readProjectOrder(raw: string | null): string[] {
+  try {
+    const paths: unknown = JSON.parse(raw || '[]')
+    if (Array.isArray(paths))
+      return [
+        ...new Set(
+          paths
+            .filter((p): p is string => typeof p === 'string')
+            .map(normalize)
+            .filter(Boolean),
+        ),
+      ]
+  } catch {
+    // A damaged preference can be rebuilt from the next full history index.
+  }
+  return []
+}
+
+// Discovery order is newest first. A known project's position belongs to the
+// user, even when every chat in it is pinned, archived or filtered out.
+export function addProjects(order: string[], paths: Iterable<string>) {
+  const known = new Set(order)
+  const added: string[] = []
+  for (const path of paths) {
+    const key = normalize(path)
+    if (!key || known.has(key)) continue
+    added.push(key)
+    known.add(key)
+  }
+  return added.length ? [...added, ...order] : order
+}
+
+export function moveProject(order: string[], from: string, to: string, after: boolean) {
+  if (from === to || !order.includes(from) || !order.includes(to)) return order
+  const next = order.filter((key) => key !== from)
+  const at = next.indexOf(to) + Number(after)
+  if (order[at] === from) return order
+  next.splice(at, 0, from)
+  return next
+}
+
 const defaultSidebarWidth = (viewport: number) => Math.max(244, Math.min(296, Math.round(viewport / 4)))
 
 // A narrow window clamps the rendered width, never the saved preference.

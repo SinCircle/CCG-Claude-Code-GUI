@@ -1,5 +1,5 @@
 import type { Lang } from './claude'
-import { noticeTopic } from './noticeText'
+import { noticeTopic, type ActionKind } from './noticeText'
 
 export type SessionNotice = 'done' | 'action' | ''
 type Tab = {
@@ -10,7 +10,7 @@ type Tab = {
   cwd: string
 }
 type TrayTab = Tab & { key: number; lastActivity: number }
-type WindowTab = Tab & { noticeOrder: number }
+type WindowTab = Tab & { noticeOrder: number; attentionKind?: ActionKind }
 
 const needsAction = (tab: Tab) => tab.waitingForInput || tab.notice === 'action'
 
@@ -40,16 +40,24 @@ export function traySessions(tabs: TrayTab[], lang: Lang) {
 
 // Windows may show just the first few characters. Put the state and name
 // first, leaving the full counts to the tray and the screen reader.
+const titleMarks = { done: '✅', action: '❗', question: '❓', error: '❌' }
+
 function windowNotice(unread: WindowTab[], lang: Lang) {
   if (!unread.length) return ''
   const zh = lang === 'zh'
   const names = unread.slice(0, 2).map((tab) => {
     const topic = noticeTopic(tab.title, tab.cwd, unread.length === 1 ? 48 : 18)
-    return (needsAction(tab) ? '! ' : '✅ ') + (topic || (zh ? '新会话' : 'New chat'))
+    const kind = needsAction(tab) ? (tab.attentionKind ?? 'action') : 'done'
+    return titleMarks[kind] + ' ' + (topic || (zh ? '新会话' : 'New chat'))
   })
-  if (unread.length === 1 && needsAction(unread[0]))
-    return names[0] + (zh ? ' · 需要操作' : ' · Needs attention')
   return names.join(' · ') + (unread.length > 2 ? ' +' + (unread.length - 2) : '')
+}
+
+function privateWindowNotice(actions: number, done: number) {
+  // Hide both names and the reason for a request when previews are off.
+  return [actions && titleMarks.action + ' ' + actions, done && titleMarks.done + ' ' + done]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export function sessionStatus<T extends WindowTab>(tabs: T[], lang: Lang, preview = true) {
@@ -72,7 +80,9 @@ export function sessionStatus<T extends WindowTab>(tabs: T[], lang: Lang, previe
   return {
     label: updates(actions.length) || count(running.length, '运行中', 'running'),
     noticeLabel,
-    windowNotice: preview ? windowNotice(unread, lang) : noticeLabel,
+    windowNotice: preview
+      ? windowNotice(unread, lang)
+      : privateWindowNotice(unreadActions.length, done.length),
     next: unread[0] || actions[0] || running[0],
   }
 }

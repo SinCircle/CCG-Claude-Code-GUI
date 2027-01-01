@@ -2,6 +2,12 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.83 Project order, folder references and title bar notifications
+
+- Drag a project up or down in Projects, or focus its name and press Alt+↑ or Alt+↓. New projects appear at the top. CCG saves the order on this device. Chats within each project and in Recents still appear newest first.
+- Drag a project name into the main or side chat to insert a folder reference in your draft. Press Esc to cancel the drag.
+- The title bar shows ✅ for completion, ❓ for a question, ❗ for approval or confirmation, and ❌ for an error. With previews off, it shows only counts for chats needing attention and completed chats.
+
 ## 0.4.82 File references, chat notifications and folding
 
 - Copy files or folders in File Explorer or CCG and paste them as references into the main or side chat. You can paste several at once. Copied image files become path references. Pasted screenshots still attach as images in the main chat.

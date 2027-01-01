@@ -3,8 +3,11 @@ import { onboarding, type InstructionChat } from './onboarding.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
 import { chatDetails, labelSession, setDetails, chatMarkdown, type FindRequest } from './chatLibrary'
 import {
+  addProjects,
   archivedSessions,
   isSavedSession,
+  moveProject,
+  readProjectOrder,
   readSystemPrompts,
   saveSystemPrompts,
   setArchived,
@@ -64,7 +67,7 @@ import {
   readToolbar,
   type Toolbar,
 } from './preferences'
-import { noticeText, type NoticeDetails } from './noticeText'
+import { actionKind, noticeText, type NoticeDetails } from './noticeText'
 import {
   autoTitle,
   notifications,
@@ -151,6 +154,17 @@ const navigation = $state({
 })
 let savedSessions = $state.raw<Session[]>([])
 const librarySessions = $derived(savedSessions.map(labelSession))
+let projectOrder = $state.raw(readProjectOrder(load('projectOrder')))
+let projectsLoaded = false
+function saveProjectOrder(next: string[]) {
+  if (next === projectOrder) return
+  projectOrder = next
+  try {
+    save('projectOrder', JSON.stringify(next))
+  } catch (error) {
+    console.warn('Could not save project order', error)
+  }
+}
 let recycling = $state.raw<{ ids: Set<string>; targets: Set<Workspace>; project: string }>()
 // Only the render that commits a successful removal should animate pagination
 // changes. A search, a refresh or a cancelled dialog must never do so.
@@ -171,6 +185,12 @@ let exiting = false
 class Workspace {
   notice = $state<SessionNotice>('')
   noticeOrder = 0
+  private noticeError = $state(false)
+  get attentionKind() {
+    // The first pending request can change while the chat is still unread.
+    const request = this.approvals[0]?.request
+    return actionKind(request?.tool_name, !request && this.noticeError)
+  }
   folderTab = $state(false)
   get waitingForInput() {
     return !!this.approvals.length
@@ -201,6 +221,7 @@ class Workspace {
   private acknowledge() {
     ++this.noticeVersion
     this.notice = ''
+    this.noticeError = false
     this.retract()
   }
   private report(event: Exclude<SessionNotice, ''>, details: NoticeDetails = {}) {
@@ -221,8 +242,12 @@ class Workspace {
   private notify(event: Exclude<SessionNotice, ''>, details: NoticeDetails) {
     this.noticeOrder = ++noticeSequence
     this.notice = event
-    if (!desktop || !this.notifications) return
     const request = this.approvals[0]?.request
+    this.noticeError =
+      event === 'action' &&
+      !request &&
+      (details.error || this.status === 'off' || turnFailed(this.usage) || !!this.error)
+    if (!desktop || !this.notifications) return
     const notice = {
       event,
       lang: this.lang,
@@ -231,10 +256,7 @@ class Workspace {
       prompt: this.checkpoints.at(-1)?.title,
       request,
       ...details,
-      error:
-        event === 'action' &&
-        !request &&
-        (details.error || this.status === 'off' || turnFailed(this.usage) || !!this.error),
+      error: this.noticeError,
     }
     const key = String(this.key)
     const version = this.noticeVersion
@@ -592,6 +614,25 @@ class Workspace {
       ? this.indexedSessions.filter((s) => normalize(s.cwd) === normalize(this.scope))
       : this.indexedSessions,
   )
+  // A newly opened folder has a header before its first message. Never
+  // manufacture a chat for it or reintroduce a pin-only group this way.
+  emptyProjects = $derived.by(() => {
+    const empty = new Map<string, string>()
+    for (const tab of tabs) {
+      if (tab.view === 'chat' && tab.cwd) empty.set(normalize(tab.cwd), tab.cwd)
+    }
+    for (const s of this.indexedSessions) {
+      if (!empty.size) break
+      empty.delete(normalize(s.cwd))
+    }
+    return [...empty.values()]
+  })
+  get projectOrder() {
+    return projectOrder
+  }
+  reorderProject(from: string, to: string, after: boolean) {
+    saveProjectOrder(moveProject(projectOrder, from, to, after))
+  }
   recentProjects = $derived(recentProjects(this.indexedSessions, this.cwd, archivedSessions))
   loading = $state(false)
   panel = $state<Panel>('')
@@ -1231,6 +1272,15 @@ class Workspace {
           const title = promptLabel(s.title)
           return title === s.title ? s : { ...s, title }
         })
+        // Seed once from the complete index, independent of sidebar mode,
+        // scope, search results, pagination and the three-day cutoff.
+        projectsLoaded = true
+        saveProjectOrder(
+          addProjects(projectOrder, [
+            ...active.emptyProjects,
+            ...active.indexedSessions.map((s) => s.cwd),
+          ]),
+        )
         for (const w of [active, ...parked]) {
           const row = savedSessions.find((s) => s.id === w.id)
           if (row?.named || (row && chatDetails.get(row.id)?.title)) w.title = labelSession(row).title
@@ -1423,6 +1473,8 @@ class Workspace {
       ++historySeq
       navigation.historyLoading = false
       savedSessions = savedSessions.filter((s) => !ids.has(s.id))
+      if (!session && ids.size === count)
+        saveProjectOrder(projectOrder.filter((key) => key !== current.project))
       forgetImageNames(ids)
       for (const id of ids) {
         setArchived(id, false)
@@ -1575,6 +1627,7 @@ class Workspace {
       for (const tab of this.documents) tab.takePreview()
       if (this.panel === 'settings') this.panel = ''
       active = next
+      if (projectsLoaded) saveProjectOrder(addProjects(projectOrder, [cwd]))
       if (s && restored.length) restored = restored.filter((row) => row.id !== s.id)
       opening = undefined
       // Explicit navigation acknowledges the selected tab even when WebView2
