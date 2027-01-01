@@ -122,18 +122,43 @@ async function check(page, zh) {
   const notify = notices.getByRole('switch', { name: zh ? '系统通知' : 'System notifications' })
   assert.equal(await notices.locator('button').count(), 1)
   await notices.scrollIntoViewIfNeeded()
-  const explorerBaseline = await bounds()
-  const baseline = [await notices.boundingBox(), await notify.boundingBox()]
+  // Collapsing the options can shorten the pane past its scroll position.
+  // Sample all four rectangles in one frame, in scroll-content coordinates.
+  const measure = () =>
+    settings.locator('.settings-scroll').evaluate((pane) => {
+      const top = pane.scrollTop
+      const rect = (selector) => {
+        const { x, y, width, height } = pane.querySelector(selector).getBoundingClientRect()
+        return { x, y: y + top, width, height }
+      }
+      return {
+        top,
+        max: Math.max(0, pane.scrollHeight - pane.clientHeight),
+        boxes: [
+          rect('.notifications'),
+          rect('.notifications .menu-switch'),
+          rect('.explorer-menu .menu-switch'),
+          rect('.explorer-menu .switch-track'),
+        ],
+      }
+    })
+  const baseline = await measure()
   assert.ok(await notify.isChecked())
-  assert.equal(baseline[1].x, button.x)
-  assert.equal(baseline[0].height, row.height)
+  assert.equal(baseline.boxes[1].x, button.x)
+  assert.equal(baseline.boxes[0].height, row.height)
   await notify.click()
   assert.ok(!(await notify.isChecked()))
-  assert.deepEqual([await notices.boundingBox(), await notify.boundingBox()], baseline)
+  const options = settings.locator('.notification-options')
+  await options.waitFor({ state: 'detached' })
+  const closed = await measure()
+  assert.deepEqual(closed.boxes, baseline.boxes)
+  assert.equal(closed.top, Math.min(baseline.top, closed.max))
   await notify.press('Space')
   assert.ok(await notify.isChecked())
-  assert.deepEqual([await notices.boundingBox(), await notify.boundingBox()], baseline)
-  assert.deepEqual(await bounds(), explorerBaseline)
+  await options.evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished))
+  })
+  assert.deepEqual((await measure()).boxes, baseline.boxes)
   console.log(zh ? 'zh light' : 'en dark', 'Notification switch passed')
 
   await settings.locator('[data-page="about"]').click()

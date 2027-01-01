@@ -4,6 +4,7 @@
   import { invoke } from '@tauri-apps/api/core'
   import { quoteMention } from './referenceTokens'
   import { quotePaste } from './quotePaste'
+  import { fileInput } from './fileInput'
   import { composerDrop, type ComposerItem } from './composerDrop'
   import {
     Plus,
@@ -797,12 +798,7 @@
       return items
     })
   }
-  function paste(e: ClipboardEvent) {
-    const imgs = [...(e.clipboardData?.files || [])].filter((f) =>
-      /^image\/(png|jpeg|webp|gif)$/.test(f.type),
-    )
-    if (!imgs.length || area.readOnly) return
-    e.preventDefault()
+  function pasteImages(imgs: File[]) {
     const valid = imgs.filter((img) => img.size <= 5242880)
     if (valid.length !== imgs.length) app.fail(t('图片不能大于 5 MB', 'Image larger than 5 MB'))
     if (!valid.length) return
@@ -1102,6 +1098,12 @@
       {/if}
       <textarea
         bind:this={area}
+        use:fileInput={{
+          insert: insertReference,
+          images: pasteImages,
+          reuseImage: (image) => addFiles(async () => [image]),
+          failed: () => app.fail(t('无法粘贴文件，请重试。', 'Could not paste files. Try again.')),
+        }}
         use:quotePaste={insertReference}
         value={view.value}
         readonly={draftLocked}
@@ -1118,7 +1120,6 @@
           if (mirror) mirror.scrollTop = area.scrollTop
         }}
         onmousemove={fileUnderPointer}
-        onpaste={paste}
         onclick={() => {
           snapCaret()
           suggest()

@@ -256,18 +256,50 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
       await page.mouse.down({ clickCount })
       await page.mouse.move(x + 2, y)
       assert.deepEqual(await drags(), expectedDrags)
-      // Continuing to move after dispatch used to start a text selection.
+      // Movement inside CCG stays local. Only crossing the window edge
+      // hands off to the shell, even when the original text was selected.
       await page.mouse.move(x + 24, y, { steps: 9 })
       assert.equal(await selection(), '')
       await page.mouse.move(x - 26, y, { steps: 8 })
       assert.equal(await selection(), '')
-      await page.mouse.up({ clickCount })
+      assert.deepEqual(await drags(), expectedDrags)
+      await page.mouse.move(0, y)
       expectedDrags.push({ cwd, path })
+      await page.waitForFunction(
+        ([stub, count]) => stub.drags.length === count,
+        [intercepted, expectedDrags.length],
+      )
+      await page.mouse.up({ clickCount })
       assert.deepEqual(await drags(), expectedDrags)
       assert.equal(await selection(), '')
     }
     const file = link('session state.js')
     const filePath = join(docs, 'session state.js')
+    const editor = page.locator('.composer textarea')
+    async function dragToEditor(from, path, cancel = false) {
+      await from.scrollIntoViewIfNeeded()
+      const initial = await editor.inputValue()
+      await from.hover()
+      await page.mouse.down()
+      await editor.hover({ force: true })
+      const target = page.locator('.composer[data-file-drop]')
+      await target.waitFor()
+      if (cancel) await page.keyboard.press('Escape')
+      await page.mouse.up()
+      await target.waitFor({ state: 'detached' })
+      assert.deepEqual(await drags(), expectedDrags)
+      assert.equal(await selection(), '')
+      if (cancel) assert.equal(await editor.inputValue(), initial)
+      else {
+        const marks = page.locator('.composer mark.file-link')
+        await marks.waitFor()
+        assert.equal(await marks.getAttribute('title'), path)
+        await editor.fill('')
+        await marks.waitFor({ state: 'detached' })
+      }
+    }
+    await dragToEditor(file, filePath, true)
+    await dragToEditor(file, filePath)
     await dragItem(file, filePath)
     await file.evaluate((el) => {
       const text = el.querySelector('.reference-label').lastChild
@@ -286,6 +318,11 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     await directory.scrollIntoViewIfNeeded()
     await directory.locator('.lucide-folder').waitFor()
     assert.equal(await directory.getAttribute('data-directory'), 'true')
+    await directory.click({ button: 'right' })
+    await menu.locator('[data-action="copy-file"]').click()
+    await page.waitForFunction((stub) => stub.copies.length === 2, intercepted)
+    assert.deepEqual(await intercepted.evaluate((stub) => stub.copies.at(-1)), { cwd, path: folderPath })
+    await dragToEditor(directory, folderPath)
     await dragItem(directory, folderPath)
     await dragItem(directory.locator('.reference-icon'), folderPath)
     const folders = () => intercepted.evaluate((stub) => stub.folders)
@@ -317,6 +354,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
     assert.equal(await page.locator('[id^="tab-document-"]').count(), 0)
     await link('custom.ccgnote').click()
     assert.equal(await view.locator('.document-source').textContent(), customText)
+    await dragToEditor(view.locator('.document-path'), join(docs, 'custom.ccgnote'))
     await dragItem(view.locator('.document-path'), join(docs, 'custom.ccgnote'))
 
     await link('project icon.png').click()

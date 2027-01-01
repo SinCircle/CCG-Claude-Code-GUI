@@ -797,8 +797,8 @@ try {
   assert.ok(await progressReport.isVisible())
   assert.equal(await worked.count(), 0, 'A task notification is not the final answer')
 
-  // An automatic wake has no new prompt. Keep the report inline through the
-  // next tool call and final prose, then fold the entire elapsed interval once.
+  // An automatic wake has no new prompt. Fold the work when the answer
+  // starts streaming, even for CLI deltas with no clock of their own.
   await send(status('requesting'), {
     type: 'assistant',
     message: {
@@ -810,12 +810,33 @@ try {
   assert.equal(await worked.count(), 0)
   const answer = 'Both test suites passed'
   const finalReply = thread.getByText(answer, { exact: true })
+  const delta = (text) => ({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+  })
   await send(
     { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'log', content: 'ok' }] } },
-    { type: 'assistant', message: { content: answer, stop_reason: 'end_turn' } },
+    {
+      type: 'stream_event',
+      event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    },
   )
-  await finalReply.waitFor()
   assert.equal(await worked.count(), 0)
+  await send(delta('Both'))
+  await thread.locator('.status.reporting').waitFor()
+  const disclosure = await worked.elementHandle()
+  await progressReport.waitFor({ state: 'detached' })
+  assert.equal(await worked.getAttribute('aria-expanded'), 'false')
+  assert.equal(await thread.locator('.process + article .prose').innerText(), 'Both')
+  await worked.click()
+  const body = thread.locator('.process-body')
+  await body.getByText(report, { exact: true }).waitFor()
+  await send(delta(' test suites passed'), {
+    type: 'assistant',
+    message: { content: answer, stop_reason: 'end_turn' },
+  })
+  await finalReply.waitFor()
+  assert.equal(await worked.getAttribute('aria-expanded'), 'true')
   await send({
     ...receipt,
     timestamp: stamp(12000),
@@ -823,12 +844,10 @@ try {
     origin: { kind: 'task-notification' },
     result: answer,
   })
-  await progressReport.waitFor({ state: 'detached' })
+  assert.ok(await disclosure.evaluate((el) => el.isConnected))
   assert.deepEqual(await worked.allInnerTexts(), ['Worked for 12s'])
-  assert.equal(await worked.getAttribute('aria-expanded'), 'false')
+  assert.equal(await worked.getAttribute('aria-expanded'), 'true')
   assert.equal(await thread.locator('.process + article .prose').innerText(), answer)
-  await worked.click()
-  const body = thread.locator('.process-body')
   await body.getByText(report, { exact: true }).waitFor()
   assert.equal(await body.locator('section > .summary').count(), 2)
   assert.equal(await body.getByText(answer, { exact: true }).count(), 0)

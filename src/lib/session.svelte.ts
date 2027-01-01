@@ -68,6 +68,7 @@ import { noticeText, type NoticeDetails } from './noticeText'
 import {
   autoTitle,
   notifications,
+  notifyOtherChats,
   notificationPreview,
   notificationSound,
 } from './appPreferences.svelte'
@@ -92,6 +93,10 @@ import {
 } from './claude'
 
 export const desktop = isTauri()
+
+function windowFocused() {
+  return invoke<boolean>('window_in_foreground').catch(() => document.hasFocus() && !document.hidden)
+}
 export const historyIsDrawer = (width: number) => width < 800
 export const t = (zh: string, en: string) => (navigation.lang === 'zh' ? zh : en)
 export function documentError(reason: unknown, dragging = false) {
@@ -205,15 +210,12 @@ class Workspace {
       this.notify(event, details)
       return
     }
-    // Only the selected chat needs a native focus check. A newer event,
-    // explicit read or new turn invalidates a pending response.
+    // A newer event, explicit read or new turn invalidates a pending response.
     if (!desktop) return
-    void invoke<boolean>('window_in_foreground')
-      .catch(() => document.hasFocus() && !document.hidden)
-      .then((visible) => {
-        if ((!visible || this !== active) && version === this.noticeVersion && !exiting)
-          this.notify(event, details)
-      })
+    void windowFocused().then((visible) => {
+      if ((!visible || this !== active) && version === this.noticeVersion && !exiting)
+        this.notify(event, details)
+    })
   }
 
   private notify(event: Exclude<SessionNotice, ''>, details: NoticeDetails) {
@@ -236,11 +238,14 @@ class Workspace {
     }
     const key = String(this.key)
     const version = this.noticeVersion
-    this.delivered = true
     this.delivery = this.delivery
       .then(async () => {
+        // Muting foreground popups must not mute the unread mark or a
+        // notification when CCG is minimized. Re-check ownership after IPC.
+        if (this !== active && !notifyOtherChats.value && (await windowFocused())) return
         if (version !== this.noticeVersion || !this.notifications || exiting) return
         const payload = noticeText(notice, notificationPreview.value)
+        this.delivered = true
         await invoke('notify_session', { ...payload, key, sound: notificationSound.value })
       })
       .catch((e) => console.warn('Session notification unavailable', e))
@@ -251,6 +256,10 @@ class Workspace {
   setNotifications(enabled: boolean) {
     notifications.value = enabled
     if (!enabled) for (const tab of [active, ...parked]) tab.retract()
+  }
+  setNotifyOtherChats(enabled: boolean) {
+    notifyOtherChats.value = enabled
+    if (!enabled && navigation.foreground) for (const tab of parked) tab.retract()
   }
   setNotificationPreview(enabled: boolean) {
     notificationPreview.value = enabled
@@ -2940,6 +2949,7 @@ class Workspace {
     if (this.stopping && turnFailed(m)) return
     // A worker can finish mid-sentence. Keep the same completion decision
     // for the streamed text, its receipt and the desktop notification.
+    let timedProse = false
     if (main) {
       const frame = m.event
       const content = m.message?.content
@@ -2957,6 +2967,9 @@ class Workspace {
           m.message?.model !== '<synthetic>' &&
           (typeof content === 'string' ||
             (Array.isArray(content) && content.some((b) => b?.type === 'text'))))
+      // Some CLI streams omit written_at. Date the first visible text at
+      // ingestion so the timeline can show elapsed work before the receipt.
+      timedProse = !!prose && !m.written_at
       if (prose && this.pendingWork) {
         m = { ...m, ccgPendingWork: this.pendingWork }
         if (this.pendingWork === 'continuation' && !toolCall) this.interimReply = true
@@ -2970,6 +2983,7 @@ class Workspace {
       // The agent clock is replayed when its panel opens. Preserve the real
       // arrival of thinking blocks and deltas as well as the tool start.
       const timed =
+        timedProse ||
         m.type === 'user' ||
         m.type === 'assistant' ||
         m.type === 'tool_progress' ||

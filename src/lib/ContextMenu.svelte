@@ -133,7 +133,7 @@
       add(
         'copy-file',
         Copy,
-        t('复制文件', 'Copy file'),
+        directory ? t('复制文件夹', 'Copy folder') : t('复制文件', 'Copy file'),
         () => app.transferFile('copy_file', file),
         '',
         false,
@@ -202,7 +202,7 @@
         }
       }
     }
-    if (path && selected && !directory) copyFile(path)
+    if (path && selected) copyFile(path)
     if (path && !selected) {
       if (directory) {
         add('open-folder', FolderOpen, t('在资源管理器中打开', 'Open in Explorer'), () =>
@@ -218,18 +218,13 @@
           app.openExternal(path),
         )
       }
-      if (!directory) {
-        reveal(path)
-        copyFile(path)
-      }
+      if (!directory) reveal(path)
+      copyFile(path)
       add(
         'copy-filename',
         TextQuote,
         directory ? t('复制文件夹名', 'Copy folder name') : t('复制文件名', 'Copy file name'),
         write(basename(path)),
-        '',
-        false,
-        !!directory,
       )
     } else if (field) {
       const actions = editingActions(field, !!terminal)

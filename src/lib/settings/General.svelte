@@ -53,6 +53,7 @@
     autoTitle,
     chatWidth,
     messageSize,
+    notifyOtherChats,
     notificationPreview,
     notificationSound,
     timeMarkers,
@@ -280,11 +281,22 @@
       t('系统通知', 'System notifications'),
       app.notifications,
       (on) => app.setNotifications(on),
-      t('其他会话完成或需要你处理时通知。', 'When a background chat finishes or needs input.'),
+      t('会话完成或需要你处理时通知。', 'When a chat finishes or needs your attention.'),
     )}
   </div>
   {#if app.notifications}
     <div class="notification-options" transition:disclose>
+      <div class="settings-row">
+        {@render toggle(
+          t('前台接收其他会话通知', 'Other chats while CCG is in focus'),
+          notifyOtherChats.value,
+          (on) => app.setNotifyOtherChats(on),
+          t(
+            '关闭后，使用 CCG 时只显示其他会话的未读标记。',
+            'When off, only unread indicators appear while you use CCG.',
+          ),
+        )}
+      </div>
       <div class="settings-row">
         {@render toggle(
           t('通知声音', 'Notification sound'),

@@ -2,7 +2,7 @@ import { tick } from 'svelte'
 import type { Session } from './claude'
 import { isSavedSession } from './historyPreferences'
 import { ui } from './session.svelte'
-import { currentComposer, dropInto } from './composerDrop'
+import { currentComposer, dragLabel, dropInto } from './composerDrop'
 
 // WebView2 reserves native drops for the shell. Keep this gesture internal:
 // no transcript, title or file path is placed on the OS drag clipboard.
@@ -35,11 +35,7 @@ export function dragSession(start: PointerEvent, session: Session) {
     if (e.pointerId !== pointerId) return
     if (!ghost) {
       if (Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) < 6) return
-      ghost = document.createElement('div')
-      ghost.className = 'session-ghost ellipsis'
-      ghost.textContent = session.title
-      ghost.ariaHidden = 'true'
-      document.body.append(ghost)
+      ghost = dragLabel(session.title)
       row.addEventListener('click', (event) => event.stopImmediatePropagation(), {
         capture: true,
         signal,

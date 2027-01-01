@@ -241,7 +241,6 @@
   .hunks {
     --rail: calc(var(--digits) * 1ch + 36px);
     --row-height: 21px;
-    padding-block: 6px;
     font: 12.5px/var(--row-height) var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--ink);
@@ -249,22 +248,7 @@
   .hunk {
     overflow-x: auto;
     overscroll-behavior-x: contain;
-  }
-  /* Keep the native thumb draggable in the space between lines. Reserve
-     and offset the same track even when a short hunk has no thumb. */
-  @media (forced-colors: none) {
-    .hunks:not(.wrap) .hunk {
-      --track: 6px;
-      position: relative;
-      overflow-x: scroll;
-      margin-bottom: calc(-1 * var(--track));
-    }
-    .hunk::-webkit-scrollbar {
-      height: var(--track);
-    }
-    .hunk::-webkit-scrollbar-thumb {
-      border-block-width: 1px 2px;
-    }
+    scrollbar-width: none;
   }
   .rows {
     min-width: 100%;

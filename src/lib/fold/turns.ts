@@ -10,7 +10,7 @@ export type ProcessRow = {
 }
 export type TimelineRow = Row | ProcessRow
 
-// A reply can be streaming between two tool calls. It is not a turn boundary.
+// The first visible prose starts reporting. It is not a turn boundary.
 export function reportingReply(row?: TimelineRow) {
   if (row?.kind === 'assistant' && !row.error && !row.completion) return row
 }
@@ -55,10 +55,10 @@ function liveGroup(row: Group) {
 
 // Work on display rows only. Tool references and edit checkpoints always point
 // at the chronological source; moving a steer never changes the transcript.
-function foldCompleted(rows: Row[], start: number, end: number, output: TimelineRow[]) {
+function foldWork(rows: Row[], start: number, end: number, reporting: boolean) {
   const first = rows[start]
   const last = rows[end - 1]
-  if (first.kind !== 'user') return false
+  if (first.kind !== 'user') return
   const prompts: Row[] = []
   const work: Row[] = []
   let boundary = 0
@@ -67,6 +67,7 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
   let segmentStart = first.timestamp
   let beforePause = 0
   let afterSteer = false
+  let unfinished = false
   for (let i = start; i < end; i++) {
     const row = rows[i]
     if (row.kind === 'notice' && row.interrupted) {
@@ -77,6 +78,7 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
       segmentStart = row.resumedAt ?? rows[i + 1]?.timestamp
       measured = 0
       split = false
+      unfinished = false
     } else {
       if (row.completion && measured != null) {
         const ms = row.completion.duration
@@ -90,6 +92,9 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
       continue
     }
     if (!visible(row)) continue
+    if (reporting && row.kind === 'group' && !row.ended) {
+      unfinished ||= row.actions.some((a) => a.role === 'tool' && !a.depth && !a.done && !a.error)
+    }
     if (afterSteer) {
       // A final receipt can cross a last-moment steer. Keep the existing
       // reply available until another assistant block actually follows it.
@@ -102,33 +107,34 @@ function foldCompleted(rows: Row[], start: number, end: number, output: Timeline
     if (row.kind === 'group' || row.kind === 'notice' || row.pending === 'continuation')
       boundary = work.length
   }
-  if (!boundary) return false
+  if (!boundary || unfinished) return
   // A late notification with no reply cannot supersede an existing answer.
   if (
     boundary === work.length &&
     (!last.completion || work.some((row) => row.kind === 'assistant' && row.completion && !row.pending))
   )
-    return false
-  const endTime = last.through ?? last.timestamp
+    return
+  // Freeze the provisional label at the start of the report. The final
+  // receipt can supply a more accurate duration without remounting the row.
+  const endTime = reporting ? work[boundary]?.timestamp : (last.through ?? last.timestamp)
+  if (reporting && endTime == null) return
   const elapsed = segmentStart != null && endTime != null ? Math.max(0, endTime - segmentStart) : 0
   // A single receipt omits work before a continuation. Undated records
   // stay in chronological order, including any intervening user messages.
   const duration =
     beforePause + (split && elapsed > 0 ? elapsed : (last.completion && measured) || elapsed)
-  if (duration <= 0 || !Number.isFinite(duration)) return false
+  if (duration <= 0 || !Number.isFinite(duration)) return
   const details = work.slice(0, boundary)
   const until = details.findLast((row) => row.through != null || row.timestamp != null)
-  for (const prompt of prompts) output.push(prompt)
-  output.push({
+  const process: ProcessRow = {
     kind: 'process',
     key: -first.key,
     rows: details,
     duration,
     timestamp: details.find((row) => row.timestamp != null)?.timestamp,
     through: until?.through ?? until?.timestamp,
-  })
-  for (let i = boundary; i < work.length; i++) output.push(work[i])
-  return true
+  }
+  return { prefix: [...prompts, process], reply: work.slice(boundary) }
 }
 
 // Feed reports the first modified source row, including late tool results.
@@ -137,6 +143,7 @@ export class TurnTimeline {
   private ranges: { end: number; offset: number }[] = []
   private output: TimelineRow[] = []
   private live = false
+  private report?: { start: number; from: number; prefix: TimelineRow[] }
 
   update(rows: Row[], changed: number, busy: boolean, embedded = false) {
     if (embedded) return rows.filter((row) => visible(row, busy ? rows.at(-1) : undefined))
@@ -145,6 +152,8 @@ export class TurnTimeline {
       return this.output.slice()
     }
     this.live = busy
+    const previous = this.report
+    this.report = undefined
     // A newly discovered queued_command can turn a regular user row into a
     // steer, joining two adjacent ranges. Revisit the boundary itself too.
     while (this.ranges.length && this.ranges.at(-1)!.end >= changed) {
@@ -155,20 +164,46 @@ export class TurnTimeline {
     // the live suffix across that gap, including when another user turn starts.
     let pending = false
     let answered = false
+    let reportEnd = 0
     const emit = (end: number, live = false) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
-      if (live || !foldCompleted(rows, start, end, this.output)) {
-        const liveTail = live ? rows.at(-1) : undefined
-        for (let i = start; i < end; i++) {
-          const row = rows[i]
-          if (!visible(row, liveTail)) continue
-          this.output.push(live && row.kind === 'group' ? liveGroup(row) : row)
+      const liveTail = live ? rows.at(-1) : undefined
+      // Only the work before the latest report is eligible. A fresh mount
+      // during a subsequent tool call must produce the same layout.
+      const foldEnd = live ? (busy && !pending && end === rows.length ? reportEnd : 0) : end
+      let cursor = start
+      // A text delta must not rebuild the review or restart the fold. If
+      // tools resume, keep the prefix in place and show new work below it.
+      if (
+        live &&
+        previous?.start === start &&
+        previous.from <= changed &&
+        previous.from < foldEnd &&
+        rows.slice(previous.from, foldEnd - 1).every((r) => r.kind === 'assistant')
+      ) {
+        this.report = previous
+        this.output.push(...previous.prefix)
+        cursor = previous.from
+      } else if (foldEnd > start) {
+        const folded = foldWork(rows, start, foldEnd, live)
+        if (folded) {
+          const { prefix, reply } = folded
+          if (live) this.report = { start, from: rows.lastIndexOf(reply[0], foldEnd - 1), prefix }
+          for (const row of prefix) this.output.push(row)
+          for (const row of reply) this.output.push(row)
+          cursor = foldEnd
         }
+      }
+      for (let i = cursor; i < end; i++) {
+        const row = rows[i]
+        if (!visible(row, liveTail)) continue
+        this.output.push(live && row.kind === 'group' ? liveGroup(row) : row)
       }
       start = end
       pending = false
       answered = false
+      reportEnd = 0
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
@@ -177,6 +212,7 @@ export class TurnTimeline {
       // A real prompt instead leaves the interrupted work visible as-is.
       if (row.kind === 'notice' && row.interrupted && rows[start].kind === 'user' && !answered) {
         pending = true
+        reportEnd = 0
         continue
       }
       // Automatic compaction belongs to the running turn. Manual /compact
@@ -191,11 +227,11 @@ export class TurnTimeline {
       if (row.completion || row.kind === 'assistant') {
         pending = !!row.pending
         answered = !!row.completion && !pending
+        if (busy) reportEnd = !pending && reportingReply(row) ? i + 1 : 0
       }
       if (separate) emit(i + 1)
     }
-    // A live report can be followed by more tools. Fold only after a final
-    // receipt or a completed historical turn, never on the first text delta.
+    // Workers and unconsumed steers still own their progress messages.
     emit(rows.length, pending || (busy && !rows.at(-1)?.completion))
     return this.output.slice()
   }

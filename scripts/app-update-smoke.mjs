@@ -189,7 +189,8 @@ try {
 
   // The first foreground visit probes both products without installing.
   // Opening General during that probe must not start a second request.
-  await page.goto(base)
+  // Only the first navigation includes Vite's cold module compilation.
+  await page.goto(base, { timeout: 60000 })
   await editor.waitFor()
   await page.waitForFunction(() => !!window.fixture.release)
   await page.waitForFunction(() => window.fixture.cliCalls.length > 0)

@@ -1,3 +1,5 @@
+import { pasteFiles } from './fileInput'
+
 // Prefer opening beside the pointer. Flip before clamping so a short menu
 // near an edge doesn't land under the pointer.
 export function menuAxis(point: number, size: number, viewport: number) {
@@ -105,6 +107,8 @@ export function editingActions(field: Field, terminal: boolean) {
       if (ready()) insert(field, '')
     },
     async paste() {
+      if (!ready()) return
+      if (await pasteFiles(field)) return
       if (!ready()) return
       let data: DataTransfer
       try {

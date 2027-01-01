@@ -167,6 +167,19 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
     assert.equal(data.overflow, 0)
     assert.ok(Math.abs(data.end) < 0.1)
   }
+  // A one-file review opens directly. A manual collapse survives a recheck.
+  await timeline.locator('.review-toggle').click()
+  const review = page.locator('#view-review .review-panel')
+  const fileToggle = review.locator('.file-toggle')
+  await review.locator('.detail').waitFor()
+  assert.equal(await fileToggle.getAttribute('aria-expanded'), 'true')
+  await fileToggle.click()
+  await review.locator('.detail').waitFor({ state: 'detached' })
+  await review.locator('.refresh').click()
+  await page.locator('#view-review .review-panel[aria-busy=false]').waitFor()
+  assert.equal(await fileToggle.getAttribute('aria-expanded'), 'false')
+  await page.locator('[data-close="review"]').click()
+  await review.waitFor({ state: 'detached' })
   // WebView2 can deliver a final scroll event to the outgoing feed after
   // Svelte has cleared its element binding. Exercise that order explicitly.
   const oldFeed = await page.locator('.surface .scroll').elementHandle()

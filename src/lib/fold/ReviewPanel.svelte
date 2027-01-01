@@ -125,6 +125,9 @@
     } finally {
       loading = false
     }
+    // Apply the default once, after grouping edits by file. A recheck must
+    // respect a file the user has since collapsed.
+    if (!items.length && result.length === 1) openFiles.add(result[0].path)
     // Rechecking the disk can change the undo token without changing the
     // recorded diff. Preserve revealed lines and the horizontal position.
     const previous = new Map(items.map((item) => [item.file.path, item]))

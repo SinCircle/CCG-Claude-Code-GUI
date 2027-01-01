@@ -41,7 +41,7 @@
       icon: Settings2,
       title: t('通用', 'General'),
       terms:
-        '界面语言 外观 主题 时间分隔 自动生成会话标题 命名 系统通知 通知声音 提示音 显示通知预览 内容 静音 隐私 自动更新 版本 安装 资源管理器右键菜单 对话宽度 正文字号 字体 消息 新会话 默认项目文件夹 默认目录 路径 language theme appearance system notifications notification sound chime mute show notification previews privacy timestamps time markers session title generate chat titles explorer context menu update cli install windows dark light chat width message text size font new chats default project folder directory path CCG GitHub release version',
+        '界面语言 外观 主题 时间分隔 自动生成会话标题 命名 系统通知 前台 其他会话 焦点 通知声音 提示音 显示通知预览 内容 静音 隐私 自动更新 版本 安装 资源管理器右键菜单 对话宽度 正文字号 字体 消息 新会话 默认项目文件夹 默认目录 路径 language theme appearance system notifications other chats foreground focus notification sound chime mute show notification previews privacy timestamps time markers session title generate chat titles explorer context menu update cli install windows dark light chat width message text size font new chats default project folder directory path CCG GitHub release version',
     },
     {
       id: 'appearance',

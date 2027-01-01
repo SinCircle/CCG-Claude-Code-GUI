@@ -5,6 +5,15 @@ import { ui } from './session.svelte'
 export type ComposerItem = string[] | Session | Quote
 const name = 'ccg-composer-drop'
 
+export function dragLabel(text: string) {
+  const label = document.createElement('div')
+  label.className = 'session-ghost ellipsis'
+  label.textContent = text
+  label.ariaHidden = 'true'
+  document.body.append(label)
+  return label
+}
+
 // Bind the receiver to the mounted composer, so a workspace change never
 // delivers a late drop to another chat.
 export function composerDrop(node: HTMLElement, receive: (item: ComposerItem) => void) {

@@ -1,14 +1,16 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { DragDropEvent } from '@tauri-apps/api/window'
 import { desktop, t, ui } from './session.svelte'
-import { currentComposer, dropInto } from './composerDrop'
+import { basename, type Attachment } from './claude'
+import { currentComposer, dragLabel, dropInto } from './composerDrop'
+import { fileTarget } from './fileInput'
+import { imageFilePath, zoomImage } from './inlineImages'
 
 let exporting = false
 
 function blocked() {
   const { app } = ui
   return (
-    exporting ||
     app.booting ||
     app.loading ||
     app.removing ||
@@ -19,21 +21,19 @@ function blocked() {
   )
 }
 
-function dragAction(link: HTMLElement) {
-  // A pasted image is an atomic text reference. Select it only after
-  // crossing the drag threshold, never on the press that opens the viewer.
-  if (link.hasAttribute('data-image-ref')) return () => window.getSelection()?.selectAllChildren(link)
-  const path = link.dataset.filePath
-  // A folder may be identified asynchronously while the mouse is down.
-  // All local links own the same gesture, independent of their displayed icon.
-  if (!desktop || !path || blocked()) return
-  return () => {
-    if (blocked() || link.dataset.filePath !== path) return
-    exporting = true
-    void ui.app.transferFile('drag_file', path).finally(() => {
-      exporting = false
-    })
-  }
+function referenceItem(link: HTMLElement): string[] | Attachment | undefined {
+  const image = zoomImage(link)
+  const path = link.dataset.filePath || (image && imageFilePath(image))
+  if (path) return [path]
+  // A pasted screenshot has no path. Reuse the actual attachment, never
+  // invent a file name for the CLI or pass the bitmap to the shell.
+  if (image && /^data:image\/(png|jpeg|webp|gif);base64,/i.test(image.src))
+    return { name: image.alt || 'image', data: image.src }
+}
+
+function editorAt(x: number, y: number) {
+  const editor = document.elementFromPoint(x, y)?.closest<HTMLElement>('.composer, .side-chat .entry')
+  if (editor && (editor.matches('.entry') || editor === currentComposer())) return editor
 }
 
 // Cancelling HTML dragstart lets WebView2 resume text selection mid-drag.
@@ -58,11 +58,11 @@ export function referenceDrags() {
       )
         return
       const link = event.target.closest<HTMLElement>(
-        '[data-image-ref], :is(.file-link, .document-path, button[data-zoomable])[data-file-path]',
+        '[data-image-ref], :is(.file-link, .document-path)[data-file-path], button[data-zoomable]',
       )
-      if (!link) return
-      const drag = dragAction(link)
-      if (!drag) return
+      if (!link || exporting || blocked() || link.closest('[inert], .previews')) return
+      const item = referenceItem(link)
+      if (!item && !link.hasAttribute('data-image-ref')) return
       // Stop mousedown from placing a text caret or dragging a previous
       // selection. A click without movement still follows the normal route.
       event.preventDefault()
@@ -73,9 +73,13 @@ export function referenceDrags() {
       const owner = ui.app
       const gesture = new AbortController()
       const { signal } = gesture
+      let label: HTMLElement | undefined
+      let target: HTMLElement | undefined
       const finish = () => {
         gesture.abort()
         disarm = undefined
+        label?.remove()
+        target?.removeAttribute('data-file-drop')
         if (link.hasPointerCapture(pointerId)) link.releasePointerCapture(pointerId)
       }
       disarm = finish
@@ -84,19 +88,62 @@ export function referenceDrags() {
         'pointermove',
         (move) => {
           if (move.pointerId !== pointerId || !move.isTrusted) return
-          if (!(move.buttons & 1)) return finish()
-          if (Math.max(Math.abs(move.clientX - clientX), Math.abs(move.clientY - clientY)) < 4) return
-          // Release pointer capture before the native drag loop takes over.
-          finish()
+          if (!(move.buttons & 1) || ui.app !== owner || !link.isConnected || blocked()) return finish()
+          const { clientX: x, clientY: y } = move
+          if (!label && Math.max(Math.abs(x - clientX), Math.abs(y - clientY)) < 4) return
           dragged = link
-          if (ui.app === owner && link.isConnected) drag()
+          if (!item) return
+          // Keep in-window gestures in the WebView. Windows takes ownership
+          // only at the edge, and a drag back in uses the ordinary drop route.
+          if (
+            desktop &&
+            Array.isArray(item) &&
+            (x <= 0 || y <= 0 || x >= innerWidth - 1 || y >= innerHeight - 1)
+          ) {
+            finish()
+            exporting = true
+            void owner.transferFile('drag_file', item[0]).finally(() => {
+              exporting = false
+            })
+            return
+          }
+          label ??= dragLabel(Array.isArray(item) ? basename(item[0]) : item.name)
+          label.style.translate = x + 14 + 'px ' + (y + 10) + 'px'
+          const editor = editorAt(x, y)
+          if (target !== editor) {
+            target?.removeAttribute('data-file-drop')
+            target = editor && fileTarget(editor, item) ? editor : undefined
+            target?.setAttribute('data-file-drop', '')
+          }
         },
         { signal },
       )
       // A streamed reply can replace the pressed node and its capture.
-      window.addEventListener('pointerup', finish, { signal })
+      window.addEventListener(
+        'pointerup',
+        (up) => {
+          if (up.pointerId !== pointerId) return
+          finish()
+          if (dragged !== link || owner !== ui.app || !link.isConnected || blocked()) return
+          const editor = editorAt(up.clientX, up.clientY)
+          if (editor && item) fileTarget(editor, item)?.()
+          else if (link.hasAttribute('data-image-ref')) selection?.selectAllChildren(link)
+        },
+        { signal },
+      )
+      window.addEventListener(
+        'keydown',
+        (key) => {
+          if (dragged === link && key.key === 'Escape') {
+            key.preventDefault()
+            key.stopImmediatePropagation()
+            finish()
+          }
+        },
+        { capture: true, signal },
+      )
       window.addEventListener('pointercancel', finish, { signal })
-      link.addEventListener('lostpointercapture', finish, { signal })
+      window.addEventListener('lostpointercapture', finish, { signal })
       window.addEventListener('blur', finish, { signal })
     },
     options,
@@ -124,7 +171,7 @@ export function referenceDrags() {
 function zone({ x, y }: { x: number; y: number }) {
   const hit = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)
   if (!hit || hit.closest('[inert]')) return null
-  return hit.closest<HTMLElement>('nav.history, .left-actions, .workspace')
+  return hit.closest<HTMLElement>('nav.history, .left-actions, .side-chat .entry, .workspace')
 }
 
 export function fileDrops() {
@@ -152,8 +199,14 @@ export function fileDrops() {
     const items = dropping ? event.paths : current?.paths
     if (!next || !items?.length) return
     const owner = ui.app
-    const project = !next.classList.contains('workspace')
+    const project = next.matches('nav.history, .left-actions')
     try {
+      if (next.matches('.entry')) {
+        const insert = fileTarget(next, items)
+        if (dropping) insert?.()
+        else if (insert) highlight(next)
+        return
+      }
       if (project && items.length === 1) {
         // Probe at most once per drag, only over a project target. The final
         // native drop can also arrive without an enter event.

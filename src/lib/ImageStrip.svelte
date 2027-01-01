@@ -73,6 +73,10 @@
         if (move.pointerId !== e.pointerId) return
         const dx = move.clientX - e.clientX
         if (!row.hasPointerCapture(e.pointerId)) {
+          // A vertical gesture on a message thumbnail is a drag to the
+          // composer. Do not steal its capture on a later diagonal move.
+          const dy = Math.abs(move.clientY - e.clientY)
+          if (!onremove && dy >= 4 && dy > Math.abs(dx)) return finish()
           if (Math.abs(dx) < 5 || !row.isConnected || !move.buttons) return
           row.setPointerCapture(e.pointerId)
           row.classList.add('dragging')

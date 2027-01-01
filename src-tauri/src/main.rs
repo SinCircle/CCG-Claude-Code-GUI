@@ -286,6 +286,7 @@ fn main() {
             documents::open_directory,
             documents::reveal_document,
             documents::transfer::copy_file,
+            documents::transfer::clipboard_files,
             documents::transfer::drag_file,
             explorer_menu::set_explorer_menu,
             is_project_folder,

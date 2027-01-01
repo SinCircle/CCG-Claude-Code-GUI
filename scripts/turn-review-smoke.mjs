@@ -121,6 +121,30 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.ok(
     await hunks.evaluateAll((nodes) => nodes.every((node) => node.scrollWidth > node.clientWidth)),
   )
+  await hunks.first().hover()
+  const checkEdges = async () => {
+    const gaps = await panel.locator('.hunks').evaluateAll((files) =>
+      files.map((file) => {
+        const first = file.firstElementChild
+        const last = file.lastElementChild
+        const start = (first.querySelector('.diff-line') ?? first).getBoundingClientRect()
+        const end = (last.querySelector('.diff-line:last-child') ?? last).getBoundingClientRect()
+        const bounds = file.getBoundingClientRect()
+        return [start.top - bounds.top, bounds.bottom - end.bottom]
+      }),
+    )
+    assert.equal(gaps.length, 2)
+    assert.ok(
+      gaps.flat().every((gap) => Math.abs(gap) < 0.01),
+      JSON.stringify(gaps),
+    )
+  }
+  await checkEdges()
+  assert.ok(
+    await hunks.evaluateAll((nodes) =>
+      nodes.every((node) => getComputedStyle(node).scrollbarWidth === 'none'),
+    ),
+  )
   await hunks.first().evaluate((node) => {
     node.scrollLeft = 60
   })
@@ -128,6 +152,7 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.ok(left > 0 && right === 0)
   await panel.locator('.wrap-toggle').click()
   assert.deepEqual(await offsets(), [0, 0])
+  await checkEdges()
   await checkSpacing()
   await panel.locator('.wrap-toggle').click()
   const visible = await editedFile.locator('.diff-line').count()
@@ -184,6 +209,14 @@ await desktopSmoke(async ({ page, screenshot, cwd }) => {
   assert.equal((await inspect()).find((f) => f.path === edited.path).status, 'conflict')
   await panel.locator('.refresh').click()
   await editedFile.locator('.note').waitFor()
+  const spacing = await editedFile.locator('.note').evaluate((note) => {
+    const text = document.createRange()
+    text.selectNodeContents(note.lastChild)
+    const label = text.getBoundingClientRect()
+    const first = note.nextElementSibling.firstElementChild.getBoundingClientRect()
+    return [label.top - note.getBoundingClientRect().top, first.top - label.bottom]
+  })
+  assert.ok(Math.abs(spacing[0] - spacing[1]) <= 1, JSON.stringify(spacing))
   assert.equal(await editedFile.locator('.undo').count(), 0)
   writeFileSync(path, edited.after)
   await revert()

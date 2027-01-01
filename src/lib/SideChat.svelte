@@ -11,11 +11,12 @@
   import ReplyStatus from './ReplyStatus.svelte'
   import { replyState } from './replyState.svelte'
   import References from './References.svelte'
-  import { quotes } from './mentions'
+  import { mentions } from './mentions'
+  import { fileInput } from './fileInput'
   import { quotePaste } from './quotePaste'
   let input: HTMLTextAreaElement, log: HTMLElement
   let mirror = $state<HTMLElement>()
-  const draft = $derived(quotes(app.sideDraft))
+  const draft = $derived(mentions(app.sideDraft))
   function updateDraft(patch: { text: string; caret: number }) {
     app.sideDraft = patch.text
     if (input.value !== draft.value) {
@@ -133,7 +134,7 @@
     {#each exchanges as item, i}
       {@const incoming = i === exchanges.length - 1 && item !== initialTail && app.side === 'question'}
       {@const reporting = item === revealing}
-      <div class="question"><References parts={quotes(item.question, true).parts} /></div>
+      <div class="question"><References parts={mentions(item.question, true).parts} /></div>
       <div class="reply">
         {#if item.response}
           <div class="answer" in:arrive={incoming}>
@@ -177,6 +178,10 @@
       <textarea
         rows="1"
         bind:this={input}
+        use:fileInput={{
+          insert: insertReference,
+          failed: () => app.fail(t('无法粘贴文件，请重试。', 'Could not paste files. Try again.')),
+        }}
         use:quotePaste={insertReference}
         value={draft.value}
         oninput={(e) =>
@@ -308,6 +313,9 @@
     border-radius: 19px;
     background: var(--panel);
     box-shadow: var(--shadow);
+  }
+  .entry:global([data-file-drop]) {
+    outline: 2px dashed var(--accent);
   }
   .editor,
   textarea {

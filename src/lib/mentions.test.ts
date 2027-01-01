@@ -1,6 +1,5 @@
 import { quoteMention } from './referenceTokens'
 import { pasteReference } from './quotePaste'
-import { quotes } from './mentions'
 import { orderImages } from './inlineImages'
 import { expect, it } from 'vitest'
 import { mentions, fileMention, mentionQuery, promptLabel, iconSpace, sessionMention } from './mentions'
@@ -16,7 +15,7 @@ it('quotes 500 Unicode characters or ten pasted lines without nesting or attachi
     const view = mentions(pasted, false, 1)
     expect(view.files).toHaveLength(1)
     expect(view.files[0].quote?.text).toBe(text.replaceAll('\r\n', '\n'))
-    expect(quotes('@"demo.ts" ' + pasted).files).toHaveLength(1)
+    expect(mentions('@"demo.ts" ' + pasted).files.map((f) => f.path)).toEqual(['demo.ts', undefined])
   }
 })
 import { commandHints } from './commandHints'

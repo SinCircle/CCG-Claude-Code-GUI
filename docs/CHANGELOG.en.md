@@ -2,6 +2,14 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.82 File references, chat notifications and folding
+
+- Copy files or folders in File Explorer or CCG and paste them as references into the main or side chat. You can paste several at once. Copied image files become path references. Pasted screenshots still attach as images in the main chat.
+- Drag file and folder links from messages or file paths from the right panel into either chat input. Press Esc to cancel. Folder links now have a Copy folder action.
+- The new Other chats while CCG is in focus option in Settings → General → Notifications is on by default. Turn it off to see only unread indicators while using CCG. Notifications still appear when you switch to another app.
+- The work section collapses as the final reply starts. The transition is smoother and does not repeat when the reply finishes.
+- Changes opens a single file by default and keeps multiple files collapsed. Diffs no longer have extra space above or below the code. Long lines still scroll horizontally without a visible scrollbar.
+
 ## 0.4.81 Resuming tasks, dragging folders and notification icons
 
 - After you click Continue, CCG folds the work before and after the interruption into one section when the final reply arrives. Expand it to see the interruption and tool calls. This also works when you reopen a chat before continuing.

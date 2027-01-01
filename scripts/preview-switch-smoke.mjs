@@ -397,13 +397,22 @@ async function checkReportContinuation(page) {
       type: 'assistant',
       message: { content: [{ type: 'tool_use', name: 'Read', id, input: { file_path: id + '.md' } }] },
     })
-    const report = (id) => [
+    const report = (id, timestamp) => [
       { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } },
-      { type: 'assistant', message: { content: 'Reported ' + id } },
+      { type: 'assistant', timestamp, message: { content: 'Reported ' + id } },
     ]
     app.events = [{ type: 'user', message: { content: 'Check files' } }, tool('one'), ...report('one')]
     window.resumeTools = () => (app.events = [...app.events, tool('two')])
     window.finishTools = () => (app.events = [...app.events, ...report('two')])
+    window.moreWork = () => {
+      app.events = [
+        { type: 'user', timestamp: '2026-12-01T10:00:00Z', message: { content: 'Another check' } },
+        tool('three'),
+        ...report('three', '2026-12-01T10:00:04Z'),
+        tool('four'),
+      ]
+    }
+    window.lastReport = () => (app.events = [...app.events, ...report('four', '2026-12-01T10:00:10Z')])
   })
   const summary = page.locator('.process > .summary')
   const tools = page.locator('.timeline > section > .summary')
@@ -428,6 +437,25 @@ async function checkReportContinuation(page) {
   assert.equal(await summary.count(), 0)
   assert.equal(await tools.count(), 2)
   assert.ok(await report.evaluate((el) => el.isConnected))
+
+  // An earlier report may be followed by more tools. Its summary stays
+  // anchored as the intervening text and next group join the same fold.
+  await page.evaluate(() => window.moreWork())
+  await page.locator('.summary.live').filter({ hasText: 'Reading four.md' }).waitFor()
+  const positions = await summary.evaluate(async (button) => {
+    const top = () => button.getBoundingClientRect().top
+    const samples = [top()]
+    window.lastReport()
+    const start = performance.now()
+    do {
+      await new Promise(requestAnimationFrame)
+      samples.push(top())
+    } while (performance.now() - start < 320)
+    return samples
+  })
+  assert.ok(Math.max(...positions) - Math.min(...positions) < 1, JSON.stringify(positions))
+  assert.equal(await summary.innerText(), 'Worked for 10s')
+  assert.equal(await page.locator('.process + article .prose').innerText(), 'Reported four')
 }
 
 function eventSender(page, embedded = false) {
@@ -881,7 +909,7 @@ async function checkImageDisclosure(page, motion) {
       content: i === 25 ? [image] : '',
     }))
     ui.app.events = [
-      { type: 'user', message: { content: 'Check images' } },
+      { type: 'user', timestamp: '2026-12-01T10:00:00Z', message: { content: 'Check images' } },
       { type: 'assistant', message: { content: calls } },
     ]
     window.finishReads = () => {
@@ -898,18 +926,32 @@ async function checkImageDisclosure(page, motion) {
       else if (action === 'toggle') node.previousElementSibling.click()
       else if (action === 'summary') node.querySelector('.summary').click()
       else if (action === 'image') window.deliver()
-      else if (action === 'completion') {
-        ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
+      else if (action === 'report') {
+        ui.app.events = [
+          ...ui.app.events,
+          { type: 'assistant', timestamp: '2026-12-01T10:00:04Z', message: { content: 'Done' } },
+        ]
       }
       const start = performance.now()
       do {
         await new Promise(requestAnimationFrame)
-        frames.push(node.offsetHeight)
+        if (action === 'report') {
+          // Measuring the whole timeline misses a report painted above
+          // its outgoing tools or a bottom edge that bounces at teardown.
+          const answer = node.querySelector(':scope > article:not(.user)')
+          frames.push(answer.getBoundingClientRect().top - node.getBoundingClientRect().top)
+        } else frames.push(node.offsetHeight)
       } while (performance.now() - start < 360)
       return frames
     }, action)
     const [lo, hi] = [heights[0], heights.at(-1)].sort((a, b) => a - b)
     assert.ok(hi - lo > 100, JSON.stringify(heights))
+    if (action === 'report') {
+      assert.ok(
+        heights.every((h, i) => i < 2 || h <= heights[i - 1] + 1),
+        JSON.stringify(heights),
+      )
+    }
     // A slide to the empty image's 12px margin followed by an instant
     // jump to its natural height is not an animated preview.
     const inset = action === 'arrival' ? (hi - lo) * 0.1 : 1
@@ -942,19 +984,19 @@ async function checkImageDisclosure(page, motion) {
   assert.equal(await header.getAttribute('aria-expanded'), 'false')
   await body.locator('.compact img').waitFor()
 
-  // A report can be followed by more tools. Keep the inspected group inline
-  // until the turn receipt arrives, then animate the fold exactly once.
+  // Even an expanded, scrollable tool list should contract as the report
+  // appears. The final duration must not replay the transition.
   await trace(body, 'toggle')
+  await trace(page.locator('.timeline'), 'report')
+  const summary = page.locator('.process > .summary')
+  assert.equal(await summary.innerText(), 'Worked for 4s')
+  const old = await summary.elementHandle()
   await page.evaluate(async () => {
     const { ui } = await import('/src/lib/session.svelte.ts')
-    ui.app.events = [...ui.app.events, { type: 'assistant', message: { content: 'Done' } }]
+    ui.app.events = [...ui.app.events, { type: 'result', duration_ms: 5000, result: 'Done' }]
   })
-  await page.getByText('Done', { exact: true }).waitFor()
-  const summary = page.locator('.process > .summary')
-  assert.equal(await summary.count(), 0)
-  assert.equal(await page.locator('.timeline > section .tool').count(), 26)
-  await trace(page.locator('.timeline'), 'completion')
   assert.equal(await summary.innerText(), 'Worked for 5s')
+  assert.ok(await old.evaluate((el) => el.isConnected && !el.parentElement.getAnimations().length))
   assert.equal(await summary.getAttribute('aria-expanded'), 'false')
   assert.equal(await page.locator('.timeline > section').count(), 1)
   assert.equal(await page.locator('.fold-body').count(), 0)

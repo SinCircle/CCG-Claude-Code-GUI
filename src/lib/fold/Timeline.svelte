@@ -16,7 +16,7 @@
   import Copy from './Copy.svelte'
   import Markdown from './Markdown.svelte'
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
-  import { directTools, disclosureKeys, processLabel, reportingReply } from './turns'
+  import { directTools, disclosureKeys, processLabel, reportingReply, type TimelineRow } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
   import { trackSteers } from './steerMotion'
@@ -92,7 +92,8 @@
     return text
   }
   let opened = $state.raw(new Set<number>())
-  let root: HTMLElement
+  // The pre-effects below also run before bind:this has mounted the lane.
+  let root = $state<HTMLElement>()!
   const term = $derived(find?.term.trim() || '')
   const includeProcess = $derived(!!find?.includeProcess)
   const results = $derived(term ? findInRows(rows, term, lang, includeProcess, busy) : [])
@@ -228,7 +229,7 @@
 </script>
 
 <svelte:window onkeydown={toggleAll} />
-{#snippet entry(row: Row)}
+{#snippet entry(row: Row, previous?: TimelineRow | null)}
   {#if row.kind === 'group'}
     <Activity
       group={row}
@@ -299,6 +300,8 @@
       data-message={row.key}
       data-waiting={waitingId}
       class:user={row.kind === 'user'}
+      class:stacked={row.kind === 'user' && row.steer && previous?.kind === 'user'}
+      class:answer={row.kind === 'assistant' && previous?.kind === 'process'}
       class:error={row.error}
       out:foldTurn|global={row.key}
     >
@@ -360,7 +363,7 @@
       {zh ? '加载更早的消息' : 'Show earlier messages'}
     </button>
   {/if}
-  {#each entries as row (row?.kind === 'user' && row.uuid ? row.uuid : (row?.key ?? 'status'))}
+  {#each entries as row, i (row?.kind === 'user' && row.uuid ? row.uuid : (row?.key ?? 'status'))}
     {@const stamp = row?.kind === 'user' && !row.steer ? dividers?.get(row.key) : undefined}
     {#if stamp != null}
       {@const when = timeLabel(stamp, lang, today)}
@@ -406,7 +409,7 @@
         {/if}
       </section>
     {:else}
-      {@render entry(row)}
+      {@render entry(row, entries[i - 1])}
     {/if}
   {/each}
 </div>
@@ -490,7 +493,15 @@
       transparent
     );
   }
-  .process + article:not(.user) {
+  /* A keyed update can insert the report before the outgoing tools.
+     Keep the answer below those rows without moving an existing summary. */
+  .timeline:has(> :global([inert]:is(article, section, .notice)))
+    > .process:not(:has(~ .process))
+    ~ :global(:not([inert]:is(article, section, .notice))) {
+    order: 1;
+  }
+  /* Space the new neighbours before the outgoing rows leave the DOM. */
+  .answer:not([inert]) {
     margin-top: -4px;
   }
   .process-body:not(.direct) {
@@ -557,8 +568,14 @@
   }
   /* Use the timeline gap for both tools and answers. Only prompts in a
      stack sit closer together, independent of the main or side view. */
-  .user + .user {
+  .user + .user,
+  .user.stacked {
     margin-top: calc(8px - var(--turn-gap));
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .user.stacked {
+      transition: margin-top 185ms var(--ease-out);
+    }
   }
   /* Keep the article's hit area and the copy button still. The message
      slides one slot, including any attachments, without rewrapping. */

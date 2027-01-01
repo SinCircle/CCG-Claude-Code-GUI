@@ -34,6 +34,9 @@ function mockDesktop({ a, b, folders, useDefaults }) {
     trustChecks: 0,
     launches: [],
     probes: [],
+    clipboard: [],
+    foreground: true,
+    notices: [],
     drop(type, position, paths) {
       events['tauri://drag-' + type]({ payload: { position, paths } })
     },
@@ -63,7 +66,12 @@ function mockDesktop({ a, b, folders, useDefaults }) {
           events[args.event] = callbacks[args.handler]
           return args.handler
         case 'window_in_foreground':
-          return true
+          return fixture.foreground
+        case 'clipboard_files':
+          return fixture.clipboard
+        case 'notify_session':
+          fixture.notices.push(args)
+          return
         case 'plugin:dialog|open':
           return b.cwd
         case 'is_project_folder':
@@ -291,7 +299,8 @@ async function projectSwitch(browser, base) {
   page.setDefaultTimeout(5500)
   await page.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()))
   await page.addInitScript(mockDesktop, { a, b, folders: true })
-  await page.goto(base)
+  // The first navigation includes Vite's cold module compilation.
+  await page.goto(base, { timeout: 45000 })
   const shelf = page.locator('.shelf .project')
   const trigger = page.locator('.switch-project')
   const list = page.locator('.project-list')
@@ -383,6 +392,55 @@ async function projectDrop(browser, base) {
   await page.waitForFunction(() => document.querySelector('.composer textarea').value.includes('Beta'))
   await page.locator('header .side-button').click()
   await page.locator('aside .side-chat').hover()
+  const side = '.side-chat textarea'
+  const file = a.cwd + '\\资料\\计划 ①.docx'
+  const image = b.cwd + '\\图片.png'
+  const paste = async (selector, paths) => {
+    await page.evaluate((paths) => {
+      window.fixture.clipboard = paths
+    }, paths)
+    await page.locator(selector).click({ button: 'right' })
+    await page.locator('.context-menu:not([inert]) [data-action=paste]').click()
+  }
+  const readDrafts = () =>
+    page.evaluate(async () => {
+      const { ui } = await import('/src/lib/session.svelte.ts')
+      return [ui.app.draft.text, ui.app.sideDraft, ui.app.draft.files.length]
+    })
+  const initial = await readDrafts()
+  await paste(side, [file, b.cwd, file, image])
+  await page.locator('.side-chat mark.file-link').nth(2).waitFor()
+  assert.deepEqual(await readDrafts(), [
+    initial[0],
+    '@"' + file + '" @"' + b.cwd + '" @"' + image + '" ',
+    0,
+  ])
+  await send(side, 'enter', [a.cwd])
+  await page.locator('.side-chat .entry[data-file-drop]').waitFor()
+  await send(side, 'drop', [a.cwd])
+  await page.locator('.side-chat mark.file-link').nth(3).waitFor()
+  const afterSide = await readDrafts()
+  assert.equal(afterSide[0], initial[0])
+  assert.ok(afterSide[1].endsWith('@"' + a.cwd + '" '))
+  await paste(editor, [image, file])
+  await page.locator('.composer mark.file-link').nth(2).waitFor()
+  const afterMain = await readDrafts()
+  assert.ok(afterMain[0].includes('@"' + image + '" @"' + file + '"'))
+  assert.equal(afterMain[1], afterSide[1])
+  assert.equal(afterMain[2], 0)
+  // A late response must not paste into a different draft or replace edits.
+  assert.equal(
+    await page.evaluate(async () => {
+      const { pasteFiles } = await import('/src/lib/fileInput.ts')
+      const field = document.querySelector('.side-chat textarea')
+      field.focus()
+      const pending = pasteFiles(field)
+      document.querySelector('.composer textarea').focus()
+      return await pending
+    }),
+    true,
+  )
+  assert.deepEqual(await readDrafts(), afterMain)
   const probes = await page.evaluate(() => window.fixture.probes.length)
   await send('aside .side-chat', 'drop', [b.cwd + '\\notes.txt'])
   await page.waitForFunction(() =>
@@ -422,8 +480,47 @@ async function projectDrop(browser, base) {
     draft,
   )
   assert.equal(await page.evaluate(() => window.fixture.starts), 2)
+  await checkNotifications(page)
   assert.deepEqual(errors, [])
   await page.close()
+}
+
+async function checkNotifications(page) {
+  const checks = await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    const current = ui.app
+    const other = ui.tabs.find((tab) => tab !== current)
+    const { notices } = window.fixture
+    const entries = []
+    async function check(tab, kind) {
+      tab.acknowledge()
+      if (kind === 'done') tab.completeIfIdle('ready')
+      else tab.report('action')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await tab.delivery
+      entries.push([tab.notice, notices.length, notices.every((n) => n.key === String(other.key))])
+    }
+    await check(current, 'done')
+    await check(other, 'done')
+    await check(other, 'action')
+    current.setNotifyOtherChats(false)
+    await check(other, 'done')
+    await check(other, 'action')
+    window.fixture.foreground = false
+    await check(other, 'done')
+    current.setNotifications(false)
+    await check(other, 'action')
+    return entries
+  })
+  assert.deepEqual(checks, [
+    ['', 0, true],
+    ['done', 1, true],
+    ['action', 2, true],
+    ['done', 2, true],
+    ['action', 2, true],
+    ['done', 3, true],
+    ['action', 3, true],
+  ])
 }
 
 const server = await createServer({
@@ -438,7 +535,7 @@ try {
   await projectSwitch(browser, server.resolvedUrls.local[0])
   console.log('Recent projects, hover, keyboard, narrow layout and default folder passed')
   await projectDrop(browser, server.resolvedUrls.local[0])
-  console.log('Project drop zones, DPI, direct opening, attachments and tab reuse passed')
+  console.log('Project drops, file paste in both editors, tab reuse and foreground notifications passed')
   for (const folders of [false, true]) {
     for (const useDefaults of [false, true]) {
       const label = (folders ? 'folders + idle' : 'history') + (useDefaults ? ' inherited' : ' explicit')

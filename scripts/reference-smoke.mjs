@@ -412,6 +412,36 @@ try {
   await page.evaluate(() => getSelection().removeAllRanges())
   await selectedIcon.waitFor({ state: 'detached' })
 
+  // Dragging an existing screenshot reuses its pixels, while a file or
+  // folder link inserts its own path into the chosen editor only.
+  const dragToInput = async (from, to) => {
+    await from.hover()
+    await page.mouse.down()
+    await to.hover({ force: true })
+    await page.locator('[data-file-drop]').waitFor()
+    await page.mouse.up()
+    await page.locator('[data-file-drop]').waitFor({ state: 'detached' })
+    assert.equal(await viewer.count(), 0)
+  }
+  const oldDraft = await page.evaluate(() => JSON.stringify(app.draft))
+  await dragToInput(image, area)
+  await page.waitForFunction(() => app.draft.files.length === 3)
+  assert.equal(await page.evaluate(() => app.draft.files[2].data === app.draft.files[1].data), true)
+  await page.evaluate((draft) => {
+    app.draft = JSON.parse(draft)
+    app.side = 'question'
+  }, oldDraft)
+  const otherEditor = page.locator('.side-chat textarea')
+  await otherEditor.waitFor()
+  await dragToInput(pdf, otherEditor)
+  assert.equal(await page.evaluate(() => app.sideDraft), '@"资料/代数.PDF" ')
+  assert.equal(await page.evaluate(() => JSON.stringify(app.draft)), oldDraft)
+  await page.evaluate(() => {
+    app.sideDraft = ''
+    app.side = ''
+  })
+  await otherEditor.waitFor({ state: 'detached' })
+
   const sent = last.locator('[data-quote-ref]')
   assert.equal(await sent.getAttribute('title'), origin + '\n需要核对这段话。')
   await sent.click()

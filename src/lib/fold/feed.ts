@@ -375,6 +375,7 @@ export class Feed {
       const created = this.text('assistant', text, undefined, error)
       // Classify once, at the first visible text, not on every delta or replay.
       const row = this.rows[created.row]
+      row.timestamp ??= event?.ccgReceivedAt
       if (event?.ccgPendingWork) row.pending = event.ccgPendingWork
       else if (event?.message?.stop_reason === 'tool_use') row.pending = 'tool'
       return created

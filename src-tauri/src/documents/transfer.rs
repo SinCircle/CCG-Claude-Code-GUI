@@ -1,5 +1,5 @@
-//! Export validated local items to the Windows Shell, never as text paths.
-use super::{local_file, wide, Result};
+//! Exchange local file references with the Windows Shell.
+use super::{local_file, resolve, wide, Result};
 use std::{
     path::{Path, PathBuf},
     ptr, thread,
@@ -15,20 +15,79 @@ use windows::{
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HGLOBAL, HWND},
     System::{
-        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
+            OpenClipboard, SetClipboardData,
+        },
         Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         Ole::{OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT_COPY},
     },
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
-        Shell::{SHDoDragDrop, DROPFILES},
+        Shell::{DragQueryFileW, SHDoDragDrop, DROPFILES},
     },
 };
 
 const FAILED: &str = "clipboard_failed";
 const DRAG_FAILED: &str = "drag_failed";
+const READ_FAILED: &str = "clipboard_read_failed";
 
-fn drag_source(cwd: &str, value: &str) -> Result<PathBuf> {
+// CF_HDROP contains paths, including directories. Do not open the files or
+// consume Explorer's cut operation. The borrowed HDROP stays on the clipboard.
+fn file_paths(drop: HGLOBAL) -> Result<Vec<String>> {
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0) };
+    let mut paths = Vec::new();
+    for index in 0..count {
+        let len = unsafe { DragQueryFileW(drop, index, ptr::null_mut(), 0) };
+        if !(1..32767).contains(&len) {
+            return Err("invalid_path");
+        }
+        let mut buf = vec![0; len as usize + 1];
+        if unsafe { DragQueryFileW(drop, index, buf.as_mut_ptr(), len + 1) } != len {
+            return Err(READ_FAILED);
+        }
+        let value = String::from_utf16(&buf[..len as usize]).map_err(|_| "invalid_path")?;
+        // Only absolute local paths can become quoted CLI mentions.
+        let path = resolve("", &value)?;
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    Ok(paths)
+}
+
+#[tauri::command]
+pub async fn clipboard_files() -> Result<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let format = CF_HDROP.into();
+        for attempt in 0..5 {
+            if unsafe { IsClipboardFormatAvailable(format) } == 0 {
+                return Ok(Vec::new());
+            }
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(12));
+            }
+            // SAFETY: open, query and close on this worker thread. The OS
+            // owns the handle; copy every name before releasing the clipboard.
+            unsafe {
+                if OpenClipboard(ptr::null_mut()) == 0 {
+                    continue;
+                }
+                let handle = GetClipboardData(format);
+                let result = if handle.is_null() {
+                    Err(READ_FAILED)
+                } else {
+                    file_paths(handle)
+                };
+                CloseClipboard();
+                return result;
+            }
+        }
+        Err(READ_FAILED)
+    })
+    .await
+    .map_err(|_| READ_FAILED)?
+}
+
+fn transfer_source(cwd: &str, value: &str) -> Result<PathBuf> {
     let (path, meta) = local_file(cwd, value)?;
     // resolve() strips trailing separators. An explicit folder reference
     // must never silently export a regular file with the same name.
@@ -49,14 +108,15 @@ impl Drop for FileDrop {
 }
 
 fn prepare(cwd: &str, value: &str) -> Result<FileDrop> {
-    let (path, meta) = local_file(cwd, value)?;
-    if !meta.is_file() {
-        return Err("directory");
-    }
+    let path = transfer_source(cwd, value)?;
     let mut names = wide(&path);
     names.push(0); // A second NUL terminates the list.
+    pack_drop(&names)
+}
+
+fn pack_drop(names: &[u16]) -> Result<FileDrop> {
     let offset = size_of::<DROPFILES>();
-    let bytes = offset + size_of_val(names.as_slice());
+    let bytes = offset + size_of_val(names);
     // SAFETY: one movable allocation holds the packed header followed by the
     // entire UTF-16 list. It is unlocked before either transfer or cleanup.
     unsafe {
@@ -159,7 +219,7 @@ fn drag(owner: HWND, path: &Path) -> Result<()> {
 #[tauri::command]
 pub async fn drag_file(window: tauri::WebviewWindow, cwd: String, path: String) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let path = drag_source(&cwd, &path)?;
+        let path = transfer_source(&cwd, &path)?;
         let owner = window.hwnd().map_err(|_| DRAG_FAILED)?.0 as usize;
         // Dispatch after the WebView's pointer handler has returned. Keep
         // the IPC request live until the native drop loop actually finishes.
@@ -179,7 +239,6 @@ pub async fn drag_file(window: tauri::WebviewWindow, cwd: String, path: String) 
 mod tests {
     use super::*;
     use std::fs;
-    use windows_sys::Win32::UI::Shell::DragQueryFileW;
 
     fn read_drop(handle: HGLOBAL) -> (u32, PathBuf) {
         let mut buf = [0u16; 1024];
@@ -197,6 +256,29 @@ mod tests {
     }
 
     #[test]
+    fn reads_mixed_shell_paths_in_order_without_a_fixed_size_buffer() {
+        let long = format!(r"C:\{}目录\记录.txt", "nested\\".repeat(200));
+        let paths = [r"D:\资料 文件夹", long.as_str(), r"C:\pic 🖼.png"];
+        let list = |paths: &[&str]| {
+            let mut names = Vec::new();
+            for path in paths {
+                names.extend(wide(Path::new(path)));
+            }
+            names.push(0);
+            pack_drop(&names).unwrap()
+        };
+        assert_eq!(file_paths(list(&paths).0).unwrap(), paths);
+        for bad in [
+            r"relative.txt",
+            r"\\host\folder",
+            r"C:\a.txt:stream",
+            "C:\\a\ntext",
+        ] {
+            assert_eq!(file_paths(list(&[bad]).0), Err("invalid_path"));
+        }
+    }
+
+    #[test]
     fn shell_reads_one_original_unicode_file_without_touching_the_clipboard() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
@@ -206,10 +288,12 @@ mod tests {
         for value in [name, path.to_str().unwrap()] {
             let item = prepare(cwd, value).unwrap();
             assert_eq!(read_drop(item.0), (1, path.clone()));
+            assert_eq!(file_paths(item.0).unwrap(), [path.to_str().unwrap()]);
         }
         assert_eq!(fs::read(&path).unwrap(), [0, 253, 255]);
         assert!(matches!(prepare(cwd, "absent.txt"), Err("not_found")));
-        assert!(matches!(prepare(cwd, "."), Err("directory")));
+        let folder = prepare(cwd, ".").unwrap();
+        assert_eq!(file_paths(folder.0).unwrap(), [cwd]);
         for value in [r"\\host\file", "C:relative", "file:stream", "nul"] {
             assert!(matches!(prepare(cwd, value), Err("invalid_path")));
         }
@@ -237,7 +321,7 @@ mod tests {
             r"测试 资料\",
             "测试 资料/sub.folder",
         ] {
-            let source = drag_source(cwd, value).unwrap();
+            let source = transfer_source(cwd, value).unwrap();
             let dropped = with_shell_item(&source, |item| {
                 let format = FORMATETC {
                     cfFormat: CF_HDROP,
@@ -266,7 +350,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
         fs::write(dir.path().join("file"), "untouched").unwrap();
-        assert_eq!(drag_source(cwd, "gone/"), Err("not_found"));
+        assert_eq!(transfer_source(cwd, "gone/"), Err("not_found"));
         for value in [
             "file/",
             r"file\",
@@ -275,7 +359,7 @@ mod tests {
             "nul",
             "C:relative",
         ] {
-            assert_eq!(drag_source(cwd, value), Err("invalid_path"), "{value}");
+            assert_eq!(transfer_source(cwd, value), Err("invalid_path"), "{value}");
         }
     }
 }
