@@ -37,8 +37,6 @@
 
 <style>
   .reply-copy {
-    font: var(--body);
-    top: calc((1lh - var(--message-button)) / 2);
     right: 100%;
     padding-right: var(--reply-gutter, var(--message-inset));
   }

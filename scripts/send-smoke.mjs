@@ -305,17 +305,6 @@ try {
   await page.waitForFunction(
     () => getComputedStyle(document.querySelector('.insert').parentElement).opacity === '0',
   )
-  async function settleSlide(prompt) {
-    await prompt.evaluate((node) =>
-      Promise.all(
-        node
-          .getAnimations()
-          .filter((a) => a instanceof CSSTransition)
-          .map((a) => a.finished),
-      ),
-    )
-    return prompt.boundingBox()
-  }
   for (const width of [1050, 410, 720]) {
     await page.setViewportSize({ width, height: 740 })
     const index = width === 410 ? 0 : 1
@@ -323,17 +312,19 @@ try {
     const button = insert.nth(index)
     const before = await prompt.boundingBox()
     await prompt.hover()
-    const shifted = await settleSlide(prompt)
     await button.hover()
+    await button.evaluate((el) => Promise.all(el.parentElement.getAnimations().map((a) => a.finished)))
     const geometry = await button.evaluate((button) => {
       const box = button.getBoundingClientRect()
-      const bubble = button.closest('article').querySelector('.prompt').getBoundingClientRect()
+      const prompt = button.closest('article').querySelector('.prompt')
+      const bubble = prompt.getBoundingClientRect()
       const copy = button.nextElementSibling.getBoundingClientRect()
       return {
         gap: box.left - bubble.right,
         end: Math.max(box.right, copy.right),
-        horizontal: copy.left >= box.right && copy.top === box.top,
-        slot: copy.left - box.left,
+        aligned: copy.left === box.left && copy.top >= box.bottom,
+        step: copy.top - box.top,
+        line: parseFloat(getComputedStyle(prompt).lineHeight),
         visible: getComputedStyle(button.parentElement).opacity === '1',
       }
     })
@@ -341,13 +332,14 @@ try {
       geometry.gap >= 0 &&
         geometry.gap <= 8 &&
         geometry.end <= width &&
-        geometry.horizontal &&
+        geometry.aligned &&
+        Math.abs(geometry.step - geometry.line) < 0.1 &&
         geometry.visible,
       JSON.stringify(geometry),
     )
-    assert.deepEqual(shifted, { ...before, x: before.x - geometry.slot })
+    assert.deepEqual(await prompt.boundingBox(), before)
     await page.mouse.move(8, 8)
-    assert.deepEqual(await settleSlide(prompt), before)
+    assert.deepEqual(await prompt.boundingBox(), before)
   }
   await page.setViewportSize({ width: 1050, height: 740 })
   // Both buttons must remain reachable without a mouse or a motion delay.
@@ -357,11 +349,10 @@ try {
   await page.keyboard.press('Tab')
   const copy = page.locator('.timeline [data-waiting] [data-copy]').last()
   assert.equal(await copy.evaluate((el) => el.matches(':focus-visible')), true)
-  const shifted = await waiting.last().boundingBox()
-  assert.ok(shifted.x < rest.x)
+  assert.deepEqual(await waiting.last().boundingBox(), rest)
   await page.keyboard.press('Shift+Tab')
   assert.equal(await insert.last().evaluate((el) => el.matches(':focus-visible')), true)
-  assert.deepEqual(await waiting.last().boundingBox(), shifted)
+  assert.deepEqual(await waiting.last().boundingBox(), rest)
   await editor.focus()
   assert.deepEqual(await waiting.last().boundingBox(), rest)
   await page.emulateMedia({ reducedMotion: 'no-preference' })

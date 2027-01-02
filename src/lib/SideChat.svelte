@@ -283,13 +283,8 @@
   .answer,
   .reply > :global(.notice.error) {
     position: relative;
-    margin-bottom: 18px;
-  }
-  .answer {
     margin-left: calc(var(--message-rail) - 18px);
-  }
-  .reply > :global(.notice.error) {
-    margin-left: 12px;
+    margin-bottom: 18px;
   }
   /* Use the last answer's trailing space so the text stays pinned on exit. */
   .reply:last-child .answer {

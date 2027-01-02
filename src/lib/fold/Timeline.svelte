@@ -444,11 +444,6 @@
     padding-left: 12px;
     --body: 400 13.5px/1.6 var(--sans);
   }
-  /* Only the report and its expandable transcript need the copy gutter. */
-  .timeline > article:not(.user),
-  .timeline > .process {
-    margin-inline-start: var(--action-overhang, 0px);
-  }
   /* Only the outer disclosure scrolls. Keep the header above its viewport
      and let nested tool groups share the same scroll position. */
   .timeline > :global(section) {
@@ -551,12 +546,13 @@
     margin-inline-end: 2px;
   }
   .embedded .user {
+    --prompt-inset: 8px;
     max-width: 94%;
     margin-right: 20px;
   }
   .embedded .prompt {
     border-radius: 16px;
-    padding: 8px 12px;
+    padding-inline: 12px;
   }
   article {
     position: relative;
@@ -565,6 +561,7 @@
     user-select: text;
   }
   .user {
+    --prompt-inset: 10px;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -583,35 +580,16 @@
       transition: margin-top 185ms var(--ease-out);
     }
   }
-  /* Keep the hit area and controls still. Slide the bubble and attachments
-     together when a second action needs room, without rewrapping text. */
-  .user:has(.edit-message):has(.prompt) {
-    --action-offset: calc(-1 * var(--action-overhang, 0px));
-  }
-  .user:has(.insert):has(.prompt) {
-    --action-offset: calc(-1 * (var(--message-button) + var(--message-gap)));
-  }
-  .user:hover,
-  .user:has(.actions :global(:focus-visible)) {
-    --message-offset: var(--action-offset, none);
-    --reveal-delay: 50ms;
-  }
-  .user > :global(.strip) {
-    translate: var(--message-offset, none);
-    transition: translate 180ms var(--ease-out);
-  }
   .prompt {
     overflow-wrap: anywhere;
     white-space: pre-wrap;
     font: var(--body);
     border-radius: 22px;
     background: var(--hover);
-    padding: 10px 16px;
+    padding: var(--prompt-inset) 16px;
     max-width: 100%;
     box-sizing: border-box;
-    translate: var(--message-offset, none);
     transition:
-      translate 180ms var(--ease-out),
       opacity 130ms var(--ease-out),
       box-shadow 130ms var(--ease-out);
   }
@@ -637,22 +615,10 @@
     --reply-gutter: calc(20px + var(--message-inset));
   }
   .user .actions {
-    top: 8px;
-    left: calc(100% + var(--action-offset, 0px));
+    left: 100%;
     padding-left: var(--message-inset);
   }
-  .user .actions:has(.edit-message) {
-    top: min(30px, 50%);
-    transform: translateY(-50%);
-  }
-  .user .actions:has(:is(.insert, .edit-message)) {
-    /* Don't catch a click on the text while the button is still hidden. */
-    transition-delay: var(--reveal-delay, 0s);
-  }
   @media (hover: none) {
-    .user:has(.insert) {
-      --message-offset: var(--action-offset, none);
-    }
     .user .actions:has(.insert) {
       pointer-events: auto;
       opacity: 1;

@@ -496,7 +496,7 @@
     min-width: 0;
     color: var(--ink);
     font: var(--ui-font);
-    --pad: max(calc(var(--message-rail) - 22px), (100% - var(--width)) / 2 + 8px);
+    --pad: max(20px, (100% - var(--width)) / 2 + 8px);
   }
   .scroll {
     flex: 1;

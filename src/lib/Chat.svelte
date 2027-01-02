@@ -431,8 +431,6 @@
   }
   .thread {
     --body: 400 var(--message-size)/1.6 var(--sans);
-    /* Only reserve the part of the two-button row that doesn't fit beside the thread. */
-    --action-overhang: max(0px, var(--message-rail) - max(var(--gutter), (100cqw - var(--width)) / 2));
     padding-top: 20px;
   }
   .thread > :global(.timeline) {

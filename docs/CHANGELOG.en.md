@@ -2,6 +2,12 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.85 Message alignment and vertical controls
+
+- The time summary and reply text now line up with the left edge of the composer, including in narrow windows and split views.
+- Buttons on both sides of the conversation stack vertically, one line of text apart. Spacing follows the text size. Message bubbles stay in place when you hover to edit, copy or insert a queued message.
+- In main chats, side chats and subagent replies, the top button copies the text and the bottom one copies the reply as an image.
+
 ## 0.4.84 Resuming tasks after updates, reply images and editable references
 
 - Starting with this version, CCG checks saved progress and resumes unfinished chats after manual and automatic updates, including chats in the background. Restarts wait for active tools, subagents and pending approvals.

@@ -21,6 +21,12 @@ try {
   })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
+  async function settleDisclosure(locator) {
+    await locator.evaluate(async (node) => {
+      await new Promise(requestAnimationFrame)
+      await Promise.all(node.getAnimations().map((a) => a.finished))
+    })
+  }
   // Compare painted positions, not whitespace in the DOM. A parent flex
   // gap before the first dot used to make it wider than every other one.
   async function checkSeparators(line) {
@@ -765,10 +771,7 @@ try {
   assert.equal(await commands.getAttribute('aria-label'), 'Background commands 2')
   // A visible button can still be in the first frame of the footer intro.
   // Measure disclosure from the settled, collapsed height.
-  await bar.evaluate(async (node) => {
-    await new Promise(requestAnimationFrame)
-    await Promise.all(node.getAnimations().map((a) => a.finished))
-  })
+  await settleDisclosure(bar)
   const reportBox = await progressReport.boundingBox()
   assert.ok((await commands.boundingBox()).y >= reportBox.y + reportBox.height)
   await checkShellMotion(true, true)
@@ -837,7 +840,9 @@ try {
   assert.equal(await thread.locator('.process + article .prose').innerText(), answer)
   await worked.click()
   const body = thread.locator('.process-body')
-  // The execution log clips horizontal overflow. Reach both buttons inside it.
+  // Scrolling to a button mid-transition can move the hovered line out
+  // from under the pointer. Test both buttons in the open scroll viewport.
+  await settleDisclosure(body)
   await body.getByText(report, { exact: true }).hover()
   const reportActions = body.locator('article').filter({ hasText: report }).locator('.reply-copy')
   await reportActions.locator('[data-copy-image]').hover()
@@ -1309,10 +1314,13 @@ try {
   const agentReport = await detail.locator(':scope > .answer').elementHandle()
   await agentActivity.click()
   await detail.locator(':scope > .disclosure + .activity + .answer').waitFor()
+  await settleDisclosure(detail.locator(':scope > .activity'))
   await detail.locator('.activity').getByText('检查记录中').hover()
   await detail.locator('.activity .reply-copy [data-copy]').hover()
+  await detail.locator('.activity .reply-copy [data-copy-image]').hover()
   await detail.getByText('核对完成。').hover()
   await detail.locator('.answer > .reply-copy [data-copy]').hover()
+  await detail.locator('.answer > .reply-copy [data-copy-image]').hover()
   assert.equal(await detail.getByText('核对完成。').count(), 1)
   await agentActivity.click()
   await detail.locator(':scope > .activity').waitFor({ state: 'detached' })

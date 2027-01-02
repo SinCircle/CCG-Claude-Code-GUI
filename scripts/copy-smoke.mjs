@@ -233,7 +233,9 @@ async function checkReplyCopy(page) {
   await page.evaluate(() => document.fonts.ready)
   await prose.locator('p').first().hover()
   const original = await prose.boundingBox()
-  assert.ok((await image.boundingBox()).x > (await text.boundingBox()).x)
+  const line = await prose.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
+  assert.equal((await text.boundingBox()).y, original.y)
+  assert.ok(Math.abs((await image.boundingBox()).y - original.y - line) < 0.1)
   await text.click()
   assert.equal(await page.evaluate(() => window.copies.shift()), answer)
   await image.click()
@@ -263,21 +265,38 @@ async function checkReplyCopy(page) {
   assert.equal(after.width, original.width)
   assert.equal(after.height, original.height)
 
-  // Both controls must stay reachable when crossing from the message to the
-  // outer copy button, even if the chat has less than one row of spare width.
+  // Short messages need both buttons, even when the column exceeds one line.
   await page.evaluate(async () => {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const use = { type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'a.md' } }
+    const result = { type: 'tool_result', tool_use_id: 'read', content: 'ok' }
     app.events = [
       { type: 'user', uuid: 'prompt', message: { content: 'Question' } },
-      { type: 'assistant', message: { content: 'One line' } },
+      { type: 'assistant', message: { content: [use] } },
+      { type: 'user', message: { content: [result] } },
+      { type: 'assistant', message: { content: 'One line', stop_reason: 'end_turn' } },
+      { type: 'result', subtype: 'success', duration_ms: 12000, result: 'One line' },
     ]
   })
   const viewport = page.viewportSize()
   const user = page.locator('.thread article.user')
-  for (const width of [360, 820, viewport.width]) {
+  const worked = page.locator('.thread .process > .summary .label')
+  await worked.waitFor()
+  for (const [width, size] of [
+    [360, 16],
+    [820, 13],
+    [viewport.width, 14],
+  ]) {
     await page.setViewportSize({ ...viewport, width })
-    await checkActionRow(user.locator('.prompt'), user.locator('.actions'), 'right')
-    await checkActionRow(prose, controls, 'left')
+    await page.evaluate(async (size) => {
+      const { messageSize } = await import('/src/lib/appPreferences.svelte.ts')
+      messageSize.value = size
+    }, size)
+    await checkActionColumn(user.locator('.prompt'), user.locator('.actions'), 'right')
+    await checkActionColumn(prose, controls, 'left')
+    const input = await page.locator('.composer').boundingBox()
+    assert.equal((await worked.boundingBox()).x, input.x)
+    assert.equal((await prose.boundingBox()).x, input.x)
   }
   await page.evaluate(async () => {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
@@ -285,8 +304,9 @@ async function checkReplyCopy(page) {
     app.side = 'question'
   })
   const side = page.locator('.side-chat .answer')
-  await checkActionRow(side.locator('.prose'), side.locator('.reply-copy'), 'left')
-  await checkActionRow(prose, controls, 'left')
+  await checkActionColumn(side.locator('.prose'), side.locator('.reply-copy'), 'left')
+  await checkActionColumn(prose, controls, 'left')
+  assert.equal((await prose.boundingBox()).x, (await page.locator('.composer').boundingBox()).x)
   await page.evaluate(async () => {
     const { app } = (await import('/src/lib/session.svelte.ts')).ui
     app.side = ''
@@ -339,21 +359,27 @@ async function checkReplyCopy(page) {
   console.log('Reply JPEG bytes', jpg.size, 'high-entropy JPEG bytes', desktop.size)
 }
 
-async function checkActionRow(message, row, side) {
+async function checkActionColumn(message, column, side) {
+  const before = await message.boundingBox()
   await message.hover()
-  const inner = row.locator(side === 'left' ? '[data-copy-image]' : '.edit-message')
-  const outer = row.locator('[data-copy]')
-  await inner.hover()
-  await outer.hover()
-  const a = await inner.boundingBox()
-  const b = await outer.boundingBox()
+  const first = column.locator(side === 'left' ? '[data-copy]' : '.edit-message')
+  const second = column.locator(side === 'left' ? '[data-copy-image]' : '[data-copy]')
+  await first.hover()
+  await second.hover()
+  const a = await first.boundingBox()
+  const b = await second.boundingBox()
   const body = await message.boundingBox()
-  assert.equal(a.y, b.y)
-  assert.deepEqual([a.width, a.height, b.width, b.height], [26, 26, 26, 26])
-  assert.equal(Math.abs(a.x - b.x) - a.width, 1)
+  const line = await message.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
+  assert.deepEqual(body, before)
+  assert.equal(a.x, b.x)
+  assert.equal(a.width, 26)
+  assert.equal(b.width, a.width)
+  assert.ok(Math.abs(b.y - a.y - line) < 0.1)
+  assert.ok(Math.abs(a.height - line) < 0.1 && Math.abs(b.height - line) < 0.1)
+  assert.ok(Math.abs((a.y + b.y + b.height) / 2 - (body.y + body.height / 2)) < 0.1)
   assert.equal(side === 'left' ? body.x - a.x - a.width : a.x - body.x - body.width, 4)
   assert.ok(
-    await row.evaluate((el) => {
+    await column.evaluate((el) => {
       const frame = el.closest('.scroll, .log')
       const start = frame.getBoundingClientRect().left + frame.clientLeft
       const { left, right } = el.getBoundingClientRect()

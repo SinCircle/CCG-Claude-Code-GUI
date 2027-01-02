@@ -31,9 +31,8 @@
   --body: 400 14px/1.6 var(--sans);
   --fold-font: 400 13.5px/22px var(--sans);
   --message-button: 26px;
-  --message-gap: 1px;
   --message-inset: 4px;
-  --message-rail: calc(2 * var(--message-button) + var(--message-gap) + var(--message-inset));
+  --message-rail: calc(var(--message-button) + var(--message-inset));
   --gutter: clamp(31px, 3vw, 44px);
   -webkit-font-smoothing: antialiased;
 }
@@ -170,19 +169,22 @@ button.icon {
 button.icon:hover {
   color: var(--ink);
 }
-/* Both message edges use the same two slots. The inner padding keeps the
-   hover target continuous between the text and its actions. */
+/* Follow the first two text lines, centering the column on short messages.
+   The inner padding bridges the gap so hovering either button keeps it open. */
 .message-actions {
   position: absolute;
+  font: var(--body);
+  top: min(var(--prompt-inset, 0px), 50% - 1lh);
   z-index: 1;
   display: flex;
+  flex-direction: column;
   width: max-content;
-  gap: var(--message-gap);
   opacity: 0;
   pointer-events: none;
-  transition:
-    opacity 130ms var(--ease-out),
-    pointer-events 0s allow-discrete;
+  transition: opacity 130ms var(--ease-out);
+}
+.message-actions:has(> button:only-child) {
+  top: var(--prompt-inset, 0px);
 }
 :hover > .message-actions,
 .message-actions:has(:focus-visible) {
@@ -191,7 +193,7 @@ button.icon:hover {
 }
 .message-actions > button {
   width: var(--message-button);
-  height: var(--message-button);
+  flex: 0 0 1lh;
   padding: 0;
   border-radius: 6px;
   color: var(--muted);
