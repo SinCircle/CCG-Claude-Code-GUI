@@ -17,6 +17,7 @@ it('persists CCG preferences with per-option defaults and retains legacy values'
     vi.resetModules()
   })
   const {
+    approvalTimeout,
     timeMarkers,
     chatWidth,
     messageSize,
@@ -26,6 +27,8 @@ it('persists CCG preferences with per-option defaults and retains legacy values'
     notificationSound,
   } = await import('./appPreferences.svelte')
   expect(timeMarkers.value).toBe('auto')
+  expect(approvalTimeout.value).toBe(120)
+  approvalTimeout.value = 0
   expect(chatWidth.value).toBe(1040)
   expect(messageSize.value).toBe(14)
   expect(notifications.value).toBe(false)
@@ -37,6 +40,7 @@ it('persists CCG preferences with per-option defaults and retains legacy values'
   expect(saved.get('cf:timeMarkers')).toBe('turn')
   vi.resetModules()
   const restored = await import('./appPreferences.svelte')
+  expect(restored.approvalTimeout.value).toBe(0)
   expect(restored.timeMarkers.value).toBe('turn')
   expect(restored.autoTitle.value).toBe(false)
   expect(restored.notificationSound.value).toBe(false)

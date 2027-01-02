@@ -397,9 +397,9 @@ async function checkReportContinuation(page) {
       type: 'assistant',
       message: { content: [{ type: 'tool_use', name: 'Read', id, input: { file_path: id + '.md' } }] },
     })
-    const report = (id, timestamp) => [
+    const report = (id, timestamp, stop_reason) => [
       { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } },
-      { type: 'assistant', timestamp, message: { content: 'Reported ' + id } },
+      { type: 'assistant', timestamp, message: { content: 'Reported ' + id, stop_reason } },
     ]
     app.events = [{ type: 'user', message: { content: 'Check files' } }, tool('one'), ...report('one')]
     window.resumeTools = () => (app.events = [...app.events, tool('two')])
@@ -409,10 +409,13 @@ async function checkReportContinuation(page) {
         { type: 'user', timestamp: '2026-12-01T10:00:00Z', message: { content: 'Another check' } },
         tool('three'),
         ...report('three', '2026-12-01T10:00:04Z'),
-        tool('four'),
       ]
     }
-    window.lastReport = () => (app.events = [...app.events, ...report('four', '2026-12-01T10:00:10Z')])
+    window.nextTool = () => (app.events = [...app.events, tool('four')])
+    window.lastReport = () =>
+      (app.events = [...app.events, ...report('four', '2026-12-01T10:00:10Z', 'end_turn')])
+    window.confirmReport = () =>
+      (app.events = [...app.events, { type: 'result', result: 'Reported four', duration_ms: 11000 }])
   })
   const summary = page.locator('.process > .summary')
   const tools = page.locator('.timeline > section > .summary')
@@ -438,14 +441,28 @@ async function checkReportContinuation(page) {
   assert.equal(await tools.count(), 2)
   assert.ok(await report.evaluate((el) => el.isConnected))
 
-  // An earlier report may be followed by more tools. Its summary stays
-  // anchored as the intervening text and next group join the same fold.
+  // Dated prose is still progress until the CLI confirms a final answer.
   await page.evaluate(() => window.moreWork())
+  const progress = await page.getByText('Reported three', { exact: true }).elementHandle()
+  assert.equal(await summary.count(), 0)
+  const earlier = await tools.elementHandle()
+  await page.evaluate(() => window.nextTool())
   await page.locator('.summary.live').filter({ hasText: 'Reading four.md' }).waitFor()
+  assert.equal(await summary.count(), 0)
+  assert.equal(await tools.count(), 2)
+  assert.ok(await earlier.evaluate((el) => el.isConnected))
+  assert.ok(await progress.evaluate((el) => el.isConnected))
+  await page.evaluate(() => window.lastReport())
+  await summary.filter({ hasText: 'Worked for 10s' }).waitFor()
+  await page
+    .locator('.timeline > section:not(.process) > .summary')
+    .first()
+    .waitFor({ state: 'detached' })
+  const disclosure = await summary.elementHandle()
   const positions = await summary.evaluate(async (button) => {
     const top = () => button.getBoundingClientRect().top
     const samples = [top()]
-    window.lastReport()
+    window.confirmReport()
     const start = performance.now()
     do {
       await new Promise(requestAnimationFrame)
@@ -454,7 +471,8 @@ async function checkReportContinuation(page) {
     return samples
   })
   assert.ok(Math.max(...positions) - Math.min(...positions) < 1, JSON.stringify(positions))
-  assert.equal(await summary.innerText(), 'Worked for 10s')
+  assert.ok(await disclosure.evaluate((el) => el.isConnected))
+  assert.equal(await summary.innerText(), 'Worked for 11s')
   assert.equal(await page.locator('.process + article .prose').innerText(), 'Reported four')
 }
 
@@ -929,7 +947,11 @@ async function checkImageDisclosure(page, motion) {
       else if (action === 'report') {
         ui.app.events = [
           ...ui.app.events,
-          { type: 'assistant', timestamp: '2026-12-01T10:00:04Z', message: { content: 'Done' } },
+          {
+            type: 'assistant',
+            timestamp: '2026-12-01T10:00:04Z',
+            message: { content: 'Done', stop_reason: 'end_turn' },
+          },
         ]
       }
       const start = performance.now()
@@ -984,8 +1006,8 @@ async function checkImageDisclosure(page, motion) {
   assert.equal(await header.getAttribute('aria-expanded'), 'false')
   await body.locator('.compact img').waitFor()
 
-  // Even an expanded, scrollable tool list should contract as the report
-  // appears. The final duration must not replay the transition.
+  // Even an expanded, scrollable tool list should contract on end_turn.
+  // The final duration must not replay the transition.
   await trace(body, 'toggle')
   await trace(page.locator('.timeline'), 'report')
   const summary = page.locator('.process > .summary')

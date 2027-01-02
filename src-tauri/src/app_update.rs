@@ -98,20 +98,33 @@ pub struct Update {
 pub struct UpdateLaunch {
     restarted_at: Option<u64>,
     previous: Option<String>,
+    recovery_key: Mutex<Option<String>>,
 }
 
 impl UpdateLaunch {
-    pub fn new(restarted: bool) -> Self {
+    pub fn new(restore: Option<&WindowState>) -> Self {
         Self {
-            restarted_at: restarted.then(|| {
+            restarted_at: restore.map(|_| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis() as u64
             }),
             previous: if PORTABLE { portable::cleanup() } else { None },
+            recovery_key: Mutex::new(restore.and_then(|s| s.recovery_key.clone())),
         }
     }
+
+    fn take_recovery_key(&self) -> Option<String> {
+        self.recovery_key.lock().ok()?.take()
+    }
+}
+
+// Only the verified replacement inherits this key. A WebView reload, a normal
+// launch and an explicit --resume must never submit a follow-up by themselves.
+#[tauri::command]
+pub fn take_update_recovery_key(launch: tauri::State<'_, UpdateLaunch>) -> Option<String> {
+    launch.take_recovery_key()
 }
 
 #[derive(Deserialize)]
@@ -283,6 +296,7 @@ pub fn restart_ccg(
     cwd: Option<String>,
     session_id: Option<String>,
     pending_startup: Option<bool>,
+    recovery_key: Option<String>,
 ) -> Result<(), String> {
     if !PORTABLE {
         return Err("unsupported".into());
@@ -296,6 +310,7 @@ pub fn restart_ccg(
         cwd.as_deref(),
         session_id.as_deref(),
         pending_startup.unwrap_or(false),
+        recovery_key,
     )?;
     *phase = Phase::Restarting;
     Ok(())

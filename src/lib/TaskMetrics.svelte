@@ -1,24 +1,5 @@
 <script module lang="ts">
-  import { readable } from 'svelte/store'
-
-  // Share one clock across visible tasks. A background window catches up on
-  // its first visible frame without accumulating a timer per row.
-  const clock = readable(Date.now(), (set) => {
-    let timer: number | undefined
-    const update = () => set(Date.now())
-    function sync() {
-      clearInterval(timer)
-      if (document.hidden) return
-      update()
-      timer = window.setInterval(update, 1000)
-    }
-    sync()
-    document.addEventListener('visibilitychange', sync)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', sync)
-    }
-  })
+  import { clock } from './visibleClock'
 
   export type Sample = {
     started?: number

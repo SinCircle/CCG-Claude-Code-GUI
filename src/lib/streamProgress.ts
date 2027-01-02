@@ -1,4 +1,5 @@
 import { readable } from 'svelte/store'
+import { SvelteSet } from 'svelte/reactivity'
 import { TokenMotion } from './tokenMotion'
 
 const idleMs = 10_000
@@ -39,7 +40,14 @@ function thought() {
 }
 
 export class StreamProgress {
-  constructor(private readonly scope: 'main' | 'agent' = 'main') {}
+  constructor(private readonly scope: 'main' | 'agent' = 'main') {
+    // Only live workspaces participate in the update guard. Agent progress
+    // can also be reconstructed while rendering a saved transcript.
+    this.runningTools = scope === 'main' ? new SvelteSet() : new Set()
+  }
+  get hasOpenTools() {
+    return this.runningTools.size > 0
+  }
   readonly counter = new TokenMotion()
   readonly compactCounter = new TokenMotion()
   private started = 0
@@ -48,7 +56,7 @@ export class StreamProgress {
   private inThought = false
   private toolStarted?: number
   private groupStarted?: number
-  private runningTools = new Set<string>()
+  private readonly runningTools: Set<string>
   private complete = 0
   private confirmed = 0
   private estimatedPrefix = false

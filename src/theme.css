@@ -30,6 +30,10 @@
   --heading-weight: 600;
   --body: 400 14px/1.6 var(--sans);
   --fold-font: 400 13.5px/22px var(--sans);
+  --message-button: 26px;
+  --message-gap: 1px;
+  --message-inset: 4px;
+  --message-rail: calc(2 * var(--message-button) + var(--message-gap) + var(--message-inset));
   --gutter: clamp(31px, 3vw, 44px);
   -webkit-font-smoothing: antialiased;
 }
@@ -165,6 +169,39 @@ button.icon {
 }
 button.icon:hover {
   color: var(--ink);
+}
+/* Both message edges use the same two slots. The inner padding keeps the
+   hover target continuous between the text and its actions. */
+.message-actions {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  width: max-content;
+  gap: var(--message-gap);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 130ms var(--ease-out),
+    pointer-events 0s allow-discrete;
+}
+:hover > .message-actions,
+.message-actions:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.message-actions > button {
+  width: var(--message-button);
+  height: var(--message-button);
+  padding: 0;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.message-actions > button:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.message-actions > button:focus-visible {
+  outline-offset: -2px;
 }
 button.primary,
 button.soft,

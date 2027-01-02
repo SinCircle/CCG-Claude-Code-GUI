@@ -9,6 +9,7 @@ import {
   type Release,
 } from './releaseCheck'
 import { invokeUpdate, type UpdateProgress } from './updateProgress'
+import { clearUpdateTasks, stageUpdateTasks, type UpdateTask } from './updateRecovery'
 
 const preference = 'cf:ccgAutoUpdate'
 const cycleKey = 'cf:ccgUpdateCycle'
@@ -38,17 +39,23 @@ const messages = {
     'Could not replace CCG. Check folder permissions.',
   ],
   busy: ['正在更新 CCG，请稍后重试。', 'An update is already in progress.'],
+  recovery: [
+    '无法保存任务进度，已暂停重启。请等任务结束后重试。',
+    'Could not save running tasks. Restart paused. Retry once they finish.',
+  ],
   unsupported: ['请使用正式发布的 CCG 检查更新。', 'Updates require a release build of CCG.'],
   restart_failed: [
-    '已安装更新，自动重启失败。请完全退出并重新打开 CCG。',
-    'Update installed. Quit and reopen CCG to finish restarting.',
+    '更新已安装，重启失败。请点击「重新启动」重试，或等任务结束后退出并重新打开 CCG。',
+    'Update installed. Retry with Restart CCG. Quit and reopen CCG manually only after tasks finish.',
   ],
   failed: ['更新失败，请重试。', 'Update failed. Try again.'],
 } as const
 
 type RestartGuard = {
   blocked: () => boolean
-  context: () => { cwd?: string; sessionId?: string; pendingStartup?: boolean }
+  mustFinish?: () => boolean
+  flushDrafts?: () => Promise<void>
+  context: () => { cwd?: string; sessionId?: string; pendingStartup?: boolean; tasks?: UpdateTask[] }
 }
 
 // The download stays with the native process. Only a confirmed or idle
@@ -57,7 +64,14 @@ class AppUpdate {
   automatic = $state(false)
   unsaved = $state(false)
   phase = $state<
-    'idle' | 'checking' | 'downloading' | 'prompt' | 'waiting' | 'installing' | 'restarting'
+    | 'idle'
+    | 'checking'
+    | 'downloading'
+    | 'prompt'
+    | 'waiting'
+    | 'finishing'
+    | 'installing'
+    | 'restarting'
   >('idle')
   release = $state.raw<Release>()
   progress = $state.raw<UpdateProgress>()
@@ -80,6 +94,12 @@ class AppUpdate {
   }
   get waiting() {
     return this.phase === 'waiting'
+  }
+  get finishing() {
+    return this.phase === 'finishing'
+  }
+  get target() {
+    return this.installed || this.release?.latest
   }
 
   start(guard: RestartGuard) {
@@ -270,8 +290,12 @@ class AppUpdate {
     if (this.waiting || (this.phase === 'idle' && this.installed)) return this.apply('manual')
   }
 
+  finishPending() {
+    if (this.finishing) return this.apply('confirmed')
+  }
+
   cancel() {
-    if (this.phase !== 'prompt') return
+    if (this.phase !== 'prompt' && !this.finishing) return
     this.phase = 'idle'
     if (this.automatic && !this.installed) this.rememberCycle(Date.now())
     this.schedule()
@@ -298,6 +322,12 @@ class AppUpdate {
   }
 
   private deferIfBusy(mode: 'manual' | 'confirmed' | 'idle') {
+    // Ephemeral work has no transcript to resume. Let it finish even for
+    // an explicitly confirmed update. The automatic idle policy is unchanged.
+    if (mode === 'confirmed' && this.guard?.mustFinish?.()) {
+      this.phase = 'finishing'
+      return true
+    }
     if (mode === 'confirmed' || !this.guard?.blocked()) return false
     if (mode === 'idle') this.waitForIdle()
     else this.phase = 'prompt'
@@ -305,12 +335,12 @@ class AppUpdate {
   }
 
   private async apply(mode: 'manual' | 'confirmed' | 'idle') {
-    const expectedVersion = this.installed || this.release?.latest
+    const expectedVersion = this.target
     if (!expectedVersion || !this.guard) return
     clearTimeout(this.timer)
     if (this.deferIfBusy(mode)) return
+    this.phase = 'installing'
     if (!this.installed) {
-      this.phase = 'installing'
       try {
         const result = await invoke<Result>('install_ccg_update', { expectedVersion })
         if (result.latest !== expectedVersion || result.available !== false) throw 'changed'
@@ -322,7 +352,9 @@ class AppUpdate {
         return
       }
     }
-    // Native events can still arrive during the file swap.
+    // A draft may have changed while a different chat finished. Snapshot
+    // the active turns only after disk I/O, including when retrying a restart.
+    if (this.guard?.flushDrafts) await this.guard.flushDrafts()
     if (!this.guard || this.deferIfBusy(mode)) return
     this.release = undefined
     await this.restart()
@@ -332,9 +364,21 @@ class AppUpdate {
     if (!this.guard || !this.installed || this.phase === 'restarting') return
     this.phase = 'restarting'
     this.error = undefined
+    const { tasks, ...context } = this.guard.context()
+    let recoveryKey: string | undefined
+    if (tasks?.length && !context.pendingStartup) {
+      try {
+        recoveryKey = stageUpdateTasks(this.installed, tasks)
+      } catch {
+        this.error = messages.recovery
+        this.phase = 'idle'
+        return
+      }
+    }
     try {
-      await invoke('restart_ccg', { expectedVersion: this.installed, ...this.guard.context() })
+      await invoke('restart_ccg', { expectedVersion: this.installed, ...context, recoveryKey })
     } catch {
+      if (recoveryKey) clearUpdateTasks()
       this.error = messages.restart_failed
       this.phase = 'idle'
     }

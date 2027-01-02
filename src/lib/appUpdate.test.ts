@@ -15,6 +15,15 @@ const check = ['check_ccg_update']
 const download = ['download_ccg_update', { expectedVersion: latest, progress: expect.any(Channel) }]
 const restart = ['restart_ccg', { expectedVersion: latest }]
 const install = ['install_ccg_update', { expectedVersion: latest }]
+const recovery = 'cf:ccgUpdateRecovery'
+const task = {
+  id: 'saved',
+  cwd: 'D:/work',
+  checkpoint: 'prompt',
+  model: '',
+  effort: '',
+  permission: 'default',
+}
 
 async function fixture() {
   vi.useFakeTimers()
@@ -298,6 +307,86 @@ it('requires confirmation again if an idle update is brought forward during a ta
   expect(invoke.mock.calls).toEqual([check, download])
   await Promise.all([updater.updateNow(), updater.updateNow()])
   expect(invoke.mock.calls).toEqual([check, download, install, restart])
+})
+
+it('captures the last running turns and consumes only the matching replacement key once', async () => {
+  const { updater, invoke, store } = await fixture()
+  let tasks = [{ ...task, id: 'finished' }]
+  updater.start({ blocked: () => true, context: () => ({ tasks }) })
+  invoke
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockImplementationOnce(async () => {
+      tasks = [task]
+      return installed
+    })
+  await updater.check()
+  await updater.download()
+  expect(store.has(recovery)).toBe(false)
+  await updater.updateNow()
+  const record = JSON.parse(store.get(recovery)!)
+  expect(record.tasks).toEqual([task])
+  expect(record.target).toBe(latest)
+  expect(invoke.mock.calls.at(-1)).toEqual([
+    'restart_ccg',
+    { expectedVersion: latest, recoveryKey: record.key },
+  ])
+  const { takeUpdateTasks } = await import('./updateRecovery')
+  const launch = async (key: string | null, target = version) => {
+    store.set(recovery, JSON.stringify({ ...record, target, tasks: [task, task, null] }))
+    invoke.mockResolvedValueOnce(key)
+    return takeUpdateTasks()
+  }
+  expect(await launch(null)).toEqual([])
+  expect(await launch('not-the-key')).toEqual([])
+  expect(await launch(record.key, latest)).toEqual([])
+  expect(await launch(record.key)).toEqual([task])
+  expect(await takeUpdateTasks()).toEqual([])
+  expect(store.has(recovery)).toBe(false)
+})
+
+it('clears a failed restart and samples tasks again on retry', async () => {
+  const { updater, invoke, store } = await fixture()
+  let running = true
+  updater.start({ blocked: () => running, context: () => ({ tasks: running ? [task] : [] }) })
+  invoke
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(update)
+    .mockResolvedValueOnce(installed)
+    .mockRejectedValueOnce('restart_failed')
+  await updater.check()
+  await updater.download()
+  await updater.updateNow()
+  expect(store.has(recovery)).toBe(false)
+  running = false
+  await updater.updateNow()
+  expect(invoke.mock.calls.at(-1)).toEqual(restart)
+  expect(store.has(recovery)).toBe(false)
+})
+
+it('defers confirmed updates for ephemeral work and allows cancelling the wait', async () => {
+  const { updater, invoke } = await fixture()
+  let hold = true
+  updater.start({ ...idle, blocked: () => true, mustFinish: () => hold })
+  invoke.mockResolvedValueOnce(update).mockResolvedValueOnce(update)
+  await updater.check()
+  await updater.download()
+  await updater.updateNow()
+  expect(updater.finishing).toBe(true)
+  updater.cancel()
+  hold = false
+  await updater.finishPending()
+  expect(invoke.mock.calls).toEqual([check, download])
+  invoke.mockResolvedValueOnce(update).mockImplementationOnce(async () => {
+    hold = true
+    return installed
+  })
+  await updater.download()
+  await updater.updateNow()
+  expect(updater.finishing).toBe(true)
+  hold = false
+  await Promise.all([updater.finishPending(), updater.finishPending()])
+  expect(invoke.mock.calls).toEqual([check, download, download, install, restart])
 })
 
 it('does not chain another release onto a just-completed update, even after reopening', async () => {

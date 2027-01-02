@@ -1,11 +1,13 @@
-// Only the app's data-only Chart markup is serialized. Resolve the desktop's
-// theme and layout without copying external stylesheets, images or URLs.
+// Freeze the desktop theme and layout on an inert copy. Only preserve the
+// properties needed to paint the content, never wallpaper or external CSS.
 const paint = [
   'color',
   'background-color',
   'font-family',
   'font-size',
   'font-weight',
+  'font-style',
+  'letter-spacing',
   'line-height',
   'font-variant-numeric',
   'fill',
@@ -22,6 +24,17 @@ const layout = [
   'margin',
   'padding',
   'text-align',
+  'text-decoration',
+  'text-indent',
+  'vertical-align',
+  'tab-size',
+  'list-style-type',
+  'border-collapse',
+  'border-spacing',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
   'white-space',
   'text-wrap',
   'overflow-wrap',
@@ -44,6 +57,7 @@ const layout = [
   'flex-direction',
   'flex-wrap',
   'flex-shrink',
+  'overflow',
 ]
 const styles = [...paint, ...layout]
 
@@ -53,6 +67,13 @@ export function chartImage(card: HTMLElement) {
   const extra = plot?.parentElement ? Math.max(0, plot.offsetWidth - plot.parentElement.clientWidth) : 0
   source.style.maxWidth = 'none'
   source.style.width = Math.ceil(card.getBoundingClientRect().width + extra) + 'px'
+  source.style.borderColor = 'transparent'
+  source.style.borderRadius = '0'
+  preparePreview(source)
+  return renderImage(source)
+}
+
+export function preparePreview(source: HTMLElement) {
   source.querySelector('.controls')?.remove()
   for (const hint of source.querySelectorAll('.readout, .hover-only')) hint.remove()
   for (const label of source.querySelectorAll('.targets .outside')) label.classList.remove('outside')
@@ -65,8 +86,12 @@ export function chartImage(card: HTMLElement) {
   const pie = source.querySelector<HTMLElement>('.pie')
   if (pie) pie.style.maxHeight = 'none'
 
-  // Lay out the entire chart at scroll origin, independent of focus, hover
-  // and the current scroll position. Never resize the live conversation.
+  const table = source.querySelector<HTMLElement>('.data')
+  if (table) table.style.maxHeight = 'none'
+}
+
+// Lay out the entire content at scroll origin without resizing the conversation.
+export function renderImage(source: HTMLElement, adjust?: () => void, fonts = '') {
   const frame = document.createElement('div')
   frame.style.cssText =
     'position:fixed;inset:0 auto auto 0;width:0;height:0;overflow:clip;pointer-events:none'
@@ -74,9 +99,10 @@ export function chartImage(card: HTMLElement) {
   frame.append(source)
   document.body.append(frame)
   try {
+    adjust?.()
     const width = source.offsetWidth,
       height = source.offsetHeight
-    if (!width || !height) throw new Error('Empty chart')
+    if (!width || !height) throw new Error('Empty image')
     const copy = source.cloneNode(true) as HTMLElement
     const targets = [copy, ...copy.querySelectorAll<HTMLElement | SVGElement>('*')]
     const nodes = [source, ...source.querySelectorAll('*')]
@@ -86,13 +112,13 @@ export function chartImage(card: HTMLElement) {
       out.removeAttribute('style')
       const properties = node instanceof HTMLElement || node instanceof SVGSVGElement ? styles : paint
       for (const prop of properties) out.style.setProperty(prop, css.getPropertyValue(prop))
-      if (node instanceof HTMLButtonElement) {
-        out.style.border = 'none'
-        out.style.appearance = 'none'
-      }
+      if (node instanceof HTMLButtonElement) out.style.appearance = 'none'
     }
-    copy.style.border = '1px solid transparent'
-    copy.style.borderRadius = '0'
+    if (fonts) {
+      const style = document.createElement('style')
+      style.textContent = fonts
+      copy.prepend(style)
+    }
     const content = new XMLSerializer().serializeToString(copy)
     const factor = Math.min(2, 16384 / Math.max(width, height), Math.sqrt(16000000 / (width * height)))
     const w = Math.round(width * factor),

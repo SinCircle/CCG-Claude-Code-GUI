@@ -307,7 +307,8 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile, env }) => {
   await floating.waitFor({ state: 'hidden' })
   await historyButton.click()
   await history.locator('.session .main').first().waitFor()
-  await history.locator('.heading button[title="Refresh"]:enabled').waitFor()
+  await history.locator('.items[aria-busy="false"]').waitFor()
+  assert.equal(await history.locator('.heading button[title="Refresh"]').count(), 0)
   await page.evaluate(() => {
     const list = document.querySelector('.history .items')
     window.historyMutations = []

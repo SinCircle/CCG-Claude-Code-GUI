@@ -77,7 +77,7 @@ await desktopSmoke(async ({ page, screenshot, cwd, profile }) => {
   await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
   const history = page.locator('.history')
   if (!(await history.isVisible())) await page.keyboard.press('Control+h')
-  await history.locator('.heading button[title="Refresh"], .heading button[title="刷新"]').click()
+  await page.keyboard.press('F5')
   await history.locator('[data-session-id="' + sessionId + '"]').click()
   const timeline = page.locator('.thread .timeline')
   await timeline.getByText(afterAnswer, { exact: true }).waitFor({ timeout: 20000 })

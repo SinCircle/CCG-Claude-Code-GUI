@@ -21,6 +21,8 @@ const WINDOW: &str = "CCG_UPDATE_WINDOW";
 #[derive(Serialize, Deserialize)]
 pub struct WindowState {
     parent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) recovery_key: Option<String>,
     normal: [i32; 4],
     hidden: bool,
     minimized: bool,
@@ -43,6 +45,7 @@ impl WindowState {
             let rect = placement.rcNormalPosition;
             Ok(Self {
                 parent: process::id(),
+                recovery_key: None,
                 normal: [rect.left, rect.top, rect.right, rect.bottom],
                 hidden: IsWindowVisible(hwnd) == 0,
                 minimized: IsIconic(hwnd) != 0,
@@ -141,6 +144,7 @@ pub(super) fn launch(
     cwd: Option<&str>,
     session: Option<&str>,
     pending_startup: bool,
+    recovery_key: Option<String>,
 ) -> Result<(), &'static str> {
     // Deny concurrent replacement while verifying and creating the process.
     let _image = fs::File::options()
@@ -158,7 +162,10 @@ pub(super) fn launch(
         command.args(startup_args(cwd, session));
     }
     let window = app.get_webview_window("main").ok_or("restart_failed")?;
-    let state = WindowState::capture(window.hwnd().map_err(|_| "restart_failed")?.0)?;
+    let mut state = WindowState::capture(window.hwnd().map_err(|_| "restart_failed")?.0)?;
+    if !pending_startup {
+        state.recovery_key = recovery_key.filter(|key| crate::valid_id(key));
+    }
     let json = serde_json::to_string(&state).map_err(|_| "restart_failed")?;
     command
         .env(WINDOW, json)
@@ -179,6 +186,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_is_one_shot_and_old_restarts_only_restore_the_window() {
+        use crate::app_update::UpdateLaunch;
+        let previous = r#"{"parent":1,"normal":[0,0,800,600],"hidden":true,"minimized":false,"maximized":false,"focused":false}"#;
+        let mut state: WindowState = serde_json::from_str(previous).unwrap();
+        assert!(UpdateLaunch::new(None).take_recovery_key().is_none());
+        assert!(UpdateLaunch::new(Some(&state))
+            .take_recovery_key()
+            .is_none());
+        let key = "abcde000-0000-0000-0000-000000000001";
+        state.recovery_key = Some(key.into());
+        let child: WindowState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        let launch = UpdateLaunch::new(Some(&child));
+        assert_eq!(launch.take_recovery_key().as_deref(), Some(key));
+        assert!(launch.take_recovery_key().is_none());
+    }
+
+    #[test]
     fn restore_only_the_explicit_session() {
         let cwd = env!("CARGO_MANIFEST_DIR");
         let id = "abcde000-0000-0000-0000-000000000001";
@@ -196,6 +221,7 @@ mod tests {
     fn tray_minimized_and_maximized_are_distinct() {
         let mut state = WindowState {
             parent: 0,
+            recovery_key: None,
             normal: [-1200, 80, -140, 820],
             hidden: true,
             minimized: true,

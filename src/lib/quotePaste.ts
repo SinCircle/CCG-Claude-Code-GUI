@@ -1,4 +1,38 @@
-import { quoteMention, referenceTokens } from './referenceTokens'
+import { fileReference, localFile } from './fold/fileLinks'
+import { fileMention } from './mentions'
+import { quoteMention, referenceTokens, webAddress } from './referenceTokens'
+
+function pastedLink(line: string) {
+  const target = line.match(/^\[([^\[\]\n]+)\]\((?:<([^<>]+)>|([^<>]+))\)$/)
+  if (target) {
+    const destination = target[2] || target[3]
+    if (webAddress(destination) || fileReference(destination))
+      return '[' + target[1] + '](<' + destination + '>)'
+    return
+  }
+  const address = webAddress(/^www\.[^\s/]+\./i.test(line) ? 'https://' + line : line)
+  if (address) return '<' + address + '>'
+  // Explorer's "Copy as path" includes quotes. A raw filesystem path can
+  // contain a literal %20, so decode only explicit file URLs and Markdown.
+  const path = line.replace(/^"([^"]+)"$/, '$1')
+  if (/^file:\/\/\//i.test(path)) {
+    const ref = fileReference(path)
+    if (ref && !ref.line) return fileMention(ref.path)
+  } else if (/^(?:[a-z]:|\.{1,2})[\\/]/i.test(path) || /^[^\s/\\]+[\\/]\S+$/.test(path)) {
+    const file = localFile(path)
+    if (file) return fileMention(file)
+  }
+}
+
+function pastedLinks(text: string) {
+  const links: string[] = []
+  for (const line of text.split('\n')) {
+    const link = pastedLink(line.trim())
+    if (!link) return
+    links.push(link)
+  }
+  return links.join('\n')
+}
 
 export function pasteReference(text: string) {
   const normalized = text.replace(/\r\n?/g, '\n')
@@ -8,6 +42,10 @@ export function pasteReference(text: string) {
     const first = referenceTokens(trimmed).next().value
     if (first?.quote && first.raw === trimmed) return trimmed
   }
+  // A long, signed download URL is still one link. Leave prose and code
+  // alone, including pasted blocks that happen to contain a URL.
+  const links = pastedLinks(trimmed)
+  if (links) return links
   let length = 0
   let lines = 1
   for (const char of normalized) {
@@ -39,7 +77,8 @@ export function quotePaste(area: HTMLTextAreaElement, insert: (text: string) => 
     (e) => {
       const data = e.clipboardData
       if (plain || e.defaultPrevented || area.readOnly || !data || data.files.length) return
-      const ref = pasteReference(data.getData('text/plain'))
+      const text = data.getData('text/plain') || data.getData('text/uri-list').replace(/^#.*$/gm, '')
+      const ref = pasteReference(text)
       if (!ref) return
       e.preventDefault()
       insert(ref)

@@ -4,6 +4,66 @@ import { orderImages } from './inlineImages'
 import { expect, it } from 'vitest'
 import { mentions, fileMention, mentionQuery, promptLabel, iconSpace, sessionMention } from './mentions'
 import { messageFor, editablePrompt } from './claude'
+import { commandHints } from './commandHints'
+
+it('keeps pasted URLs intact across compact display, history, and converting just one to text', () => {
+  const url = 'https://example.org/文章/@hello?tag=1%20%2F&long=' + 'q'.repeat(580) + '#p-2'
+  const address = pasteReference(url)!
+  const pair = pasteReference(url + '\r\n' + url)!
+  const view = mentions(pair)
+  expect(view.files.map((p) => p.href)).toEqual([url, url])
+  expect(view.files[0].path).toBeUndefined()
+  expect(view.value).toContain(iconSpace + 'example.org/文章/@hello')
+  expect(view.value).not.toContain('#p-2')
+  expect(promptLabel(address)).toBe(view.files[0].label)
+  const event = messageFor({ text: pair, files: [] }, 'x', 's')
+  expect(mentions(editablePrompt(event, 'zh').text, true).files[0].href).toBe(url)
+  const second = view.files[1]
+  const plain = view.replace(second.start, second.end, second.href!)
+  expect(plain.text).toBe(address + '\n' + url)
+  expect(mentions(plain.text).files).toHaveLength(1)
+  expect(plain.caret).toBe(mentions(plain.text).value.length)
+})
+
+it('accepts web links and explicit local targets without turning unrelated clipboard text into paths', () => {
+  for (const url of ['http://localhost:8080/a(b)', 'HTTPS://example.org/?a=1&b=2#top']) {
+    expect(mentions(pasteReference(url)!).files[0].href).toBe(url)
+    expect(mentions(url).files).toHaveLength(0)
+  }
+  const folder = 'D:\\资料\\备份\\'
+  const paths = pasteReference('"C:\\a b\\paper%20v2.pdf"\r\n' + folder + '\nfile:///D:/a%20b/c.ts')!
+  expect(mentions(paths).files.map((p) => p.path)).toEqual([
+    'C:\\a b\\paper%20v2.pdf',
+    folder,
+    'D:/a b/c.ts',
+  ])
+  expect(pasteReference('src/lib/Composer.svelte')).toBe(fileMention('src/lib/Composer.svelte'))
+  for (const text of [
+    'git diff src/code.ts',
+    '17/18',
+    'a@example.org',
+    'javascript:alert(1)',
+    'data:text/html,x',
+    'https://',
+    'https://user:secret@example.org/path',
+    'https://abc .com',
+    'const url = "https://example.org"',
+    'file://server/d/file.txt',
+    'D:\\test.txt && echo hi',
+  ])
+    expect(pasteReference(text), text).toBeUndefined()
+  expect(mentions('<javascript:alert(1)> <https://>').files).toHaveLength(0)
+})
+
+it('keeps Markdown captions and line locators separate from file paths', () => {
+  const references = pasteReference(
+    '[网页](https://example.org/info)\n[源码](<D:/a b/file.ts#L13-L18>)',
+  )!
+  const [web, file] = mentions(references).files
+  expect(web).toMatchObject({ label: '网页', href: 'https://example.org/info' })
+  expect(file).toMatchObject({ label: '源码', path: 'D:/a b/file.ts', line: 13, suffix: '#L13-L18' })
+  expect(mentions('[错误](<javascript:alert(1)>)').files).toHaveLength(0)
+})
 
 it('quotes 500 Unicode characters or ten pasted lines without nesting or attaching content', () => {
   expect(pasteReference('🐳'.repeat(499))).toBeUndefined()
@@ -18,7 +78,6 @@ it('quotes 500 Unicode characters or ten pasted lines without nesting or attachi
     expect(mentions('@"demo.ts" ' + pasted).files.map((f) => f.path)).toEqual(['demo.ts', undefined])
   }
 })
-import { commandHints } from './commandHints'
 
 it('renders compact filenames between words while Claude receives the full paths in order', () => {
   const path = 'C:\\资料\\示例 - 项目说明.html'
@@ -129,4 +188,21 @@ it('never treats quoted file names or image placeholders as attachments', () => 
     'BAUG',
   ])
   expect(mentions(draft.text, false, 1).files).toHaveLength(2)
+})
+
+it('keeps reference examples literal when extracting a quote before a real image', () => {
+  const text = '[Image #1] @"demo.ts" <https://example.org/>'
+  const quote = quoteMention({ source: 'Clipboard', text })
+  const files = [{ name: 'A', data: 'data:image/png;base64,AQID' }]
+  const view = mentions(quote + ' [Image #1]', false, 1)
+  const plain = view.replace(0, view.files[0].end, text, true)
+  const edited = mentions(plain.text, false, 1, undefined, plain.literal)
+  expect(edited.value).toBe(text + ' ' + iconSpace + 'image-1 ')
+  const patch = edited.edit('说明 ' + edited.value, 3)
+  const prompt = orderImages(patch.text, files, patch.literal)
+  expect(messageFor(prompt, 'x', 's').message.content.map((b) => b.text ?? b.source.data)).toEqual([
+    '说明 ' + text + ' ',
+    'AQID',
+  ])
+  expect(mentions(prompt.text, false, 1, undefined, prompt.literal).files).toHaveLength(1)
 })

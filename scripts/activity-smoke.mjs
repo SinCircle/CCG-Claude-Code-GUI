@@ -797,8 +797,8 @@ try {
   assert.ok(await progressReport.isVisible())
   assert.equal(await worked.count(), 0, 'A task notification is not the final answer')
 
-  // An automatic wake has no new prompt. Fold the work when the answer
-  // starts streaming, even for CLI deltas with no clock of their own.
+  // An automatic wake has no new prompt. Stream the answer in place until
+  // end_turn, even for CLI deltas with no clock of their own.
   await send(status('requesting'), {
     type: 'assistant',
     message: {
@@ -824,18 +824,24 @@ try {
   assert.equal(await worked.count(), 0)
   await send(delta('Both'))
   await thread.locator('.status.reporting').waitFor()
+  await thread.getByText('Both', { exact: true }).waitFor()
+  assert.ok(await progressReport.isVisible())
+  assert.equal(await worked.count(), 0)
+  await send(delta(' test suites passed'))
+  await finalReply.waitFor()
+  assert.equal(await worked.count(), 0)
+  await send({ type: 'assistant', message: { content: answer, stop_reason: 'end_turn' } })
   const disclosure = await worked.elementHandle()
   await progressReport.waitFor({ state: 'detached' })
   assert.equal(await worked.getAttribute('aria-expanded'), 'false')
-  assert.equal(await thread.locator('.process + article .prose').innerText(), 'Both')
+  assert.equal(await thread.locator('.process + article .prose').innerText(), answer)
   await worked.click()
   const body = thread.locator('.process-body')
-  await body.getByText(report, { exact: true }).waitFor()
-  await send(delta(' test suites passed'), {
-    type: 'assistant',
-    message: { content: answer, stop_reason: 'end_turn' },
-  })
-  await finalReply.waitFor()
+  // The execution log clips horizontal overflow. Reach both buttons inside it.
+  await body.getByText(report, { exact: true }).hover()
+  const reportActions = body.locator('article').filter({ hasText: report }).locator('.reply-copy')
+  await reportActions.locator('[data-copy-image]').hover()
+  await reportActions.locator('[data-copy]').hover()
   assert.equal(await worked.getAttribute('aria-expanded'), 'true')
   await send({
     ...receipt,
@@ -1272,6 +1278,45 @@ try {
   await send(callTool('resume', 'Read', { file_path: 'resume.md' }))
   await tools.filter({ hasText: 'resume.md' }).waitFor()
   await thinking.waitFor({ state: 'detached' })
+
+  // A long subagent report must not push its activity control below the fold.
+  await page.setViewportSize({ width: 1170, height: 720 })
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    const key = 'agent-report'
+    const output = '核对完成。\n\n' + '记录已归档。\n\n'.repeat(28)
+    const row = {
+      key,
+      title: '核对参考资料',
+      prompt: '核对资料，整理运行记录。',
+      status: 'completed',
+      toolCount: 114,
+      output,
+      events: [
+        { type: 'assistant', message: { content: [{ type: 'text', text: '检查记录中' }] } },
+        { type: 'assistant', message: { content: [{ type: 'text', text: output }] } },
+      ],
+    }
+    app.subtasks.set(key, { id: key, running: false, approvals: [], row })
+    app.openAgent(key)
+  })
+  const detail = page.locator('.agents .detail')
+  const agentActivity = detail.locator(':scope > .disclosure')
+  await detail.locator(':scope > .disclosure + .answer').waitFor()
+  assert.equal(await agentActivity.getAttribute('aria-expanded'), 'false')
+  assert.match(await agentActivity.innerText(), /114/)
+  assert.ok(await detail.evaluate((el) => el.scrollTop === 0 && el.scrollHeight > el.clientHeight))
+  const agentReport = await detail.locator(':scope > .answer').elementHandle()
+  await agentActivity.click()
+  await detail.locator(':scope > .disclosure + .activity + .answer').waitFor()
+  await detail.locator('.activity').getByText('检查记录中').hover()
+  await detail.locator('.activity .reply-copy [data-copy]').hover()
+  await detail.getByText('核对完成。').hover()
+  await detail.locator('.answer > .reply-copy [data-copy]').hover()
+  assert.equal(await detail.getByText('核对完成。').count(), 1)
+  await agentActivity.click()
+  await detail.locator(':scope > .activity').waitFor({ state: 'detached' })
+  assert.ok(await agentReport.evaluate((el) => el.isConnected))
   assert.deepEqual(errors, [])
   console.log('Activity transitions, narrow layout, background wake-up, tool and idle timing passed')
 } finally {

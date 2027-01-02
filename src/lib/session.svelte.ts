@@ -1,4 +1,5 @@
 import { kernel } from './kernel.svelte'
+import { approvalTimers } from './approvalTimers'
 import { onboarding, type InstructionChat } from './onboarding.svelte'
 import { sessionStatus, type SessionNotice } from './sessionStatus'
 import { chatDetails, labelSession, setDetails, chatMarkdown, type FindRequest } from './chatLibrary'
@@ -57,7 +58,13 @@ import { contextUsage } from './context'
 import { isToolUse, mainTurnEvent, StreamProgress } from './streamProgress'
 import { retryCause, retryReason } from './retry'
 import { failureDetail, failureLabel, turnFailed } from './turnFailure'
-import { continuationText, isContinuation, unfinishedTurn } from './turnContinuation'
+import {
+  continuationText,
+  isContinuation,
+  resumableAfterUpdate,
+  unfinishedTurn,
+} from './turnContinuation'
+import { takeUpdateTasks, type UpdateTask } from './updateRecovery'
 import {
   globalBypassConfirmed,
   projectEffort,
@@ -199,14 +206,44 @@ class Workspace {
     return !!(this.busy || this.sidePending || this.hasTasks() || this.runningSubtasks)
   }
   get blocksRestart() {
-    return (
-      this.occupied() ||
-      this.view === 'native' ||
-      this.stopping ||
-      this.rewindPending ||
+    return this.occupied() || this.mustFinishForUpdate || this.loading
+  }
+  get mustFinishForUpdate() {
+    // CLI jobs, side questions and manual forks have no independent resumable
+    // transcript. Never turn a pending approval or an unsent steer into a send.
+    return !!(
+      this.runningSubtasks ||
+      (this.busy && this.pendingNotes.size) ||
+      this.sentNotes.size ||
+      this.sidePending ||
+      this.hasTasks() ||
       this.waitingForInput ||
-      this.loading
+      this.interruptRequest ||
+      this.connectingSend ||
+      this.queue.length ||
+      this.pendingSteers.size ||
+      this.queuedInputs.size ||
+      (!this.busy && this.awaitingFollowUp) ||
+      this.rewindPending ||
+      this.view === 'native' ||
+      (this.busy &&
+        (this.progress.hasOpenTools ||
+          !isSavedSession(this.id) ||
+          !this.checkpoints.length ||
+          this.fork))
     )
+  }
+  get updateTask(): UpdateTask | undefined {
+    const checkpoint = this.checkpoints.at(-1)?.id
+    if (!this.busy || this.view !== 'chat' || !checkpoint || this.mustFinishForUpdate) return
+    return {
+      id: this.id,
+      cwd: this.cwd,
+      checkpoint,
+      permission: this.permission,
+      model: this.model || this.confirmedModel.model,
+      effort: this.selectedEffort(),
+    }
   }
   private noticeVersion = 0
   // Keep Show/Dismiss ordered for a single chat even if focus changes during IPC.
@@ -475,13 +512,15 @@ class Workspace {
   }
   persistInput() {
     if (!draftsReady || this.view !== 'chat' || !this.cwd) return
-    const { text, files } = this.editing?.previous ?? this.draft
+    const { text, files, literal } = this.editing?.previous ?? this.draft
     const d: Draft = {
       cwd: this.cwd,
       id: this.draftId,
       text,
+      literal: literal?.slice(),
       files: files.map((f) => ({ ...f })),
       side: this.sideDraft,
+      sideLiteral: this.sideLiteral?.slice(),
     }
     const old = this.lastStored
     const key = draftKey(d.cwd, d.id)
@@ -514,15 +553,17 @@ class Workspace {
     const draft = await readDraft(s.cwd, s.id)
     if (!draft) return
     if (!isSavedSession(s.id)) this.draftSlot = s.id
-    this.draft = { text: draft.text, files: draft.files }
+    this.draft = { text: draft.text, files: draft.files, literal: draft.literal }
     this.sideDraft = draft.side
+    this.sideLiteral = draft.sideLiteral
     if (draft.side && !draft.text && !draft.files.length) this.side = 'question'
     this.publishDraft()
     const paths = [
       ...new Set(
-        [...mentions(draft.text).parts.map((p) => p.path), ...draft.files.map((f) => f.path)].filter(
-          (p): p is string => !!p,
-        ),
+        [
+          ...mentions(draft.text, false, 0, undefined, draft.literal).parts.map((p) => p.path),
+          ...draft.files.map((f) => f.path),
+        ].filter((p): p is string => !!p),
       ),
     ]
     if (paths.length) {
@@ -680,8 +721,8 @@ class Workspace {
   events = $state.raw<any[]>([])
   private mainApprovals = $state.raw<any[]>([])
   readonly subtasks = new SvelteMap<string, Subtask>()
-  private pendingNotes = new Map<string, string>()
-  private sentNotes = new Set<string>()
+  private pendingNotes = new SvelteMap<string, string>()
+  private sentNotes = new SvelteSet<string>()
   private runningSubtasks = $derived([...this.subtasks.values()].some((task) => task.running))
   approvals = $derived([
     ...this.mainApprovals,
@@ -975,6 +1016,7 @@ class Workspace {
   agentId = $state('')
   sideHistory = $state.raw<{ question: string; response: string }[]>([])
   sideDraft = $state('')
+  sideLiteral = $state.raw<number[]>()
   sidePending = $state('')
   sideStarted = $state<number>()
   sideError = $state('')
@@ -1146,6 +1188,7 @@ class Workspace {
       if (e.key === 'cf:lang' && (e.newValue === 'zh' || e.newValue === 'en')) this.lang = e.newValue
     })
     const launchArgs = invoke<Launch>('launch_args')
+    const recovery = takeUpdateTasks()
     const drafts = loadDrafts()
       .then(() => {
         restored = draftSessions()
@@ -1201,14 +1244,21 @@ class Workspace {
     const launch = await launchArgs
     const chat = await welcome
     await drafts
+    const tasks = welcome ? [] : await recovery
     if (!chat && launch.mode !== 'continue' && !launch.id) this.booting = false
-    if (!chat || launch.mode !== 'global') await this.openLaunch(launch, true)
+    if (!chat || launch.mode !== 'global')
+      await this.openLaunch(
+        launch,
+        true,
+        tasks.find((task) => task.id === launch.id),
+      )
     if (chat) await active.enter(chat.cwd, chat)
+    if (tasks.length) await active.resumeUpdatedTasks(tasks)
     this.booting = false
     ready = true
     await drain()
   }
-  async openLaunch(launch: Launch, startup = false) {
+  async openLaunch(launch: Launch, startup = false, recovery?: UpdateTask) {
     const saved = startup ? load('historyVisible') : ''
     const last =
       startup && draftsReady && !launch.id && (launch.mode === 'new' || launch.mode === 'global')
@@ -1250,11 +1300,11 @@ class Workspace {
       const target = launch.id
         ? this.sessions.find((x) => x.id === launch.id || x.title === launch.id)
         : this.sessions.find((s) => isSavedSession(s.id) && !archivedSessions.has(s.id))
-      if (target) await this.enter(target.cwd || launch.cwd, target)
+      if (target) await this.enter(target.cwd || launch.cwd, target, recovery)
       else if (launch.id) {
         this.scope = ''
         const s = this.sessions.find((x) => x.id === launch.id || x.title === launch.id)
-        if (s) await this.enter(s.cwd, s)
+        if (s) await this.enter(s.cwd, s, recovery)
         else {
           this.historyOpen = true
           this.fail(t('未找到该会话', 'Session not found'))
@@ -1545,7 +1595,74 @@ class Workspace {
       this.effort = projectEffort(cwd, load) || this.effort
     }
   }
-  async enter(cwd: string, target?: Session | { prompt: string }) {
+  private async loadConversation(s?: Session, recovery?: UpdateTask) {
+    const saved = s && isSavedSession(s.id) ? s : undefined
+    this.id = this.initialId = saved?.id || ''
+    this.promptKeys = readSystemPrompts(this.id)
+    this.updated = s?.updated ?? Date.now()
+    this.title = saved?.title || ''
+    this.key = ++viewKey
+    if (recovery && recovery.id === this.id && normalize(recovery.cwd) === normalize(this.cwd)) {
+      this.restorePermission(recovery.permission)
+      this.restoreModel(recovery)
+    }
+    if (s && draftsReady) await this.restoreInput(s)
+  }
+  private loadTranscript(events: any[]) {
+    this.events = restoreTaskProgress(events).concat(this.events)
+    this.checkpoints = this.checkpointList(this.events)
+    this.restoreFailure()
+  }
+  private async resumeUpdatedTasks(tasks: UpdateTask[]) {
+    // A fresh project launch can bypass the history index. Match real saved
+    // IDs and directories only, never titles, draft slots or the newest chat.
+    if (!savedSessions.length) await this.refresh()
+    for (const task of tasks) {
+      try {
+        const row = librarySessions.find(
+          (s) => s.id === task.id && normalize(s.cwd) === normalize(task.cwd),
+        )
+        if (!row || !(await invoke<boolean>('is_project_folder', { path: row.cwd })))
+          throw new Error('Session unavailable')
+        let tab = tabs.find((w) => w.id === row.id)
+        if (!tab) {
+          // Build a parked workspace without navigating, moving focus, or
+          // clearing a draft in the chat the updater restored in front.
+          tab = new Workspace()
+          tab.booting = false
+          tab.initChat(row.cwd)
+          await tab.loadConversation(row, task)
+          tab.loadTranscript(await invoke<any[]>('read_session', { id: row.id }))
+          if (tabs.some((w) => w.id === row.id)) continue
+        }
+        if (!tab.canResumeUpdate(task)) continue
+        if (!tabs.includes(tab)) parked = [...parked, tab]
+        tab.resumeAfterUpdate(task)
+      } catch {
+        active.fail(
+          t('更新后未能恢复会话', 'Could not resume chat after update') + ' · ' + basename(task.cwd),
+        )
+      }
+    }
+  }
+  private canResumeUpdate(task: UpdateTask) {
+    return (
+      this.view === 'chat' &&
+      this.id === task.id &&
+      normalize(this.cwd) === normalize(task.cwd) &&
+      this.checkpoints.at(-1)?.id === task.checkpoint &&
+      this.idleConnection &&
+      !this.fork &&
+      !this.awaitingFollowUp &&
+      resumableAfterUpdate(this.events, task.checkpoint)
+    )
+  }
+  private resumeAfterUpdate(task: UpdateTask) {
+    void this.connectForSend('continue', () => {
+      if (this.canResumeUpdate(task)) void this.sendContinuation()
+    })
+  }
+  async enter(cwd: string, target?: Session | { prompt: string }, recovery?: UpdateTask) {
     const s = target && 'id' in target ? target : undefined
     const prompt = target && 'prompt' in target ? target.prompt : ''
     if (
@@ -1573,27 +1690,19 @@ class Workspace {
         opening = next
         next.booting = false
         next.initChat(cwd, previous, same ? undefined : projectModels.get(project))
-        const saved = s && isSavedSession(s.id) ? s : undefined
-        next.id = next.initialId = saved?.id || ''
-        next.promptKeys = readSystemPrompts(next.id)
-        next.updated = s?.updated ?? Date.now()
-        next.title = saved?.title || ''
-        next.key = ++viewKey
+        await next.loadConversation(s, recovery)
         // Overlap the CLI handshake with history I/O and loading the renderer.
         // The old workspace stays visible until the transcript is ready.
-        if (s && draftsReady) await next.restoreInput(s)
         if (seq !== this.launchSeq || active !== this) return
         if (prompt) next.draft.text = prompt
         else next.prepare()
-        if (s && saved) {
+        if (s && next.initialId) {
           const [events] = await Promise.all([
             invoke<any[]>('read_session', { id: s.id }),
             import('./fold/Timeline.svelte'),
           ])
           if (seq !== this.launchSeq || active !== this) return
-          next.events = restoreTaskProgress(events).concat(next.events)
-          next.checkpoints = next.checkpointList(next.events)
-          next.restoreFailure()
+          next.loadTranscript(events)
         }
       }
       // Store the leaving workspace's own record. A pending choice can still
@@ -2221,6 +2330,7 @@ class Workspace {
     this.unread.delete('question')
     this.sideHistory = []
     this.sideDraft = ''
+    this.sideLiteral = undefined
     this.publishDraft()
     this.sideError = ''
     this.sideFailed = ''
@@ -2232,6 +2342,10 @@ class Workspace {
     this.side = 'question'
     const text = question.trim()
     if (!text) return
+    this.sideLiteral =
+      question === this.sideDraft
+        ? this.sideLiteral?.map((at) => at - question.indexOf(text))
+        : undefined
     if (this.sidePending) {
       this.sideDraft = text
       return
@@ -2263,7 +2377,10 @@ class Workspace {
     this.sideRetryEvent = null
     this.sideStarted = Date.now()
     this.sidePending = question
-    if (!retry && this.sideDraft.trim() === question) this.sideDraft = ''
+    if (!retry && this.sideDraft.trim() === question) {
+      this.sideDraft = ''
+      this.sideLiteral = undefined
+    }
     this.publishDraft()
     try {
       const r = await this.control(
@@ -2312,7 +2429,9 @@ class Workspace {
     }
     const subtask = subtaskCommand.exec(prompt.text.trim())
     if (subtask) {
-      this.startSubtask({ text: prompt.text.trim().slice(subtask[0].length), files: prompt.files })
+      const text = prompt.text.trim().slice(subtask[0].length)
+      const start = prompt.text.length - prompt.text.trimStart().length + subtask[0].length
+      this.startSubtask({ text, files: prompt.files, literal: prompt.literal?.map((at) => at - start) })
       return
     }
     if (prompt.files.length && /^\/btw(?:\s|$)/i.test(prompt.text.trim())) {
@@ -2432,6 +2551,9 @@ class Workspace {
       })
       return
     }
+    await this.sendContinuation()
+  }
+  private async sendContinuation() {
     const generation = this.generation
     this.beginTurn(false)
     try {
@@ -2592,6 +2714,7 @@ class Workspace {
     reason?: string,
     remember = false,
   ) {
+    if (!this.approvals.includes(req) || !approvalTimers.begin(req)) return
     try {
       const response = respond(req, allow, answers, reason, remember)
       if (req.ccgSubtask) {
@@ -2599,6 +2722,7 @@ class Workspace {
         return
       }
       await this.send(response)
+      if (!this.mainApprovals.includes(req)) return
       const { tool_name, tool_use_id } = req.request
       if (tool_use_id && (!allow || timedTool(tool_name))) {
         // Declined calls stop immediately, including edits that have no timer.
@@ -2607,9 +2731,13 @@ class Workspace {
         this.append(decision)
         this.flush()
       }
-      this.mainApprovals = this.mainApprovals.filter((q) => q.request_id !== req.request_id)
+      this.mainApprovals = this.mainApprovals.filter((q) => q !== req)
     } catch (e) {
       this.fail(e)
+    } finally {
+      approvalTimers.sending.delete(req)
+      // An unattended background chat may still have a pending attention badge.
+      if (!this.approvals.length && this.notice !== 'done' && !this.noticeError) this.acknowledge()
     }
   }
   private async forceStop() {
@@ -3006,10 +3134,11 @@ class Workspace {
     if (main) {
       const frame = m.event
       const content = m.message?.content
+      const stopReason = m.message?.stop_reason ?? frame?.delta?.stop_reason
       // A canonical tool call may arrive without a message_start frame or
       // stop_reason. Its next answer should not inherit an earlier wait.
       const toolCall =
-        m.message?.stop_reason === 'tool_use' ||
+        stopReason === 'tool_use' ||
         isToolUse(frame?.content_block?.type) ||
         (m.type === 'assistant' && Array.isArray(content) && content.some((b) => isToolUse(b?.type)))
       if (frame?.type === 'message_start' || toolCall) this.interimReply = false
@@ -3023,9 +3152,11 @@ class Workspace {
       // Some CLI streams omit written_at. Date the first visible text at
       // ingestion so the timeline can show elapsed work before the receipt.
       timedProse = !!prose && !m.written_at
-      if (prose && this.pendingWork) {
-        m = { ...m, ccgPendingWork: this.pendingWork }
-        if (this.pendingWork === 'continuation' && !toolCall) this.interimReply = true
+      // A steer or worker can arrive after the last text delta.
+      if (prose || stopReason === 'end_turn') {
+        const pending = this.pendingWork
+        if (pending) m = { ...m, ccgPendingWork: pending }
+        if (pending === 'continuation' && !toolCall) this.interimReply = true
       }
     }
     if (
@@ -3252,9 +3383,14 @@ export const ui = {
   get blocksRestart() {
     return kernel.updating || !!recycling || tabs.some((w) => w.blocksRestart)
   },
+  get mustFinishForUpdate() {
+    return kernel.updating || !!recycling || tabs.some((w) => w.mustFinishForUpdate)
+  },
   get restartContext() {
-    if (active.view !== 'chat' || !active.cwd) return {}
+    const tasks = tabs.flatMap((w) => w.updateTask ?? [])
+    if (active.view !== 'chat' || !active.cwd) return { tasks }
     return {
+      tasks,
       cwd: active.cwd,
       sessionId: active.started && isSavedSession(active.id) ? active.id : undefined,
     }

@@ -19,6 +19,41 @@ export function isContinuation(event: any) {
   )
 }
 
+// A manual Continue can retry failures or stops. An updater may only resume
+// the exact open turn it saw, never a later message, a failure or a user stop.
+export function resumableAfterUpdate(events: any[], checkpoint: string) {
+  if (!checkpoint || !unfinishedTurn(events)) return false
+  let continued = false
+  for (let i = events.length - 1; i >= 0; --i) {
+    const m = events[i]
+    if (!mainTurnEvent(m)) continue
+    if (m.type === 'user') {
+      const content = m.message?.content
+      const text = textOf(content)
+      // A manual Continue already superseded stops earlier in this turn.
+      if (isContinuation(m)) continued = true
+      if (isInterruptMarker(text)) {
+        if (!continued) return false
+        continue
+      }
+      if (internalPrompt(m) || /^<task-notification\b/.test(text)) continue
+      if (text || content?.some?.((b: any) => b.type === 'image' || b.type === 'document'))
+        return m.uuid === checkpoint
+    }
+    if (continued) continue
+    if (
+      m.ccgInterrupted ||
+      turnFailed(m) ||
+      m.type === 'ccg_error' ||
+      m.type === 'ccg_exit' ||
+      m.type === 'result' ||
+      (m.type === 'assistant' && m.message?.stop_reason === 'end_turn')
+    )
+      return false
+  }
+  return false
+}
+
 // Only inspect the idle main thread. Live sessions have result receipts,
 // whereas saved transcripts usually end at the last canonical block.
 export function unfinishedTurn(events: any[]) {

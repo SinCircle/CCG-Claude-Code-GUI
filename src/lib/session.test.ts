@@ -30,6 +30,34 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('only hands off an active saved turn, never a queued prompt or a stopped chat', async () => {
+  const app = await chat()
+  const { ui } = await import('./session.svelte')
+  app.permission = 'plan'
+  app.model = 'sonnet'
+  app.effort = 'high'
+  await app.turn({ text: 'original request', files: [] })
+  const checkpoint = app.checkpoints[0].id
+  app.draft.text = 'a different draft'
+  expect(ui.restartContext.tasks).toEqual([
+    { cwd: app.cwd, id: app.id, checkpoint, permission: 'plan', model: 'sonnet', effort: 'high' },
+  ])
+  app.sidePending = 'side question'
+  expect(ui.mustFinishForUpdate).toBe(true)
+  app.sidePending = ''
+  app.queue = [{ text: 'next', files: [] }]
+  expect(ui.mustFinishForUpdate).toBe(true)
+  expect(ui.restartContext.tasks).toEqual([])
+  app.queue = []
+  await app.interrupt()
+  expect(ui.mustFinishForUpdate).toBe(true)
+  expect(ui.restartContext.tasks).toEqual([])
+  app.consume({ type: 'result', subtype: 'error_during_execution', user_message_uuids: [checkpoint] })
+  expect(ui.mustFinishForUpdate).toBe(false)
+  expect(ui.restartContext.tasks).toEqual([])
+  expect(app.draft.text).toBe('a different draft')
+})
+
 it('launches a manual fork without steering, routes approvals by connection and appends only its result', async () => {
   const app = await chat()
   app.caps = { claude_code_version: '2.1.358' }
@@ -59,6 +87,7 @@ it('launches a manual fork without steering, routes approvals by connection and 
   )
   expect(app.waitingSteers).toEqual([])
   expect(app.agents.map((r) => r.key)).toEqual([task.id])
+  expect(app.mustFinishForUpdate).toBe(true)
   expect(app.draft.text).toBe('')
   const init = { type: 'control_response', response: { request_id: 'ccg-init', subtype: 'success' } }
   task.consume(init)
@@ -101,6 +130,7 @@ it('launches a manual fork without steering, routes approvals by connection and 
   task.consume({ type: 'result', subtype: 'success', result: 'Verified by child' })
   expect(task.running).toBe(false)
   expect(task.row.toolCount).toBe(1)
+  expect(app.mustFinishForUpdate).toBe(true)
   expect(app.busy).toBe(true)
   expect(sends()).toHaveLength(3)
   expect(app.events.map((e) => e.type)).toEqual(['user', 'ccg_subtask'])
@@ -113,6 +143,7 @@ it('launches a manual fork without steering, routes approvals by connection and 
   expect(app.running).toBe(false)
   await app.turn({ text: 'next', files: [] })
   app.consume({ type: 'result', user_message_uuids: [task.id], num_turns: 0 })
+  expect(app.mustFinishForUpdate).toBe(false)
   expect(app.busy).toBe(true)
   expect(app.checkpoints.map((c) => c.title)).toEqual(['parent', 'next'])
   expect(app.events.filter((e) => e.type === 'result')).toHaveLength(1)

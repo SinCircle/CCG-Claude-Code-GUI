@@ -4,6 +4,9 @@
   import { basename } from './claude'
   import { interruptKey, mainShortcut, plainEscape } from './composer-keys'
   import { dockSwap } from './motion'
+  import { approvalTimers } from './approvalTimers'
+  import { approvalTimeout } from './appPreferences.svelte'
+  import { clock } from './visibleClock'
   import {
     ShieldCheck,
     MessageCircleQuestion,
@@ -63,7 +66,36 @@
   let selected = $state<string[][]>([])
   let custom = $state<string[]>([])
   let feedback = $state('')
-  let sending = $state(false)
+  const sending = $derived(approvalTimers.sending.has(req))
+  const decline = $derived(questions.length ? t('跳过', 'Skip') : t('拒绝', 'Deny'))
+  const deadline = $derived(approvalTimers.deadlines.get(req))
+  const remaining = $derived(
+    deadline ? Math.min(approvalTimeout.value, Math.max(1, Math.ceil((deadline - $clock) / 1000))) : 0,
+  )
+
+  // Listen on the entire request, including tool previews and nested fields.
+  // Capture before a button or editor can consume the event. Passive hover
+  // and focus changes elsewhere in the app do not answer the prompt.
+  function interaction(node: HTMLElement) {
+    const controller = new AbortController()
+    function cancel() {
+      approvalTimers.interact(req)
+      controller.abort()
+    }
+    for (const type of [
+      'pointerdown',
+      'click',
+      'wheel',
+      'keydown',
+      'focusin',
+      'input',
+      'compositionstart',
+      'paste',
+    ]) {
+      node.addEventListener(type, cancel, { capture: true, passive: true, signal: controller.signal })
+    }
+    return { destroy: () => controller.abort() }
+  }
 
   const answers = $derived(
     Object.fromEntries(
@@ -85,12 +117,7 @@
   }
   async function decide(yes: boolean, session = false) {
     if (sending || req !== app.approvals[0]) return
-    sending = true
-    try {
-      await app.reply(req, yes, questions.length ? answers : undefined, feedback.trim(), session)
-    } finally {
-      sending = false
-    }
+    await app.reply(req, yes, questions.length ? answers : undefined, feedback.trim(), session)
   }
   function shortcut(e: KeyboardEvent) {
     if (sending || req !== app.approvals[0] || app.panel || app.sideExpanded || app.view !== 'chat')
@@ -107,7 +134,7 @@
 </script>
 
 <svelte:window onkeydown={shortcut} />
-<section aria-label={title} transition:dockSwap|global>
+<section aria-label={title} use:interaction transition:dockSwap|global>
   <div class="heading">
     {#if questions.length}<MessageCircleQuestion size={18} />
     {:else if shell}<Terminal size={18} />
@@ -194,10 +221,14 @@
       disabled={sending}
       class="decline"
       aria-keyshortcuts="Escape"
-      title={(questions.length ? t('跳过', 'Skip') : t('拒绝', 'Deny')) + ' · Esc'}
+      aria-label={decline}
+      title={decline + ' · Esc'}
+      data-width={approvalTimeout.value ? decline + '\u2002' + approvalTimeout.value + 's' : undefined}
       onclick={() => decide(false)}
     >
-      {questions.length ? t('跳过', 'Skip') : t('拒绝', 'Deny')}
+      <span>
+        {decline}{#if remaining}{'\u2002'}<span role="timer">{remaining}s</span>{/if}
+      </span>
     </button>
     {#if rules.length}
       <button
@@ -406,8 +437,21 @@
     padding-left: 8px;
   }
   .decline {
+    display: inline-grid;
     padding: 8px 11px;
     color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  /* The first pointer press cancels the clock. Keep the target in place
+     until release, even when pressing the seconds at its left/right edge. */
+  .decline > span,
+  .decline::after {
+    grid-area: 1 / 1;
+  }
+  .decline::after {
+    content: attr(data-width);
+    visibility: hidden;
   }
   .decline:hover {
     color: var(--red);

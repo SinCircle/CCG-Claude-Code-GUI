@@ -20,7 +20,7 @@ export type Model = {
   supportedEffortLevels?: string[]
 }
 export type Attachment = { name: string; path?: string; data?: string; originalName?: string }
-export type Prompt = { text: string; files: Attachment[] }
+export type Prompt = { text: string; files: Attachment[]; literal?: number[] }
 
 // Qualifiers belong to the CLI model ID, not the label shown in the picker.
 export function modelName(value: string) {
@@ -108,7 +108,7 @@ export function readSubtaskNote(text: string) {
   if (end <= reportPrefix.length) return
   return { text: note.slice(reportPrefix.length, end).trim(), output: note.slice(end + 1) }
 }
-export function messageFor({ text, files }: Prompt, id: string, session: string, steer = false) {
+export function messageFor({ text, files, literal }: Prompt, id: string, session: string, steer = false) {
   const paths = files
     .filter((f) => !f.data && f.path)
     .map((f) => '@' + JSON.stringify(f.path).replaceAll('\\\\', '\\'))
@@ -116,6 +116,7 @@ export function messageFor({ text, files }: Prompt, id: string, session: string,
   const content = inlineContent(
     full,
     files.filter((file) => file.data),
+    literal?.map((at) => at + full.length - text.length),
   )
   return {
     type: 'user',

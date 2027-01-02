@@ -29,6 +29,17 @@ try {
     title: 'Chat ' + i,
   }))
   const list = page.locator('.history .items')
+  const checkEdges = (top, bottom) =>
+    page.waitForFunction(
+      ([top, bottom]) => {
+        const el = document.querySelector('.history .items')
+        return (
+          getComputedStyle(el, '::before').opacity === String(top) &&
+          getComputedStyle(el, '::after').opacity === String(bottom)
+        )
+      },
+      [top, bottom],
+    )
   const folder = (cwd) => list.locator('.folder[title=' + JSON.stringify(cwd) + ']')
   const titles = () => list.locator('.folder').evaluateAll((els) => els.map((el) => el.title))
   const editor = page.locator('.composer textarea')
@@ -77,6 +88,13 @@ try {
   }
   await load()
   assert.deepEqual(await titles(), [a, b, c])
+  await checkEdges(0, 0)
+  const settings = await page.locator('.history .settings-link').evaluate((el) => {
+    const button = el.getBoundingClientRect()
+    const footer = el.parentElement.getBoundingClientRect()
+    return [button.top - footer.top, button.height, footer.bottom - button.bottom]
+  })
+  assert.deepEqual(settings, [4, 35, 4])
   await drag(c, folder(a), '[data-insert=before]', true)
   assert.deepEqual(await titles(), [a, b, c])
   await drag(c, folder(a), '[data-insert=before]')
@@ -203,6 +221,17 @@ try {
   await page.mouse.move(movedTo.x + 32, movedTo.y + 16)
   await page.mouse.up()
   assert.deepEqual((await titles()).slice(8, 11), ['D:/Long/9', 'D:/Long/0', 'D:/Long/10'])
+  for (const mode of ['projects', 'recents']) {
+    await page.locator('[data-mode=' + mode + ']').click()
+    await list.evaluate((el) => (el.scrollTop = 0))
+    await checkEdges(0, 1)
+    await list.evaluate((el) => (el.scrollTop = 120))
+    await checkEdges(1, 1)
+    await list.evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await checkEdges(1, 0)
+  }
+  await page.setViewportSize({ width: 1100, height: 1600 })
+  await checkEdges(0, 0)
   assert.deepEqual(errors, [])
   console.log(
     'Stable projects, reload, chat dates, drag, cancellation, keyboard, folder references and drawer OK',

@@ -125,6 +125,7 @@ try {
   await copyText('.command pre', 'copy-content', command)
   assert.equal((await page.locator('.data pre').textContent()).length, 16000)
   await copyText('.data pre', 'copy-content', output)
+  await checkReplyCopy(page)
   await page.evaluate(async () => {
     const { ui } = await import('/src/lib/session.svelte.ts')
     ui.app.error = 'Something went wrong'
@@ -197,9 +198,166 @@ try {
   await reveal(enlarged, origin)
   assert.deepEqual(errors, [])
   console.log(
-    'Images, PDF canvas, selection, messages, commands, full output, errors and blank menu OK.',
+    'Images, PDF canvas, selection, messages, reply JPEG, commands, full output, errors and blank menu OK.',
   )
 } finally {
   await browser?.close()
   await server.close()
+}
+
+async function checkReplyCopy(page) {
+  const answer = [
+    '**结论**：两个项目都已完成构建。',
+    '## 构建时间',
+    '| 项目 | 耗时 |\n| --- | --- |\n| 甲 | **2 秒** |\n| 乙 | 4 秒 |',
+    '1. 记录时间 $t_0$。\n2. 检查 `export.ts` 里的结果。',
+    '```ts\nconst result = "time"\n```',
+    '```CCG preview\n{"type":"bar","title":"时长","labels":["甲","乙"],"values":[2,4]}\n```',
+    '**最后一行**',
+  ].join('\n\n')
+  await page.evaluate(async (content) => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = [
+      { type: 'user', message: { content: 'Original question' } },
+      { type: 'assistant', message: { content } },
+    ]
+  }, answer)
+  const reply = page.locator('.thread article:not(.user)')
+  const prose = reply.locator(':scope > .prose')
+  const controls = reply.locator('.reply-copy')
+  const text = controls.locator('[data-copy]')
+  const image = controls.locator('[data-copy-image]')
+  assert.equal(await page.locator('.thread .user [data-copy-image]').count(), 0)
+  await prose.locator('.preview .plot rect').first().waitFor()
+  await prose.locator('.katex').waitFor()
+  await page.evaluate(() => document.fonts.ready)
+  await prose.locator('p').first().hover()
+  const original = await prose.boundingBox()
+  assert.ok((await image.boundingBox()).x > (await text.boundingBox()).x)
+  await text.click()
+  assert.equal(await page.evaluate(() => window.copies.shift()), answer)
+  await image.click()
+  const jpg = await page.evaluate(async () => {
+    const item = window.copies.shift()
+    const format = item.types.find((t) => t.endsWith('image/jpeg'))
+    const blob = await item.getType(format)
+    const header = [...new Uint8Array(await blob.slice(0, 3).arrayBuffer())]
+    const bitmap = await createImageBitmap(blob)
+    const { width, height } = bitmap
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    const [r, , , a] = ctx.getImageData(0, 0, 1, 1).data
+    const hasInk = (y) =>
+      ctx.getImageData(0, y, width, 90).data.some((v, i) => i % 4 === 0 && Math.abs(v - r) > 65)
+    return { header, size: blob.size, width, height, a, first: hasInk(0), last: hasInk(height - 90) }
+  })
+  assert.deepEqual(jpg.header, [255, 216, 255])
+  assert.ok(jpg.size <= 2 * 1024 * 1024)
+  assert.ok(jpg.width >= original.width * 2 && jpg.height >= original.height * 2)
+  assert.ok(jpg.a === 255 && jpg.first && jpg.last)
+  const after = await prose.boundingBox()
+  assert.equal(after.width, original.width)
+  assert.equal(after.height, original.height)
+
+  // Both controls must stay reachable when crossing from the message to the
+  // outer copy button, even if the chat has less than one row of spare width.
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.events = [
+      { type: 'user', uuid: 'prompt', message: { content: 'Question' } },
+      { type: 'assistant', message: { content: 'One line' } },
+    ]
+  })
+  const viewport = page.viewportSize()
+  const user = page.locator('.thread article.user')
+  for (const width of [360, 820, viewport.width]) {
+    await page.setViewportSize({ ...viewport, width })
+    await checkActionRow(user.locator('.prompt'), user.locator('.actions'), 'right')
+    await checkActionRow(prose, controls, 'left')
+  }
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.sideHistory = [{ question: 'Side question', response: 'Side answer' }]
+    app.side = 'question'
+  })
+  const side = page.locator('.side-chat .answer')
+  await checkActionRow(side.locator('.prose'), side.locator('.reply-copy'), 'left')
+  await checkActionRow(prose, controls, 'left')
+  await page.evaluate(async () => {
+    const { app } = (await import('/src/lib/session.svelte.ts')).ui
+    app.side = ''
+    app.sideHistory = []
+  })
+  await prose.hover()
+  await image.hover()
+  // Exercise the desktop IPC path without changing the user's clipboard.
+  await page.evaluate(() => {
+    window.isTauri = true
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, bytes) => {
+        if (cmd !== 'copy_reply_jpeg' || !(bytes instanceof Uint8Array)) throw Error(cmd)
+        window.copies.push(new Blob([bytes], { type: 'image/jpeg' }))
+      },
+    }
+  })
+  await image.click()
+  await page.waitForFunction(() => window.copies.length > 0)
+  const desktop = await page.evaluate(async () => {
+    const { copyReplyImage } = await import('/src/lib/context-menu.ts')
+    const short = await createImageBitmap(window.copies.shift())
+    // High-entropy content exceeds the limit at full resolution.
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 2304
+    const ctx = canvas.getContext('2d')
+    const pixels = ctx.createImageData(canvas.width, canvas.height)
+    const words = new Uint32Array(pixels.data.buffer)
+    let seed = 1
+    for (let i = 0; i < words.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      words[i] = (seed >>> 8) | 0xff000000
+    }
+    ctx.putImageData(pixels, 0, 0)
+    const img = new Image()
+    img.src = canvas.toDataURL('image/jpeg', 0.98)
+    await copyReplyImage(Promise.resolve(img))
+    const blob = window.copies.shift()
+    const large = await createImageBitmap(blob)
+    const result = { short: short.height, size: blob.size, width: large.width, height: large.height }
+    short.close()
+    large.close()
+    delete window.__TAURI_INTERNALS__
+    delete window.isTauri
+    return result
+  })
+  assert.ok(desktop.short > 0 && desktop.short < jpg.height)
+  assert.ok(desktop.width > 0 && desktop.width < 2304 && desktop.width === desktop.height)
+  assert.ok(desktop.size <= 2 * 1024 * 1024)
+  console.log('Reply JPEG bytes', jpg.size, 'high-entropy JPEG bytes', desktop.size)
+}
+
+async function checkActionRow(message, row, side) {
+  await message.hover()
+  const inner = row.locator(side === 'left' ? '[data-copy-image]' : '.edit-message')
+  const outer = row.locator('[data-copy]')
+  await inner.hover()
+  await outer.hover()
+  const a = await inner.boundingBox()
+  const b = await outer.boundingBox()
+  const body = await message.boundingBox()
+  assert.equal(a.y, b.y)
+  assert.deepEqual([a.width, a.height, b.width, b.height], [26, 26, 26, 26])
+  assert.equal(Math.abs(a.x - b.x) - a.width, 1)
+  assert.equal(side === 'left' ? body.x - a.x - a.width : a.x - body.x - body.width, 4)
+  assert.ok(
+    await row.evaluate((el) => {
+      const frame = el.closest('.scroll, .log')
+      const start = frame.getBoundingClientRect().left + frame.clientLeft
+      const { left, right } = el.getBoundingClientRect()
+      return left >= start && right <= start + frame.clientWidth
+    }),
+  )
 }

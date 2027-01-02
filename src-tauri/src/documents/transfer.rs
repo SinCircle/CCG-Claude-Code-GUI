@@ -1,4 +1,5 @@
-//! Exchange local file references with the Windows Shell.
+//! Exchange local file references and rendered replies with the Windows Shell.
+mod jpeg;
 use super::{local_file, resolve, wide, Result};
 use std::{
     path::{Path, PathBuf},
@@ -16,10 +17,10 @@ use windows_sys::Win32::{
     Foundation::{GlobalFree, HGLOBAL, HWND},
     System::{
         DataExchange::{
-            CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
-            OpenClipboard, SetClipboardData,
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+            IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
         },
-        Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
+        Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
         Ole::{OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT_COPY},
     },
     UI::{
@@ -54,34 +55,51 @@ fn file_paths(drop: HGLOBAL) -> Result<Vec<String>> {
     Ok(paths)
 }
 
-#[tauri::command]
-pub async fn clipboard_files() -> Result<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let format = CF_HDROP.into();
-        for attempt in 0..5 {
-            if unsafe { IsClipboardFormatAvailable(format) } == 0 {
-                return Ok(Vec::new());
-            }
-            if attempt > 0 {
-                thread::sleep(Duration::from_millis(12));
-            }
-            // SAFETY: open, query and close on this worker thread. The OS
-            // owns the handle; copy every name before releasing the clipboard.
-            unsafe {
-                if OpenClipboard(ptr::null_mut()) == 0 {
-                    continue;
-                }
-                let handle = GetClipboardData(format);
-                let result = if handle.is_null() {
-                    Err(READ_FAILED)
-                } else {
-                    file_paths(handle)
-                };
-                CloseClipboard();
-                return result;
-            }
+fn with_clipboard<T>(owner: HWND, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(12));
         }
-        Err(READ_FAILED)
+        // SAFETY: open, perform the whole operation and close on one thread.
+        if unsafe { OpenClipboard(owner) } != 0 {
+            let result = op();
+            unsafe { CloseClipboard() };
+            return result;
+        }
+    }
+    Err(if owner.is_null() { READ_FAILED } else { FAILED })
+}
+
+#[tauri::command]
+pub async fn clipboard_files(window: tauri::WebviewWindow) -> Result<tauri::ipc::Response> {
+    let owner = window.hwnd().map_err(|_| READ_FAILED)?.0 as usize;
+    tauri::async_runtime::spawn_blocking(move || {
+        let drop = u32::from(CF_HDROP);
+        let jpeg = jpeg::format();
+        let own_reply = || unsafe {
+            jpeg != 0
+                && GetClipboardOwner() == owner as HWND
+                && IsClipboardFormatAvailable(jpeg) != 0
+        };
+        if unsafe { IsClipboardFormatAvailable(drop) } == 0 && !own_reply() {
+            return Ok(tauri::ipc::Response::new("[]".to_string()));
+        }
+        with_clipboard(ptr::null_mut(), || unsafe {
+            // Recheck under the lock. Explorer files keep priority over images.
+            if IsClipboardFormatAvailable(drop) != 0 {
+                let handle = GetClipboardData(drop);
+                if handle.is_null() {
+                    return Err(READ_FAILED);
+                }
+                let paths = file_paths(handle)?;
+                let json = serde_json::to_string(&paths).map_err(|_| READ_FAILED)?;
+                return Ok(tauri::ipc::Response::new(json));
+            }
+            if own_reply() {
+                return jpeg::read(GetClipboardData(jpeg)).map(tauri::ipc::Response::new);
+            }
+            Ok(tauri::ipc::Response::new("[]".to_string()))
+        })
     })
     .await
     .map_err(|_| READ_FAILED)?
@@ -99,45 +117,62 @@ fn transfer_source(cwd: &str, value: &str) -> Result<PathBuf> {
 }
 
 // Windows takes ownership only if SetClipboardData succeeds.
-struct FileDrop(HGLOBAL);
+struct ClipboardData(HGLOBAL);
 
-impl Drop for FileDrop {
+impl Drop for ClipboardData {
     fn drop(&mut self) {
         unsafe { GlobalFree(self.0) };
     }
 }
 
-fn prepare(cwd: &str, value: &str) -> Result<FileDrop> {
+impl ClipboardData {
+    fn new(bytes: usize, fill: impl FnOnce(&mut [u8]) -> Result<()>) -> Result<Self> {
+        // SAFETY: the handle is newly allocated and the slice is borrowed only
+        // while locked. Zero padding so it cannot expose unrelated memory.
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+            if handle.is_null() {
+                return Err(FAILED);
+            }
+            let data = Self(handle);
+            let p = GlobalLock(handle).cast::<u8>();
+            if p.is_null() {
+                return Err(FAILED);
+            }
+            let result = fill(std::slice::from_raw_parts_mut(p, bytes));
+            GlobalUnlock(handle);
+            result.map(|_| data)
+        }
+    }
+
+    fn publish(self, format: u32) -> Result<()> {
+        if unsafe { SetClipboardData(format, self.0) }.is_null() {
+            return Err(FAILED);
+        }
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+
+fn prepare(cwd: &str, value: &str) -> Result<ClipboardData> {
     let path = transfer_source(cwd, value)?;
     let mut names = wide(&path);
     names.push(0); // A second NUL terminates the list.
     pack_drop(&names)
 }
 
-fn pack_drop(names: &[u16]) -> Result<FileDrop> {
+fn pack_drop(names: &[u16]) -> Result<ClipboardData> {
     let offset = size_of::<DROPFILES>();
-    let bytes = offset + size_of_val(names);
-    // SAFETY: one movable allocation holds the packed header followed by the
-    // entire UTF-16 list. It is unlocked before either transfer or cleanup.
-    unsafe {
-        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if handle.is_null() {
-            return Err(FAILED);
-        }
-        let data = FileDrop(handle);
-        let p = GlobalLock(handle).cast::<u8>();
-        if p.is_null() {
-            return Err(FAILED);
-        }
+    ClipboardData::new(offset + size_of_val(names), |data| unsafe {
+        let p = data.as_mut_ptr();
         p.cast::<DROPFILES>().write(DROPFILES {
             pFiles: offset as u32,
             fWide: 1,
             ..Default::default()
         });
         ptr::copy_nonoverlapping(names.as_ptr(), p.add(offset).cast(), names.len());
-        GlobalUnlock(handle);
-        Ok(data)
-    }
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -147,30 +182,31 @@ pub async fn copy_file(window: tauri::WebviewWindow, cwd: String, path: String) 
         // Validate and allocate before taking the clipboard. A broken link
         // must leave the previous clipboard contents intact.
         let data = prepare(&cwd, &path)?;
-        for attempt in 0..5 {
-            if attempt > 0 {
-                thread::sleep(Duration::from_millis(12));
-            }
-            // SAFETY: open and close on the same thread using the owning
-            // WebView window. No clipboard handle survives this block.
-            unsafe {
-                if OpenClipboard(owner as HWND) == 0 {
-                    continue;
-                }
-                let copied =
-                    EmptyClipboard() != 0 && !SetClipboardData(CF_HDROP.into(), data.0).is_null();
-                CloseClipboard();
-                if copied {
-                    std::mem::forget(data);
-                    return Ok(());
-                }
+        with_clipboard(owner as HWND, || {
+            if unsafe { EmptyClipboard() } == 0 {
                 return Err(FAILED);
             }
-        }
-        Err(FAILED)
+            data.publish(CF_HDROP.into())
+        })
     })
     .await
     .map_err(|_| FAILED)?
+}
+
+#[tauri::command]
+pub async fn copy_reply_jpeg(
+    window: tauri::WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<()> {
+    let owner = window.hwnd().map_err(|_| FAILED)?.0 as usize;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(FAILED);
+    };
+    jpeg::validate(bytes)?;
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || jpeg::copy(owner as HWND, &bytes))
+        .await
+        .map_err(|_| FAILED)?
 }
 
 fn with_shell_item<T>(path: &Path, use_item: impl FnOnce(&IDataObject) -> Result<T>) -> Result<T> {

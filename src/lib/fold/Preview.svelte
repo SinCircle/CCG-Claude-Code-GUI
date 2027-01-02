@@ -4,7 +4,7 @@
   import Chart from './Chart.svelte'
   import Copy from './Copy.svelte'
   import { copyImage } from '../context-menu'
-  import { chartImage } from './chartImage'
+  import { chartImage } from './renderImage'
   import { mermaidChart, parseChart } from './chart'
   import { diagramTitle, diagramImage, renderDiagram } from './diagram'
 

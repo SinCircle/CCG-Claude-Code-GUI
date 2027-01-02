@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { pasteFiles } from './fileInput'
 
 // Prefer opening beside the pointer. Flip before clamping so a short menu
@@ -19,24 +20,72 @@ export function menuIndex(items: readonly { disabled?: boolean }[], current: num
   return -1
 }
 
-async function encodePNG(source: HTMLImageElement | HTMLCanvasElement) {
-  const canvas = source instanceof HTMLCanvasElement ? source : document.createElement('canvas')
-  if (source instanceof HTMLImageElement) {
-    if (!source.complete) await source.decode()
-    canvas.width = source.naturalWidth
-    canvas.height = source.naturalHeight
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Image canvas unavailable')
-    context.drawImage(source, 0, 0)
-  }
+async function imageCanvas(source: HTMLImageElement | HTMLCanvasElement) {
+  if (source instanceof HTMLCanvasElement) return source
+  await source.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = source.naturalWidth
+  canvas.height = source.naturalHeight
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Image canvas unavailable')
+  context.drawImage(source, 0, 0)
+  return canvas
+}
+
+function encode(canvas: HTMLCanvasElement, type: 'image/png' | 'image/jpeg', quality?: number) {
   return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Cannot encode PNG'))), 'image/png')
+    canvas.toBlob(
+      (blob) => {
+        if (blob?.type === type && blob.size) resolve(blob)
+        else reject(new Error('Cannot encode ' + type))
+      },
+      type,
+      quality,
+    )
   })
 }
 
 export function copyImage(source: HTMLImageElement | HTMLCanvasElement) {
   // Start the clipboard write during the user gesture, even if decoding is slow.
-  return navigator.clipboard.write([new ClipboardItem({ 'image/png': encodePNG(source) })])
+  const png = imageCanvas(source).then((canvas) => encode(canvas, 'image/png'))
+  return navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+}
+
+// Preserve text resolution first. Only very long or photo-heavy replies need
+// resampling. Always resize from the original pixels, never a decoded JPEG.
+const replyLimit = 2 * 1024 * 1024
+async function replyJpeg(canvas: HTMLCanvasElement) {
+  let blob = await encode(canvas, 'image/jpeg', 0.82)
+  if (blob.size <= replyLimit) return blob
+  const scaled = document.createElement('canvas')
+  let scale = 1
+  while (blob.size > replyLimit) {
+    scale *= 0.9 * Math.sqrt(replyLimit / blob.size)
+    scaled.width = Math.max(1, Math.floor(canvas.width * scale))
+    scaled.height = Math.max(1, Math.floor(canvas.height * scale))
+    const ctx = scaled.getContext('2d')
+    if (!ctx) throw new Error('Image canvas unavailable')
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(canvas, 0, 0, scaled.width, scaled.height)
+    blob = await encode(scaled, 'image/jpeg', 0.8)
+  }
+  return blob
+}
+
+export async function copyReplyImage(source: Promise<HTMLImageElement>) {
+  const canvas = source.then(imageCanvas)
+  if (isTauri()) {
+    const jpeg = await replyJpeg(await canvas)
+    return invoke<void>('copy_reply_jpeg', new Uint8Array(await jpeg.arrayBuffer()))
+  }
+  // Web previews can expose the original as a custom format in Chromium.
+  if (ClipboardItem.supports?.('image/jpeg'))
+    return navigator.clipboard.write([new ClipboardItem({ 'image/jpeg': canvas.then(replyJpeg) })])
+  const formats: Record<string, Promise<Blob>> = {
+    'image/png': canvas.then((c) => encode(c, 'image/png')),
+  }
+  if (ClipboardItem.supports?.('web image/jpeg')) formats['web image/jpeg'] = canvas.then(replyJpeg)
+  return navigator.clipboard.write([new ClipboardItem(formats)])
 }
 
 type Field = HTMLTextAreaElement | HTMLInputElement

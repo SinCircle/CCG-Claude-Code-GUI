@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { approvalTimers } from './lib/approvalTimers'
+  import { approvalTimeout } from './lib/appPreferences.svelte'
   import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import { traySessions } from './lib/sessionStatus'
   import { trackReferenceSelection } from './lib/ReferenceIcon.svelte'
   import { fileDrops, referenceDrags } from './lib/fileDrop'
   import { appUpdate } from './lib/appUpdate.svelte'
+  import { flushDrafts } from './lib/drafts'
   import { dailyUpdates } from './lib/dailyUpdates.svelte'
   import { onboarding } from './lib/onboarding.svelte'
   import Welcome from './lib/Welcome.svelte'
@@ -27,6 +30,8 @@
   import { sidebarSize } from './lib/Sidebar.svelte'
   import { kernel } from './lib/kernel.svelte'
   const app = $derived(ui.app)
+  $effect(() => approvalTimers.sync(ui.tabs, approvalTimeout.value))
+  onDestroy(() => approvalTimers.sync([], 0))
   $effect(() => {
     for (const tab of ui.tabs) tab.persistInput()
   })
@@ -67,6 +72,9 @@
   const restartBlocked = $derived(
     readingChanges || configuring || ui.blocksRestart || !!settingsPage?.blocksRestart(),
   )
+  $effect(() => {
+    if (appUpdate.finishing && !ui.mustFinishForUpdate) untrack(() => void appUpdate.finishPending())
+  })
   $effect(() => {
     if (!appUpdate.waiting) return
     // Track only changes between occupied and idle, not task progress ticks.
@@ -232,6 +240,8 @@
     const stopUpdates = desktop
       ? appUpdate.start({
           blocked: () => restartBlocked,
+          mustFinish: () => ui.mustFinishForUpdate,
+          flushDrafts,
           context: () => (firstRun && app.booting ? { pendingStartup: true } : ui.restartContext),
         })
       : undefined
@@ -533,20 +543,25 @@
 {#if updatePrompt}
   <Modal
     wide
-    title={t(`CCG v${appUpdate.release?.latest} 已下载`, `CCG v${appUpdate.release?.latest} downloaded`)}
+    title={t(`CCG v${appUpdate.target} 已下载`, `CCG v${appUpdate.target} downloaded`)}
     cancel={() => appUpdate.cancel()}
   >
     <p class="update-note">
       {t(
-        '当前有任务在运行或内容尚未保存。现在更新会重启 CCG，中断任务并丢弃未保存的内容。',
-        'You have active tasks or unsaved changes. Updating now will restart CCG, interrupt tasks and discard unsaved changes.',
+        '重启后，CCG 会从已保存的进度继续前台和后台会话。未保存的编辑可能丢失。',
+        'CCG will resume running chats from saved progress after restarting. Unsaved edits may be lost.',
       )}
     </p>
     <p class="update-note">
-      {t(
-        '选择闲时更新，会等所有会话空闲且连续 5 分钟没有操作后再重启。',
-        'Update when idle waits for all chats to be idle and five minutes without interaction before restarting.',
-      )}
+      {ui.mustFinishForUpdate
+        ? t(
+            '有操作无法跨重启恢复，CCG 会等它们结束。待审批的请求仍需处理。',
+            'CCG will wait for work that cannot be resumed. Pending approvals still need a response.',
+          )
+        : t(
+            '闲时更新会等所有会话空闲，且连续 5 分钟没有操作后再重启。',
+            'Update when idle waits for all chats to be idle and five minutes without interaction before restarting.',
+          )}
     </p>
     {#snippet actions()}
       <button class="secondary" onclick={() => appUpdate.cancel()}>
@@ -556,7 +571,7 @@
         {t('闲时更新', 'Update when idle')}
       </button>
       <button class="secondary" onclick={() => void appUpdate.updateNow()}>
-        {t('现在更新', 'Update now')}
+        {ui.mustFinishForUpdate ? t('结束后更新', 'Update after tasks') : t('现在更新', 'Update now')}
       </button>
     {/snippet}
   </Modal>

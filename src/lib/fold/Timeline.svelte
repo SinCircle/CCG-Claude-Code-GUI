@@ -14,9 +14,10 @@
   import ReplyStatus from '../ReplyStatus.svelte'
   import type { ReplyStatusSource } from '../replyState.svelte'
   import Copy from './Copy.svelte'
+  import ReplyCopy from './ReplyCopy.svelte'
   import Markdown from './Markdown.svelte'
   import { Feed, liveGroupFor, type Lang, type Row } from './feed'
-  import { directTools, disclosureKeys, processLabel, reportingReply, type TimelineRow } from './turns'
+  import { directTools, disclosureKeys, processLabel, streamingReply, type TimelineRow } from './turns'
   import { timeDividers, timeLabel } from './time'
   import { localScroll } from './localScroll'
   import { trackSteers } from './steerMotion'
@@ -168,7 +169,7 @@
   const initialTail = untrack(() => rows.at(-1))
   // Prefer actual output over a CLI status that can still say requesting.
   const liveReply = $derived(
-    !embedded && busy && !editing ? reportingReply(displayed.at(-1)) : undefined,
+    !embedded && busy && !editing ? streamingReply(displayed.at(-1)) : undefined,
   )
   // An edit hides the tail. The last visible historical tool is never live.
   const liveGroup = $derived(liveGroupFor(rows, busy && !editing))
@@ -314,14 +315,15 @@
             class="prompt"
             aria-busy={row.steer && row.uuid ? queuedInputs?.has(row.uuid) : undefined}
           >
-            <References parts={userText.parts} {onsession} />
+            <References parts={userText.parts} {onsession} {lang} />
           </div>
         {/if}
       {:else}
         <Markdown text={row.text} {lang} {cwd} streaming={row === liveReply && row !== initialTail} />
+        {#if row.text}<ReplyCopy {lang} text={row.text} />{/if}
       {/if}
-      {#if row.text || (onedit && row.kind === 'user' && row.uuid) || (waitingId && oninsert)}
-        <div class="actions">
+      {#if row.kind === 'user' && (row.text || (onedit && row.uuid) || (waitingId && oninsert))}
+        <div class="actions message-actions">
           {#if waitingId && oninsert}
             {@const label = zh ? '立即插入' : 'Insert now'}
             <button
@@ -336,7 +338,7 @@
             >
               <ArrowLeftToLine size={15} />
             </button>
-          {:else if onedit && row.kind === 'user' && row.uuid && !busy && !editing}
+          {:else if onedit && row.uuid && !busy && !editing}
             <button
               class="edit-message"
               aria-label={zh ? '编辑消息' : 'Edit message'}
@@ -348,8 +350,9 @@
           {/if}
           {#if row.text}<Copy
               {lang}
-              text={userText?.parts.map((part) => (part.quote ? part.raw : part.label)).join('') ??
-                row.text}
+              text={userText?.parts
+                .map((part) => (part.quote ? part.raw : (part.href ?? part.label)))
+                .join('') ?? row.text}
             />{/if}
         </div>
       {/if}
@@ -441,6 +444,11 @@
     padding-left: 12px;
     --body: 400 13.5px/1.6 var(--sans);
   }
+  /* Only the report and its expandable transcript need the copy gutter. */
+  .timeline > article:not(.user),
+  .timeline > .process {
+    margin-inline-start: var(--action-overhang, 0px);
+  }
   /* Only the outer disclosure scrolls. Keep the header above its viewport
      and let nested tool groups share the same scroll position. */
   .timeline > :global(section) {
@@ -506,8 +514,8 @@
   }
   .process-body:not(.direct) {
     /* Preserve the copy gutter inside the scrollable area. */
-    margin-inline-start: -30px;
-    padding-inline-start: 30px;
+    margin-inline-start: calc(-1 * var(--message-rail));
+    padding-inline-start: var(--message-rail);
   }
   .process-rows,
   .process-body.direct {
@@ -557,8 +565,6 @@
     user-select: text;
   }
   .user {
-    --action-size: 26px;
-    --action-gap: 1px;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -577,14 +583,17 @@
       transition: margin-top 185ms var(--ease-out);
     }
   }
-  /* Keep the article's hit area and the copy button still. The message
-     slides one slot, including any attachments, without rewrapping. */
+  /* Keep the hit area and controls still. Slide the bubble and attachments
+     together when a second action needs room, without rewrapping text. */
+  .user:has(.edit-message):has(.prompt) {
+    --action-offset: calc(-1 * var(--action-overhang, 0px));
+  }
   .user:has(.insert):has(.prompt) {
-    --insert-offset: calc(-1 * (var(--action-size) + var(--action-gap)));
+    --action-offset: calc(-1 * (var(--message-button) + var(--message-gap)));
   }
   .user:hover,
   .user:has(.actions :global(:focus-visible)) {
-    --message-offset: var(--insert-offset, none);
+    --message-offset: var(--action-offset, none);
     --reveal-delay: 50ms;
   }
   .user > :global(.strip) {
@@ -623,65 +632,31 @@
       opacity: 0.54;
     }
   }
-  .actions {
-    position: absolute;
-    z-index: 1;
-    top: -2px;
-    left: -30px;
-    padding-right: 4px;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 0.13s;
-  }
-  .process-body .actions {
-    /* Keep the copy control outside the inset and its vertical rule. */
-    left: -50px;
-    padding-right: 24px;
+  .process-body article {
+    /* Keep the controls outside the inset and its vertical rule. */
+    --reply-gutter: calc(20px + var(--message-inset));
   }
   .user .actions {
     top: 8px;
-    left: 100%;
-    padding: 0 0 0 4px;
-    display: flex;
-    gap: var(--action-gap);
+    left: calc(100% + var(--action-offset, 0px));
+    padding-left: var(--message-inset);
   }
   .user .actions:has(.edit-message) {
-    /* Wrap the controls in the available gutter without moving the bubble. */
-    width: max-content;
-    max-width: max(var(--gutter), (100cqw - var(--width)) / 2);
-    flex-wrap: wrap;
     top: min(30px, 50%);
     transform: translateY(-50%);
   }
-  .user .actions:has(.insert) {
-    left: calc(100% + var(--insert-offset, 0px));
-    width: max-content;
+  .user .actions:has(:is(.insert, .edit-message)) {
     /* Don't catch a click on the text while the button is still hidden. */
-    transition:
-      opacity 90ms var(--ease-out),
-      pointer-events 0s allow-discrete;
     transition-delay: var(--reveal-delay, 0s);
   }
   @media (hover: none) {
-    .user {
-      --message-offset: var(--insert-offset, none);
+    .user:has(.insert) {
+      --message-offset: var(--action-offset, none);
     }
     .user .actions:has(.insert) {
       pointer-events: auto;
       opacity: 1;
     }
-  }
-  .insert,
-  .edit-message {
-    width: var(--action-size);
-    height: var(--action-size);
-    color: var(--muted);
-    border-radius: 6px;
-  }
-  article:hover .actions,
-  .actions:has(:global(:focus-visible)) {
-    pointer-events: auto;
-    opacity: 1;
   }
   .notice {
     font: var(--fold-font);

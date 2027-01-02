@@ -17,6 +17,11 @@ const queued = (prompt: string) => ({
   attachment: { type: 'queued_command', commandMode: 'prompt', source_uuid: prompt, prompt },
 })
 const say = (content: string) => ({ type: 'assistant', message: { content } })
+const reply = (content: string) => ({ type: 'assistant', message: { content, stop_reason: 'end_turn' } })
+const stop = (stop_reason: string) => ({
+  type: 'stream_event',
+  event: { type: 'message_delta', delta: { stop_reason } },
+})
 const read = (id: string) => ({
   type: 'assistant',
   message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: id } }] },
@@ -181,7 +186,7 @@ it('stacks consumed steers when reporting starts and preserves their order on co
     read('b'),
     user('steer2', true),
     done('b'),
-    archived(say('answer'), 9),
+    archived(reply('answer'), 9),
   )
   const reporting = f.display(events, true)
   expect(summary(reporting)).toEqual(['start', 'steer1', 'steer2', 'process', 'answer'])
@@ -383,7 +388,7 @@ it('revises a provisional boundary if a queued-command marker arrives late', () 
   expect(after[1]).toMatchObject({ uuid: 'extra', steer: true })
 })
 
-it('folds on the first visible delta, keeping the same disclosure through the receipt', () => {
+it('streams text in place until end_turn and keeps the disclosure through the receipt', () => {
   const feed = new Feed()
   const delta = (text: string) => ({
     type: 'stream_event',
@@ -403,18 +408,23 @@ it('folds on the first visible delta, keeping the same disclosure through the re
   const before = feed.display(events, true)
   expect(summary(before)).toEqual(['one', 'group'])
   events.push(delta('A'))
+  const first = feed.display(events, true)
+  expect(summary(first)).toEqual(['one', 'group', ' A'])
+  expect(first[1]).toBe(before[1])
+  events.push({ ...delta('B'), written_at: '2026-11-10T11:00:05Z' })
+  const streaming = feed.display(events, true)
+  expect(disclosureKeys(streaming)).toEqual(disclosureKeys(first))
+  expect(streaming[1]).toBe(first[1])
+  events.push(say(' AB'))
+  expect(summary(feed.display(events, true))).toEqual(['one', 'group', ' AB'])
+  events.push(stop('end_turn'))
   const reporting = feed.display(events, true)
-  expect(summary(reporting)).toEqual(['one', 'process', ' A'])
+  expect(summary(reporting)).toEqual(['one', 'process', ' AB'])
   expect(reporting[1]).toMatchObject({ duration: 4000, rows: [{ kind: 'group' }] })
   expect((reporting[1] as ProcessRow).rows[0]).toMatchObject({ actions: (before[1] as Group).actions })
   expect(reporting[2]).not.toHaveProperty('completion')
-  const opened = disclosureKeys(reporting)
-  events.push({ ...delta('B'), written_at: '2026-11-10T11:00:05Z' })
-  const streaming = feed.display(events, true)
-  expect(disclosureKeys(streaming)).toEqual(opened)
-  expect(streaming[1]).toBe(reporting[1])
-  events.push(say(' AB'))
-  expect(summary(feed.display(events, true))).toEqual(['one', 'process', ' AB'])
+  expect(reporting[2].key).toBe(first[2].key)
+  expect(new Feed().display(events, true)).toEqual(reporting)
   events.push(result(' AB', 6000))
   const final = feed.display(events, false)
   expect(summary(final)).toEqual(['one', 'process', ' AB'])
@@ -422,41 +432,90 @@ it('folds on the first visible delta, keeping the same disclosure through the re
   expect(final[1]).toMatchObject({ key: reporting[1].key, duration: 6000 })
 })
 
-it('leaves new tools live below folded work and absorbs them into the same summary at the next report', () => {
+it('keeps progress and subsequent tools open until a confirmed reply, including on remount', () => {
   const feed = new Feed()
-  const events: any[] = [user('one'), read('a'), done('a'), say('checking')].map(archived)
+  const progress = '接下来我会确认两点'
+  const events: any[] = [user('one'), read('a'), done('a')].map(archived)
+  events.push(archived(say(progress), 54))
   const first = feed.display(events, true)
-  expect(summary(first)).toEqual(['one', 'process', 'checking'])
-  events.push(archived(read('b'), 4))
+  expect(summary(first)).toEqual(['one', 'group', progress])
+  events.push(archived(read('b'), 55))
   const live = feed.display(events, true)
-  expect(summary(live)).toEqual(['one', 'process', 'checking', 'group'])
+  expect(summary(live)).toEqual(['one', 'group', progress, 'group'])
   expect(live[1]).toBe(first[1])
   expect(liveGroupFor(live, true)).toBe(live.at(-1))
   expect(new Feed().display(events, true)).toEqual(live)
-  events.push(archived(done('b'), 5), archived(say('answer'), 6))
-  const second = feed.display(events, true)
-  expect(summary(second)).toEqual(['one', 'process', 'answer'])
-  expect(second[1]).toMatchObject({ key: first[1].key, duration: 6000 })
-  expect(summary((second[1] as ProcessRow).rows)).toEqual(['group', 'checking', 'group'])
-  events.push(archived(say('table'), 7))
-  const more = feed.display(events, true)
-  expect(more[1]).toBe(second[1])
-  expect(summary(more)).toEqual(['one', 'process', 'answer', 'table'])
-  expect(new Feed().display(events, true)).toEqual(more)
+  events.push(archived(done('b'), 65), archived(say('answer'), 66))
+  expect(summary(feed.display(events, true))).toEqual([...summary(live), 'answer'])
+  events.push(archived(reply('table'), 67))
+  const final = feed.display(events, true)
+  expect(summary(final)).toEqual(['one', 'process', 'answer', 'table'])
+  expect(final[1]).toMatchObject({ duration: 66000 })
+  expect(summary((final[1] as ProcessRow).rows)).toEqual(['group', progress, 'group'])
+  expect(new Feed().display(events, true)).toEqual(final)
 })
 
 it('waits for outstanding calls, pending workers and known tool preambles before folding', () => {
   const feed = new Feed()
-  const events: any[] = [user('one'), read('a'), say('still reading')].map(archived)
+  const events: any[] = [user('one'), read('a'), reply('still reading')].map(archived)
   expect(summary(feed.display(events, true))).toEqual(['one', 'group', 'still reading'])
-  events.push(archived(done('a'), 3), archived({ ...say('waiting'), ccgPendingWork: 'continuation' }, 4))
+  events.push(
+    archived(done('a'), 3),
+    archived({ ...reply('waiting'), ccgPendingWork: 'continuation' }, 4),
+  )
   expect(summary(feed.display(events, true))).not.toContain('process')
   events.push(
     archived({ type: 'assistant', message: { content: 'checking', stop_reason: 'tool_use' } }, 5),
   )
   expect(summary(feed.display(events, true))).not.toContain('process')
-  events.push(archived(read('b'), 6), archived(done('b'), 7), archived(say('done'), 8))
+  events.push(archived(read('b'), 6), archived(done('b'), 7), archived(reply('done'), 8))
   expect(summary(feed.display(events, true))).toEqual(['one', 'process', 'done'])
+})
+
+const streamText = (text: string) => ({
+  type: 'stream_event',
+  event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text } },
+})
+
+it.each(['tool_use', 'max_tokens', 'pause_turn'])(
+  'keeps text provisional after %s and ignores end_turn from a child or an unrelated stream',
+  (reason) => {
+    const feed = new Feed()
+    const events: any[] = [user('one'), read('a'), done('a'), streamText('Done')].map(archived)
+    const expected = ['one', 'group', 'Done']
+    events.push({ ...stop('end_turn'), parent_tool_use_id: 'worker' })
+    expect(summary(feed.display(events, true))).toEqual(expected)
+    events.push(stop(reason))
+    expect(summary(feed.display(events, true))).toEqual(expected)
+    events.push({ type: 'stream_event', event: { type: 'message_start' } }, stop('end_turn'))
+    expect(summary(feed.display(events, true))).toEqual(expected)
+    events.push(result('Done', 4000))
+    expect(summary(feed.display(events, false))).toEqual(['one', 'process', 'Done'])
+  },
+)
+
+it('retains pending work discovered before or at end_turn through an idle gap', () => {
+  for (const atEnd of [false, true]) {
+    const feed = new Feed()
+    const events: any[] = [user('one'), read('a'), done('a'), streamText('checking')].map(archived)
+    events.push(say('checking'), stop('end_turn'))
+    events[atEnd ? 5 : 3].ccgPendingWork = 'continuation'
+    const expected = ['one', 'group', 'checking']
+    expect(summary(feed.display(events, true))).toEqual(expected)
+    events.push({ ...result('checking'), ccgContinues: true })
+    expect(summary(feed.display(events, false))).toEqual(expected)
+    events.push(archived(reply('answer'), 9))
+    expect(summary(feed.display(events, true))).toEqual(['one', 'process', 'answer'])
+  }
+})
+
+it('honors a canonical tool_use that arrives after streamed text', () => {
+  const feed = new Feed()
+  const events: any[] = [user('one'), read('a'), done('a'), streamText('checking')].map(archived)
+  const first = feed.display(events, true)
+  events.push({ type: 'assistant', message: { content: 'checking', stop_reason: 'tool_use' } })
+  expect(summary(feed.display(events, false))).toEqual(['one', 'group', 'checking'])
+  expect(first.at(-1)).not.toHaveProperty('pending')
 })
 
 it.each([undefined, 0, -100, NaN, Infinity])(
@@ -610,7 +669,7 @@ it('leaves plain replies and all final paragraphs directly readable', () => {
   expect(disclosureKeys(rows)).toHaveLength(3)
 })
 
-it('folds resumed work on the first dated reply and excludes the pause from its duration', () => {
+it('folds resumed work on a confirmed dated reply and excludes the pause from its duration', () => {
   const feed = new Feed()
   const events = [
     user('one'),
@@ -623,7 +682,7 @@ it('folds resumed work on the first dated reply and excludes the pause from its 
   expect(summary(feed.display(events, true))).toEqual(stopped)
   const resumed = [...events, archived(read('b'), 3595), archived(done('b'), 3596)]
   expect(summary(feed.display(resumed, true))).toEqual([...stopped, 'group'])
-  resumed.push(archived(say('answer'), 3598))
+  resumed.push(archived(reply('answer'), 3598))
   const reporting = feed.display(resumed, true)
   expect(summary(reporting)).toEqual(['one', 'process', 'answer'])
   expect(reporting[1]).toMatchObject({ duration: 6000 })

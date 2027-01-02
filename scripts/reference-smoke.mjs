@@ -38,11 +38,16 @@ try {
       const source = { id, title: '上周 [图表] / 结论', cwd: app.cwd, updated: Date.now() }
       window.openedFolders = []
       window.openedFiles = []
+      window.openedWeb = []
+      window.historyReads = 0
       window.directoryChecks = []
       window.imageReads = []
       window.__TAURI_INTERNALS__ = {
         invoke: async (key, params) => {
-          if (key === 'list_sessions') return [source]
+          if (key === 'list_sessions') {
+            window.historyReads++
+            return [source]
+          }
           if (key === 'inline_image') {
             window.imageReads.push(params.path)
             const image = document.createElement('canvas')
@@ -58,6 +63,7 @@ try {
           if (key === 'session_reference' && params.id === id) return 'D:/Project data/' + id + '.jsonl'
           if (key === 'open_directory') return window.openedFolders.push(params)
           if (key === 'open_document') return window.openedFiles.push(params)
+          if (key === 'open_link') return window.openedWeb.push(params.url)
           throw new Error('Unexpected call ' + key)
         },
       }
@@ -105,6 +111,13 @@ try {
   const mirror = page.locator('.composer .mirror')
   const row = page.locator('.history [data-session-id="' + id + '"]')
   await row.waitFor()
+  const heading = page.locator('.history .heading')
+  assert.equal(await heading.locator('.lucide-rotate-cw').count(), 0)
+  assert.equal(await heading.locator('button:last-child.filter-toggle').count(), 1)
+  const reads = await page.evaluate(() => historyReads)
+  await page.keyboard.press('F5')
+  await page.waitForFunction((previous) => historyReads > previous, reads)
+  await page.locator('.history .items[aria-busy="false"]').waitFor()
   await mirror.waitFor()
   assert.equal(await area.inputValue(), await mirror.textContent())
   assert.equal(await mirror.locator('.reference-icon svg').count(), 3)
@@ -494,11 +507,72 @@ try {
       },
       { text, plain },
     )
+  // Hit the visible ink through the transparent mirror, including its icon,
+  // rather than programmatically clicking a mark behind the textarea.
+  const hit = async (mark, lastLine = false) => {
+    const [x, y] = await mark.evaluate((node, lastLine) => {
+      const rects = [...node.getClientRects()]
+      const rect = lastLine ? rects.at(-1) : rects[0]
+      return [rect.left + Math.min(6, rect.width / 2), rect.top + rect.height / 2]
+    }, lastLine)
+    await page.mouse.click(x, y)
+  }
+  const url = 'https://example.org/p/' + 'a'.repeat(60) + '?foo=1&ref=email#end'
+  await area.fill('前后')
+  await area.evaluate((el) => el.setSelectionRange(1, 1))
+  assert.ok(await pasteText(area, url, true))
+  assert.ok(!(await pasteText(area, url)))
+  const webMark = mirror.locator('mark:has(.lucide-globe)')
+  assert.equal(await webMark.getAttribute('title'), url)
+  assert.equal(await area.inputValue(), await mirror.textContent())
+  const linked = await page.evaluate(() => app.draft.text)
+  await page.evaluate(() => {
+    app.events = [{ type: 'user', message: { role: 'user', content: app.draft.text } }]
+  })
+  const sentPage = page.locator('.thread .prompt a.file-link')
+  await sentPage.click()
+  assert.deepEqual(await page.evaluate(() => openedWeb), [url])
+  assert.equal(await page.evaluate(() => app.draft.text), linked)
+  await hit(webMark)
+  assert.equal(await area.inputValue(), '前 ' + url + ' 后')
+  assert.deepEqual(await page.evaluate(() => openedWeb), [url])
+  await page.keyboard.insertText('!')
+  assert.equal(await page.evaluate(() => app.draft.text), '前 ' + url + '! 后')
+  assert.equal(await mirror.count(), 0)
+  await area.fill('')
+  assert.ok(!(await pasteText(area, 'D:/one/a.ts\nD:/two/a.ts')))
+  const marks = mirror.locator('mark')
+  const rect = await marks.last().boundingBox()
+  await page.mouse.move(rect.x + 4, rect.y + 8)
+  await page.mouse.down()
+  await page.mouse.move(rect.x + rect.width - 4, rect.y + 8, { steps: 6 })
+  await page.mouse.up()
+  assert.equal(await marks.count(), 2)
+  await hit(marks.last())
+  assert.equal(await page.evaluate(() => app.draft.text), '@"D:/one/a.ts"\nD:/two/a.ts ')
+  await hit(marks.first())
+  assert.equal(await area.inputValue(), 'D:/one/a.ts\nD:/two/a.ts ')
+  await page.evaluate((raw) => (app.draft.text = raw), raw)
+  await hit(mirror.locator('mark:has(.lucide-message-square)'))
+  assert.ok((await area.inputValue()).includes('D:/Project data/' + id + '.jsonl'))
+  await hit(mirror.locator('mark[data-quote-ref]'))
+  assert.ok((await area.inputValue()).includes('需要核对这段话。'))
+  assert.equal(await mirror.locator('mark[data-quote-ref]').count(), 0)
+  assert.equal(await page.evaluate(() => app.draft.files.length), 0)
   const excerpt = '第 1 行\n'.repeat(9) + '@"demo.ts"'
   await page.evaluate(() => {
     app.side = 'question'
   })
   const sideInput = page.locator('.side-chat textarea')
+  const sideMark = page.locator('.side-chat .mirror mark')
+  await sideInput.fill('')
+  assert.ok(!(await pasteText(sideInput, url)))
+  await hit(sideMark, true)
+  assert.equal(await page.evaluate(() => app.sideDraft), url + ' ')
+  await sideInput.fill('')
+  assert.ok(!(await pasteText(sideInput, 'D:/docs/文档.docx')))
+  await hit(sideMark)
+  assert.equal(await sideInput.inputValue(), 'D:/docs/文档.docx ')
   await sideInput.fill('旁注')
   assert.ok(!(await pasteText(sideInput, excerpt)))
   await page.keyboard.insertText('追加')
@@ -507,6 +581,10 @@ try {
     '旁注 [Quoted from Clipboard]\n> ' + excerpt.replaceAll('\n', '\n> ') + '\n[/quote] 追加',
   )
   assert.equal(await sideInput.inputValue(), await page.locator('.side-chat .mirror').textContent())
+  await hit(sideMark)
+  assert.equal(await page.evaluate(() => app.sideDraft), '旁注 ' + excerpt + ' 追加')
+  assert.equal(await sideInput.inputValue(), '旁注 ' + excerpt + ' 追加')
+  assert.equal(await sideMark.count(), 0)
   await page.evaluate(() => {
     app.sideDraft = ''
     app.side = ''

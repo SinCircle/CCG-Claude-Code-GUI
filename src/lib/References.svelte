@@ -1,14 +1,17 @@
 <script lang="ts">
   import { isReference, type MentionPart } from './mentions'
   import ReferenceIcon from './ReferenceIcon.svelte'
+  import { openWebLink } from './webLink'
 
   let {
     parts,
     editor = false,
+    lang,
     onsession,
   }: {
     parts: MentionPart[]
     editor?: boolean
+    lang?: 'zh' | 'en'
     onsession?: (id: string) => void
   } = $props()
   let expanded = $state<number>()
@@ -18,12 +21,19 @@
     else if (part.sessionId) onsession?.(part.sessionId)
     // Image and file clicks bubble to the shared viewer and document handlers.
   }
+
+  function open(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+    const link = event.currentTarget
+    void openWebLink(event, link).catch(() => {
+      link.title = lang === 'zh' ? '无法打开链接' : 'Unable to open link'
+    })
+  }
 </script>
 
 {#snippet content(part: MentionPart)}
   <span class="reference-label">
     <ReferenceIcon
-      path={part.path}
+      path={part.href ?? part.path}
       sessionId={part.sessionId}
       quote={!!part.quote}
       {editor}
@@ -32,17 +42,35 @@
 {/snippet}
 
 {#each parts as part}{#if isReference(part)}
-    {@const title = part.quote ? part.quote.source + '\n' + part.quote.text : (part.path ?? part.label)}
+    {@const title = part.quote
+      ? part.quote.source + '\n' + part.quote.text
+      : (part.href ?? part.path ?? part.label) + (part.suffix ?? '')}
     {@const quote = part.quote ? '' : undefined}
-    {#if editor}<mark class="file-link" data-image={part.image} data-quote-ref={quote} {title}>
+    {#if editor}<mark
+        class="file-link"
+        data-start={part.start}
+        data-image={part.image}
+        data-quote-ref={quote}
+        {title}
+      >
         {@render content(part)}
-      </mark>{:else}<button
+      </mark>{:else if part.href}<a
+        class="file-link mention"
+        href={part.href}
+        rel="noreferrer noopener"
+        {title}
+        onclick={open}
+        onauxclick={open}
+      >
+        {@render content(part)}
+      </a>{:else}<button
         type="button"
         class="file-link mention"
         data-image={part.image}
         data-image-ref={part.image ? '' : undefined}
         data-session-ref={part.sessionId && onsession ? part.sessionId : undefined}
         data-file-path={part.sessionId && onsession ? undefined : part.path}
+        data-file-line={part.line}
         data-quote-ref={quote}
         aria-expanded={part.quote ? expanded === part.start : undefined}
         {title}

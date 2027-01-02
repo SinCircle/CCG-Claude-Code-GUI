@@ -11,7 +11,6 @@
     Pin,
     PinOff,
     SquarePen,
-    RotateCw,
     ArrowLeft,
     ListFilter,
   } from 'lucide-svelte'
@@ -607,13 +606,6 @@
     >
       <ListFilter size={15} />
     </button>
-    <button
-      title={t('刷新', 'Refresh')}
-      aria-disabled={app.historyLoading}
-      onclick={() => !app.historyLoading && app.refresh()}
-    >
-      <RotateCw size={14} />
-    </button>
   </div>
   {#if filtering}
     <div class="chat-filters">
@@ -669,7 +661,13 @@
       'Drag or use Alt and the arrow keys to reorder. Drop in a chat to reference this folder.',
     )}
   </span>
-  <div class="items" class:flat={mode === 'recents'} bind:this={list} data-count={items.length}>
+  <div
+    class="items"
+    class:flat={mode === 'recents'}
+    bind:this={list}
+    data-count={items.length}
+    aria-busy={app.historyLoading}
+  >
     {#if dates.pinned.length}
       <div class="pinned" out:disclose={!ui.retiring}>
         <button
@@ -843,7 +841,7 @@
   }
   footer {
     margin: 0 11px;
-    padding: 7px 0 10px;
+    padding: 4px 0;
     flex: none;
   }
   .settings-link {
@@ -906,6 +904,46 @@
   }
   .items {
     --status-inset: calc(var(--action-inset) - var(--history-gutter));
+    --edge: 18px;
+    container-type: scroll-state;
+  }
+  /* The lower fade also provides the last row's inset. Keep sticky
+     collapse controls above both fades and the scrollbar beside them. */
+  .items::before,
+  .items::after {
+    content: '';
+    display: block;
+    position: sticky;
+    z-index: 1;
+    height: var(--edge);
+    pointer-events: none;
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .items::before,
+    .items::after {
+      transition: opacity 120ms var(--ease-out);
+    }
+  }
+  /* Cover the clip edge even at fractional display scales. */
+  .items::before {
+    top: -1px;
+    margin-bottom: calc(-1 * var(--edge));
+    background: linear-gradient(var(--history-bg) 2px, transparent);
+  }
+  .items::after {
+    bottom: -1px;
+    background: linear-gradient(to top, var(--history-bg) 2px, transparent);
+  }
+  @container scroll-state(scrollable: top) {
+    .items::before {
+      opacity: 1;
+    }
+  }
+  @container scroll-state(scrollable: bottom) {
+    .items::after {
+      opacity: 1;
+    }
   }
   .project-group {
     /* Headings and titles must stay legible as projects cross. */

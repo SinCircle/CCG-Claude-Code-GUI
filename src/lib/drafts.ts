@@ -1,7 +1,7 @@
 import { normalize, type Attachment, type Prompt, type Session } from './claude'
 import { promptLabel } from './mentions'
 
-export type Draft = { cwd: string; id: string; text: string; side: string; files: Attachment[] }
+export type Draft = Prompt & { cwd: string; id: string; side: string; sideLiteral?: number[] }
 type Record = Omit<Draft, 'files'> & { updated: number; title: string; count: number }
 const index = new Map<string, Record>()
 const pending = new Set<Promise<void>>()
@@ -51,7 +51,15 @@ export async function readDraft(cwd: string, id: string): Promise<Draft | undefi
     : []
   if (!Array.isArray(files) || files.length !== row.count)
     throw new Error('Draft attachments unavailable')
-  return { cwd, id, text: row.text, side: row.side, files }
+  return {
+    cwd,
+    id,
+    text: row.text,
+    side: row.side,
+    files,
+    literal: row.literal,
+    sideLiteral: row.sideLiteral,
+  }
 }
 
 export function draftRecord(d: Draft, title: string, updated: number): Record | undefined {
@@ -62,6 +70,8 @@ export function draftRecord(d: Draft, title: string, updated: number): Record | 
     id,
     text,
     side,
+    literal: d.literal,
+    sideLiteral: d.sideLiteral,
     count: files.length,
     updated,
     title: title || (promptLabel(text, files).trim() || files[0]?.name || side.trim()).slice(0, 72),

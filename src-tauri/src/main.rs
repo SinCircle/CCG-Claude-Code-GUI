@@ -194,11 +194,10 @@ fn main() {
                 window.set_zoom(1.0)?;
             }
             tray::install(app);
-            let restarted = restore.is_some();
+            app.manage(app_update::UpdateLaunch::new(restore.as_ref()));
             if let (Some(state), Some(window)) = (restore, app.get_webview_window("main")) {
                 state.restore(&window);
             }
-            app.manage(app_update::UpdateLaunch::new(restarted));
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -268,6 +267,7 @@ fn main() {
             bridge::update::check_cli_update,
             bridge::update::update_cli,
             app_update::previous_ccg_version,
+            app_update::take_update_recovery_key,
             app_update::check_ccg_update,
             app_update::download_ccg_update,
             app_update::install_ccg_update,
@@ -286,6 +286,7 @@ fn main() {
             documents::open_directory,
             documents::reveal_document,
             documents::transfer::copy_file,
+            documents::transfer::copy_reply_jpeg,
             documents::transfer::clipboard_files,
             documents::transfer::drag_file,
             explorer_menu::set_explorer_menu,

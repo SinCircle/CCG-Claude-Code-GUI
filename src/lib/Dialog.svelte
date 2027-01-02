@@ -135,7 +135,9 @@
     options[(i + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus()
   }
   function put(name: string) {
-    app.draft.text = '/' + name + ' ' + app.draft.text
+    const prefix = '/' + name + ' '
+    app.draft.text = prefix + app.draft.text
+    app.draft.literal = app.draft.literal?.map((at) => at + prefix.length)
     close()
     requestAnimationFrame(() => document.querySelector('textarea')?.focus())
   }

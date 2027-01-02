@@ -24,6 +24,7 @@ export type TextRow = {
   imagePaths?: (string | undefined)[]
   error?: boolean
   failure?: string
+  endTurn?: boolean
   interrupted?: boolean
   resumedAt?: number
   manualCompact?: boolean
@@ -91,6 +92,16 @@ type Block = {
   path?: StreamPath
 }
 type Stream = { id?: string; blocks: Map<number, Block> }
+
+// The stop reason can arrive on the canonical assistant message or on a
+// separate stream frame. A worker observed during the reply still owns it.
+function markReply(row: Row, event: any) {
+  if (row.kind !== 'assistant') return
+  const reason = event?.message?.stop_reason ?? event?.event?.delta?.stop_reason
+  if (event?.ccgPendingWork && row.pending !== 'continuation') row.pending = event.ccgPendingWork
+  if (reason === 'tool_use') row.pending ??= 'tool'
+  if (reason === 'end_turn') row.endTurn = true
+}
 
 function receiptTaskId(event: any, block: any): string | undefined {
   const receipt = toolReceipt(event, block)
@@ -373,11 +384,9 @@ export class Feed {
     if (!ref) {
       if (parent) return this.add(parent, { role: 'agentText', name: 'Agent', output: text, done: true })
       const created = this.text('assistant', text, undefined, error)
-      // Classify once, at the first visible text, not on every delta or replay.
       const row = this.rows[created.row]
       row.timestamp ??= event?.ccgReceivedAt
-      if (event?.ccgPendingWork) row.pending = event.ccgPendingWork
-      else if (event?.message?.stop_reason === 'tool_use') row.pending = 'tool'
+      markReply(row, event)
       return created
     }
     if (ref.action != null) this.patch(ref, { output: text })
@@ -391,6 +400,7 @@ export class Feed {
         timestamp: prior.timestamp ?? this.timestamp,
         through: this.timestamp ?? prior.through,
       }
+      markReply(this.rows[ref.row], event)
       this.lastReply = text
     }
     return ref
@@ -466,6 +476,23 @@ export class Feed {
     }
     const stream = this.streams.get(parent) ?? { blocks: new Map<number, Block>() }
     this.streams.set(parent, stream)
+    if (e.type === 'message_delta') {
+      const i = this.rows.length - 1
+      const last = this.rows[i]
+      if (
+        !parent &&
+        e.delta?.stop_reason &&
+        last?.kind === 'assistant' &&
+        !last.completion &&
+        Array.from(stream.blocks.values()).some((b) => b.type === 'text' && b.ref?.row === i)
+      ) {
+        const row = { ...last }
+        markReply(row, event)
+        this.rows[i] = row
+        this.changed = Math.min(this.changed, i)
+      }
+      return
+    }
     if (e.type === 'content_block_start' && e.content_block) {
       const b = e.content_block
       const block: Block = { type: b.type }
@@ -573,7 +600,8 @@ export class Feed {
         block.path = undefined
       }
       if (b.type === 'text' && typeof b.text === 'string') {
-        this.prose(parent, b.text, block?.ref, event)
+        const ref = this.prose(parent, b.text, block?.ref, event)
+        if (block) block.ref = ref
       } else if (isToolUse(b.type)) this.startTool(this.tool(parent, b, event), event)
       else if (isThought(b.type)) {
         const ref = block?.ref ?? this.add(parent, { role: 'thought', name: 'Thinking' })

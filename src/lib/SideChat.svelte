@@ -6,19 +6,20 @@
   import { ui, t } from './session.svelte'
   const app = $derived(ui.app)
   import Markdown from './fold/Markdown.svelte'
-  import Copy from './fold/Copy.svelte'
+  import ReplyCopy from './fold/ReplyCopy.svelte'
   import FailureNotice from './fold/FailureNotice.svelte'
   import ReplyStatus from './ReplyStatus.svelte'
   import { replyState } from './replyState.svelte'
   import References from './References.svelte'
-  import { mentions } from './mentions'
+  import { mentions, type DraftEdit } from './mentions'
   import { fileInput } from './fileInput'
   import { quotePaste } from './quotePaste'
+  import { referenceEditor } from './referenceEditor'
   let input: HTMLTextAreaElement, log: HTMLElement
-  let mirror = $state<HTMLElement>()
-  const draft = $derived(mentions(app.sideDraft))
-  function updateDraft(patch: { text: string; caret: number }) {
+  const draft = $derived(mentions(app.sideDraft, false, 0, undefined, app.sideLiteral))
+  function updateDraft(patch: DraftEdit) {
     app.sideDraft = patch.text
+    app.sideLiteral = patch.literal
     if (input.value !== draft.value) {
       input.value = draft.value
       input.setSelectionRange(patch.caret, patch.caret)
@@ -134,7 +135,9 @@
     {#each exchanges as item, i}
       {@const incoming = i === exchanges.length - 1 && item !== initialTail && app.side === 'question'}
       {@const reporting = item === revealing}
-      <div class="question"><References parts={mentions(item.question, true).parts} /></div>
+      <div class="question">
+        <References parts={mentions(item.question, true).parts} lang={app.lang} />
+      </div>
       <div class="reply">
         {#if item.response}
           <div class="answer" in:arrive={incoming}>
@@ -144,7 +147,7 @@
               cwd={app.cwd}
               streaming={reporting}
             />
-            <span class="copy"><Copy text={item.response} lang={app.lang} /></span>
+            <ReplyCopy text={item.response} lang={app.lang} />
           </div>
         {/if}
         {#if !item.response && app.sideFailed}
@@ -171,7 +174,7 @@
   <div class="entry">
     <div class="editor">
       {#if draft.files.length}
-        <div bind:this={mirror} class="mirror" aria-hidden="true">
+        <div class="mirror" aria-hidden="true">
           <References parts={draft.parts} editor />
         </div>
       {/if}
@@ -183,6 +186,7 @@
           failed: () => app.fail(t('无法粘贴文件，请重试。', 'Could not paste files. Try again.')),
         }}
         use:quotePaste={insertReference}
+        use:referenceEditor={{ view: draft, lang: app.lang, apply: updateDraft }}
         value={draft.value}
         oninput={(e) =>
           updateDraft(
@@ -192,9 +196,6 @@
               e instanceof InputEvent && e.inputType === 'deleteContentForward',
             ),
           )}
-        onscroll={() => {
-          if (mirror) mirror.scrollTop = input.scrollTop
-        }}
         placeholder={t('在侧聊中提问', 'Ask in side chat')}
         onkeydown={(e) => {
           if (e.isComposing || e.keyCode === 229) return
@@ -279,25 +280,16 @@
     grid-area: 1 / 1;
     min-width: 0;
   }
-  .answer:hover .copy,
-  .copy:has(:global(:focus-visible)) {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .copy {
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.13s;
-    padding-right: 3px;
-    position: absolute;
-    left: -29px;
-    top: -2px;
-  }
   .answer,
   .reply > :global(.notice.error) {
     position: relative;
-    margin-left: 12px;
     margin-bottom: 18px;
+  }
+  .answer {
+    margin-left: calc(var(--message-rail) - 18px);
+  }
+  .reply > :global(.notice.error) {
+    margin-left: 12px;
   }
   /* Use the last answer's trailing space so the text stays pinned on exit. */
   .reply:last-child .answer {

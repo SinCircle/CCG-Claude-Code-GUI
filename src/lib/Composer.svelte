@@ -4,6 +4,7 @@
   import { invoke } from '@tauri-apps/api/core'
   import { quoteMention } from './referenceTokens'
   import { quotePaste } from './quotePaste'
+  import { referenceEditor } from './referenceEditor'
   import { fileInput } from './fileInput'
   import { composerDrop, type ComposerItem } from './composerDrop'
   import {
@@ -55,7 +56,7 @@
   import ReferenceIcon from './ReferenceIcon.svelte'
   import ImageStrip from './ImageStrip.svelte'
   import { interruptKey, mainShortcut, plainEscape, PromptRecall } from './composer-keys'
-  import { mentions, fileMention, mentionQuery, sessionMention } from './mentions'
+  import { mentions, fileMention, mentionQuery, sessionMention, type DraftEdit } from './mentions'
   import { commandHints } from './commandHints'
   import { builtin, levels, permissions } from './actions'
   const permissionIcons: Record<string, typeof Shield> = {
@@ -289,7 +290,9 @@
     area.focus()
   }
   const names = $derived(imageNames(app.draft.files))
-  const view = $derived(mentions(app.draft.text, false, app.draft.files.length, names))
+  const view = $derived(
+    mentions(app.draft.text, false, app.draft.files.length, names, app.draft.literal),
+  )
   const commands = $derived(commandHints(builtin(), app.caps.commands || [], app.lang === 'zh'))
   const command = $derived(commands.find((x) => x.hint && app.draft.text.startsWith(x.label + ' ')))
   let dismissed = $state('')
@@ -560,9 +563,10 @@
       if (draft === app.draft) app.fail(e)
     }
   }
-  function applyEdit(text: string) {
-    const next = orderImages(text, app.draft.files)
+  function applyEdit({ text, literal }: DraftEdit) {
+    const next = orderImages(text, app.draft.files, literal)
     app.draft.text = next.text
+    app.draft.literal = next.literal
     if (next.files !== app.draft.files) app.draft.files = next.files
   }
   function removeImage(n: number) {
@@ -576,11 +580,13 @@
     end = area.selectionEnd,
     browsing = false,
   ) {
-    const patch = view.replace(start, end, value)
+    await applySelection(view.replace(start, end, value), browsing)
+  }
+  async function applySelection(patch: DraftEdit, browsing = false) {
     if (!browsing) word = ''
     menu = dismissed = ''
     resetRecall()
-    applyEdit(patch.text)
+    applyEdit(patch)
     await tick()
     if (!area) return
     area.focus()
@@ -593,33 +599,13 @@
       area.selectionStart,
       e instanceof InputEvent && e.inputType === 'deleteContentForward',
     )
-    applyEdit(patch.text)
+    applyEdit(patch)
     if (view.value !== area.value) {
       area.value = view.value
       area.setSelectionRange(patch.caret, patch.caret)
     }
     if (!command) dismissed = ''
     suggest()
-  }
-  let mirror = $state<HTMLElement>()
-  function fileUnderPointer(e: MouseEvent) {
-    if (!mirror) return
-    const token = Array.from(mirror.querySelectorAll<HTMLElement>('mark')).find((el) =>
-      Array.from(el.getClientRects()).some(
-        (r) =>
-          r.left <= e.clientX && r.right >= e.clientX && r.top <= e.clientY && r.bottom >= e.clientY,
-      ),
-    )
-    area.title = token?.title || ''
-  }
-  function snapCaret() {
-    const at = area.selectionStart
-    if (at !== area.selectionEnd) return
-    const part = view.files.find((p) => p.start < at && p.end > at)
-    if (part) {
-      const edge = at - part.start < part.end - at ? part.start : part.end
-      area.setSelectionRange(edge, edge)
-    }
   }
   function changePermission(value: string) {
     menu = ''
@@ -1092,7 +1078,7 @@
     {/if}
     <div class="editor">
       {#if view.files.length}
-        <div bind:this={mirror} class="mirror" aria-hidden="true">
+        <div class="mirror" aria-hidden="true">
           <References parts={view.parts} editor />
         </div>
       {/if}
@@ -1105,6 +1091,13 @@
           failed: () => app.fail(t('无法粘贴文件，请重试。', 'Could not paste files. Try again.')),
         }}
         use:quotePaste={insertReference}
+        use:referenceEditor={{
+          view,
+          lang: app.lang,
+          images: app.draft.files,
+          apply: applySelection,
+          suggest,
+        }}
         value={view.value}
         readonly={draftLocked}
         rows="1"
@@ -1115,15 +1108,7 @@
             : t('给 Claude 发消息', 'Message Claude')}
         onkeydown={keys}
         onkeyup={(e) => !e.isComposing && dismissMovedWord()}
-        oninput={inputChanged}
-        onscroll={() => {
-          if (mirror) mirror.scrollTop = area.scrollTop
-        }}
-        onmousemove={fileUnderPointer}
-        onclick={() => {
-          snapCaret()
-          suggest()
-        }}></textarea>
+        oninput={inputChanged}></textarea>
     </div>
     <div class="bar">
       <button

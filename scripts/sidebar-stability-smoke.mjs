@@ -20,7 +20,7 @@ await desktopSmoke(async ({ page, screenshot }) => {
 
   async function ready() {
     await page.locator('.bar .model .effort').waitFor({ timeout: 25000 })
-    await history.locator('.heading button[title="刷新"]:not([aria-disabled="true"])').waitFor()
+    await history.locator('.items[aria-busy="false"]').waitFor()
   }
   async function type(text) {
     const before = await input.inputValue()

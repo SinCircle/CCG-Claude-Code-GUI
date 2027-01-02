@@ -171,7 +171,7 @@
   }
   /* Keep the right gutter available for the scrollbar without shifting the rows. */
   .sidebar.history :global(.items) {
-    padding-inline: var(--history-gutter) 0;
+    padding: 0 0 0 var(--history-gutter);
   }
   .history :global(.items > *) {
     max-width: calc(100cqi - 2 * var(--history-gutter));

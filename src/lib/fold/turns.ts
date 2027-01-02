@@ -10,8 +10,8 @@ export type ProcessRow = {
 }
 export type TimelineRow = Row | ProcessRow
 
-// The first visible prose starts reporting. It is not a turn boundary.
-export function reportingReply(row?: TimelineRow) {
+// Stream both progress updates and final answers in place.
+export function streamingReply(row?: TimelineRow) {
   if (row?.kind === 'assistant' && !row.error && !row.completion) return row
 }
 
@@ -143,7 +143,6 @@ export class TurnTimeline {
   private ranges: { end: number; offset: number }[] = []
   private output: TimelineRow[] = []
   private live = false
-  private report?: { start: number; from: number; prefix: TimelineRow[] }
 
   update(rows: Row[], changed: number, busy: boolean, embedded = false) {
     if (embedded) return rows.filter((row) => visible(row, busy ? rows.at(-1) : undefined))
@@ -152,8 +151,6 @@ export class TurnTimeline {
       return this.output.slice()
     }
     this.live = busy
-    const previous = this.report
-    this.report = undefined
     // A newly discovered queued_command can turn a regular user row into a
     // steer, joining two adjacent ranges. Revisit the boundary itself too.
     while (this.ranges.length && this.ranges.at(-1)!.end >= changed) {
@@ -164,46 +161,27 @@ export class TurnTimeline {
     // the live suffix across that gap, including when another user turn starts.
     let pending = false
     let answered = false
-    let reportEnd = 0
     const emit = (end: number, live = false) => {
       if (end === start) return
       this.ranges.push({ end, offset: this.output.length })
       const liveTail = live ? rows.at(-1) : undefined
-      // Only the work before the latest report is eligible. A fresh mount
-      // during a subsequent tool call must produce the same layout.
-      const foldEnd = live ? (busy && !pending && end === rows.length ? reportEnd : 0) : end
-      let cursor = start
-      // A text delta must not rebuild the review or restart the fold. If
-      // tools resume, keep the prefix in place and show new work below it.
-      if (
-        live &&
-        previous?.start === start &&
-        previous.from <= changed &&
-        previous.from < foldEnd &&
-        rows.slice(previous.from, foldEnd - 1).every((r) => r.kind === 'assistant')
-      ) {
-        this.report = previous
-        this.output.push(...previous.prefix)
-        cursor = previous.from
-      } else if (foldEnd > start) {
-        const folded = foldWork(rows, start, foldEnd, live)
-        if (folded) {
-          const { prefix, reply } = folded
-          if (live) this.report = { start, from: rows.lastIndexOf(reply[0], foldEnd - 1), prefix }
-          for (const row of prefix) this.output.push(row)
-          for (const row of reply) this.output.push(row)
-          cursor = foldEnd
+      // A text block can lead into another tool call. Only the active
+      // reply's end_turn can confirm it before the CLI receipt arrives.
+      const confirmed = busy && !pending && end === rows.length && streamingReply(liveTail)?.endTurn
+      const folded = !live || confirmed ? foldWork(rows, start, end, live) : undefined
+      if (folded) {
+        for (const row of folded.prefix) this.output.push(row)
+        for (const row of folded.reply) this.output.push(row)
+      } else {
+        for (let i = start; i < end; i++) {
+          const row = rows[i]
+          if (!visible(row, liveTail)) continue
+          this.output.push(live && row.kind === 'group' ? liveGroup(row) : row)
         }
-      }
-      for (let i = cursor; i < end; i++) {
-        const row = rows[i]
-        if (!visible(row, liveTail)) continue
-        this.output.push(live && row.kind === 'group' ? liveGroup(row) : row)
       }
       start = end
       pending = false
       answered = false
-      reportEnd = 0
     }
     for (let i = start; i < rows.length; i++) {
       const row = rows[i]
@@ -212,7 +190,6 @@ export class TurnTimeline {
       // A real prompt instead leaves the interrupted work visible as-is.
       if (row.kind === 'notice' && row.interrupted && rows[start].kind === 'user' && !answered) {
         pending = true
-        reportEnd = 0
         continue
       }
       // Automatic compaction belongs to the running turn. Manual /compact
@@ -227,7 +204,6 @@ export class TurnTimeline {
       if (row.completion || row.kind === 'assistant') {
         pending = !!row.pending
         answered = !!row.completion && !pending
-        if (busy) reportEnd = !pending && reportingReply(row) ? i + 1 : 0
       }
       if (separate) emit(i + 1)
     }

@@ -2,6 +2,14 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.84 Resuming tasks after updates, reply images and editable references
+
+- Starting with this version, CCG checks saved progress and resumes unfinished chats after manual and automatic updates, including chats in the background. Restarts wait for active tools, subagents and pending approvals.
+- Hover over a reply to copy its text or a JPG with tables, code and charts intact. The two buttons sit side by side in main chats, side chats and subagent reports.
+- Paste a URL or local path to create a link. Click a link or reference in the composer to edit it as text, or press Ctrl+Shift+V to paste plain text.
+- Approval requests and questions now show a 120-second countdown by default. Clicking, typing or scrolling cancels it for that request. Unattended requests are declined and questions are skipped. Adjust or disable the timer in Settings → General.
+- Progress messages no longer collapse and reopen the activity log. Subagent activity appears above the report. Project lists fade at the scroll edges, with less space around Settings.
+
 ## 0.4.83 Project order, folder references and title bar notifications
 
 - Drag a project up or down in Projects, or focus its name and press Alt+↑ or Alt+↓. New projects appear at the top. CCG saves the order on this device. Chats within each project and in Recents still appear newest first.

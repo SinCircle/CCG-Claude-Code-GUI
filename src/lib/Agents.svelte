@@ -24,7 +24,7 @@
   import AgentSummary from './AgentSummary.svelte'
   import Timeline from './fold/Timeline.svelte'
   import Markdown from './fold/Markdown.svelte'
-  import Copy from './fold/Copy.svelte'
+  import ReplyCopy from './fold/ReplyCopy.svelte'
 
   import StopAction from './StopAction.svelte'
   import RunIcon, { runLabel } from './RunIcon.svelte'
@@ -120,7 +120,7 @@
       .trim()
   }
   const lastText = $derived(assistantText(events.at(-1)))
-  // Only move a complete, final text reply above its history. If the tool
+  // Keep the final reply outside the collapsible history. If the tool
   // returned a different answer, keep the full transcript available.
   const answer = $derived.by(() => {
     if (!selected || ['running', 'paused', 'queued'].includes(selected.status)) return ''
@@ -381,30 +381,22 @@
             {#if prompt}<div class="prompt">{prompt}</div>{/if}
           </div>
         {/if}
-        {#if answer}
-          <div class="answer">
-            <span class="copy"><Copy text={answer} lang={app.lang} /></span>
-            <Markdown text={answer} lang={app.lang} cwd={app.cwd} />
-          </div>
-          {#if activity.length}
-            <div class="actions">
-              <button
-                class="disclosure side-row"
-                aria-expanded={showActivity}
-                onclick={() => (activityFor = showActivity ? '' : row.key)}
-              >
-                <History size={14} />{t('活动记录', 'Activity')}{#if calls(row)}<span>·</span>{calls(
-                    row,
-                  )}{/if}
-                <span class="side-chevron"><ChevronRight size={13} /></span>
-              </button>
-            </div>
-          {/if}
-        {/if}
         {#if selectedProgress}
           <p class="progress">{selectedProgress}</p>
         {/if}
         {#if activity.length}
+          {#if answer}
+            <button
+              class="disclosure side-row"
+              aria-expanded={showActivity}
+              onclick={() => (activityFor = showActivity ? '' : row.key)}
+            >
+              <History size={14} />{t('活动记录', 'Activity')}{#if calls(row)}<span>·</span>{calls(
+                  row,
+                )}{/if}
+              <span class="side-chevron"><ChevronRight size={13} /></span>
+            </button>
+          {/if}
           {#if !answer || showActivity}
             <div class="activity" transition:disclose>
               {#if logs?.truncated}
@@ -430,6 +422,12 @@
                 ? t('等待子代理返回消息…', 'Waiting for the first update…')
                 : t('此子代理没有可显示的消息。', 'No messages available for this subagent.')}
           </p>
+        {/if}
+        {#if answer}
+          <div class="answer">
+            <ReplyCopy text={answer} lang={app.lang} />
+            <Markdown text={answer} lang={app.lang} cwd={app.cwd} />
+          </div>
         {/if}
         {@render retry()}
       </div>
@@ -498,7 +496,7 @@
     min-width: 0;
     color: var(--ink);
     font: var(--ui-font);
-    --pad: max(20px, (100% - var(--width)) / 2 + 8px);
+    --pad: max(calc(var(--message-rail) - 22px), (100% - var(--width)) / 2 + 8px);
   }
   .scroll {
     flex: 1;
@@ -623,35 +621,23 @@
     max-width: 100%;
     margin-left: -7px;
   }
-  .answer:hover .copy,
-  .copy:has(:global(:focus-visible)) {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .copy {
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.13s;
-    padding-right: 3px;
-    position: absolute;
-    left: -29px;
-    top: -2px;
-  }
   .answer {
     position: relative;
     margin-left: 22px;
     min-width: 0;
   }
-  .actions {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 6px;
-    margin: 10px 0 0 -6px;
-  }
   .disclosure {
+    display: flex;
+    margin: -4px 0 0 -6px;
     padding: 4px 6px;
-    gap: 6px;
+  }
+  .disclosure > :global(svg) {
+    /* Align the label with the 22px inset of the transcript and answer. */
+    margin-inline-end: 3px;
+  }
+  .disclosure + .answer,
+  .activity + .answer {
+    margin-top: 10px;
   }
   .activity {
     margin-top: 12px;

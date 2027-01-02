@@ -20,7 +20,10 @@ function desktop({ version, latest }) {
   sessionStorage.setItem('scenario', 'available')
   const callbacks = []
   const events = {}
+  const relaunch = JSON.parse(sessionStorage.getItem('relaunch') || 'null')
   const test = (window.fixture = {
+    sends: [],
+    starts: [],
     hold: scenario === 'hold',
     current: scenario === 'current',
     offline: scenario === 'offline',
@@ -59,12 +62,19 @@ function desktop({ version, latest }) {
           test.titles.push(args.value)
           return
         case 'launch_args':
-          return { mode: 'new', cwd: 'D:\\Mock\\Project' }
+          return relaunch?.launch ?? { mode: 'new', cwd: 'D:\\Mock\\Project' }
+        case 'take_update_recovery_key':
+          return sessionStorage.getItem('recoveryKey')
+        case 'is_project_folder':
+          return true
+        case 'read_session':
+          return relaunch?.transcripts[args.id] ?? []
         case 'default_workspace':
           return 'D:\\Mock\\Project'
         case 'take_launches':
-        case 'list_sessions':
           return []
+        case 'list_sessions':
+          return relaunch?.rows ?? []
         case 'cli_info':
           return { path: 'D:\\Mock\\claude.exe', version: '1.2.3', channel: 'latest' }
         case 'update_cli':
@@ -74,10 +84,12 @@ function desktop({ version, latest }) {
           if (test.offline) throw 'network'
           return test.cliLatest
         case 'start_cli':
+          test.starts.push(args)
           reply(args.generation, 'ccg-init')
           return 'D:\\Mock\\claude.exe'
         case 'send_cli':
           if (args.message.type === 'user') {
+            test.sends.push(args.message)
             test.receive = (message) => emit(args.generation, message)
             test.finish = () =>
               emit(args.generation, { type: 'result', subtype: 'success', result: 'Done' })
@@ -144,6 +156,8 @@ try {
   const reset = async (scenario = 'available') => {
     await page.evaluate((scenario) => {
       localStorage.clear()
+      sessionStorage.removeItem('relaunch')
+      sessionStorage.removeItem('recoveryKey')
       sessionStorage.setItem('scenario', scenario)
     }, scenario)
     await page.reload()
@@ -505,6 +519,113 @@ try {
   await button('现在更新').click()
   await restarted()
   assert.deepEqual(await calls(), [check, download, download, install, restart])
+
+  // Reboot the WebView with the updater's actual handoff. The fixture keeps
+  // the same UI bundle, so translate only the target build number for reload.
+  await reset()
+  await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    const rows = []
+    const transcripts = {}
+    for (const title of ['Parked', 'Just finished', 'Foreground']) {
+      const id = crypto.randomUUID()
+      const cwd = 'D:\\Mock\\' + title
+      await ui.app.enter(cwd)
+      ui.app.draft.text = title
+      await ui.app.submit()
+      fixture.receive({ type: 'system', subtype: 'init', session_id: id })
+      rows.push({ id, cwd, title, updated: Date.now() })
+      transcripts[id] = [fixture.sends.at(-1)]
+      if (title === 'Just finished')
+        transcripts[id].push({
+          type: 'assistant',
+          message: { content: [{ type: 'text', text: 'All done' }], stop_reason: 'end_turn' },
+        })
+      ui.app.draft.text = title + ' draft'
+    }
+    sessionStorage.setItem('relaunch', JSON.stringify({ rows, transcripts }))
+  })
+  await open()
+  await offer.click()
+  await button('Update now').click()
+  await restarted()
+  const ids = await page.evaluate(
+    ({ version, latest }) => {
+      const { cwd, sessionId: id, recoveryKey } = fixture.restart
+      const relaunch = JSON.parse(sessionStorage.getItem('relaunch'))
+      const raw = localStorage.getItem('cf:ccgUpdateRecovery')
+      const record = JSON.parse(raw)
+      if (
+        !recoveryKey ||
+        recoveryKey !== record.key ||
+        record.target !== latest ||
+        raw.includes('draft')
+      )
+        throw new Error('Invalid update handoff')
+      record.target = version
+      localStorage.setItem('cf:ccgUpdateRecovery', JSON.stringify(record))
+      sessionStorage.setItem('recoveryKey', recoveryKey)
+      relaunch.launch = { mode: 'resume', cwd, id }
+      sessionStorage.setItem('relaunch', JSON.stringify(relaunch))
+      return relaunch.rows.map((row) => row.id)
+    },
+    { version, latest },
+  )
+  await page.reload()
+  await page.waitForFunction(() => window.fixture.sends.length === 2)
+  const resumed = await page.evaluate(async () => {
+    const { ui } = await import('/src/lib/session.svelte.ts')
+    return {
+      tabs: ui.tabs.map((tab) => [tab.id, tab.busy, tab.draft.text]),
+      sends: fixture.sends.map((m) => [m.session_id, m.isSynthetic, m.shouldQuery]),
+      starts: fixture.starts.map((s) => s.resume),
+      staged: localStorage.getItem('cf:ccgUpdateRecovery'),
+    }
+  })
+  assert.deepEqual(resumed.tabs, [
+    [ids[2], true, 'Foreground draft'],
+    [ids[0], true, 'Parked draft'],
+  ])
+  assert.deepEqual(resumed.starts, [ids[2], ids[0]])
+  assert.deepEqual(resumed.sends, [
+    [ids[2], true, true],
+    [ids[0], true, true],
+  ])
+  assert.equal(resumed.staged, null)
+  await page.reload()
+  await editor.waitFor()
+  assert.equal(await page.evaluate(() => fixture.sends.length), 0)
+  console.log('Update resumes only unfinished turns, once, without submitting drafts or changing focus')
+
+  // Approval and tool execution are separate barriers. The update must
+  // neither answer a permission prompt nor kill/replay an in-flight tool.
+  await reset()
+  await editor.fill('Pending tool')
+  await editor.press('Enter')
+  await page.waitForFunction(() => !!window.fixture.receive)
+  await receive({ type: 'system', subtype: 'init', session_id: 'abcde000-0000-0000-0000-000000000001' })
+  await open()
+  await receive({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'Read', name: 'Read', input: {} }] },
+  })
+  await request('Read', { file_path: 'report.txt' })
+  await offer.click()
+  await button('Update after tasks').click()
+  await action.filter({ hasText: 'Cancel' }).waitFor()
+  assert.deepEqual(await calls(), [check, download])
+  await receive({ type: 'control_cancel_request', request_id: 'Read' })
+  await page.clock.fastForward(1000)
+  assert.deepEqual(await calls(), [check, download])
+  await receive({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'Read', content: 'OK' }] },
+  })
+  await restarted()
+  assert.deepEqual(await calls(), [check, download, install, restart])
+  assert.ok(await page.evaluate(() => fixture.restart.recoveryKey))
+  console.log('Update waits for approval and tool completion before handing off the active turn')
+
   await reset('offline')
   await open()
   await checkUpdateRow('alert', 'ccg-offline')

@@ -43,6 +43,7 @@
   import { version } from '../../../package.json'
   import Segmented from '../Segmented.svelte'
   import Switch from './Switch.svelte'
+  import Choice from './Choice.svelte'
   import UpdateMeter from './UpdateMeter.svelte'
   import { kernel } from '../kernel.svelte'
   import { appUpdate } from '../appUpdate.svelte'
@@ -50,6 +51,7 @@
   import { onboarding } from '../onboarding.svelte'
   import SetupRow from './SetupRow.svelte'
   import {
+    approvalTimeout,
     autoTitle,
     chatWidth,
     messageSize,
@@ -92,6 +94,7 @@
   const checkCcg = $derived(t('检查 CCG 更新', 'Check for CCG updates'))
   const cliBusy = $derived(kernel.reading || kernel.checking || kernel.updating)
   const autoLabel = $derived(t('自动更新 CCG', 'Automatically update CCG'))
+  const timeoutLabel = $derived(t('无操作自动拒绝', 'Auto-deny unanswered requests'))
   const appearance = $derived([
     {
       label: t('对话宽度', 'Chat width'),
@@ -213,6 +216,26 @@
       onchange={(value) => (timeMarkers.value = value)}
     />
   </div>
+  <div class="settings-row">
+    <div>
+      <div class="settings-label">{timeoutLabel}</div>
+      <div class="settings-note">
+        {t(
+          '到时拒绝权限和计划请求，跳过提问。在弹窗内操作即可取消本次倒计时。',
+          'Deny permissions and plans or skip questions after this time. Interacting with the prompt cancels its timer.',
+        )}
+      </div>
+    </div>
+    <Choice
+      label={timeoutLabel}
+      value={String(approvalTimeout.value)}
+      options={approvalTimeout.options.map((seconds) => [
+        String(seconds),
+        seconds ? seconds + t(' 秒', 's') : t('关闭', 'Off'),
+      ])}
+      choose={(value) => (approvalTimeout.value = Number(value))}
+    />
+  </div>
 </div>
 <h2>{t('新会话', 'New chats')}</h2>
 <div class="settings-list">
@@ -325,11 +348,18 @@
       <div class="settings-label ccg-name">
         {@render product('CCG', 'v' + version, dailyUpdates.ccg)}
       </div>
-      {#if appUpdate.waiting}
+      {#if appUpdate.finishing}
         <div class="settings-note" id="ccg-detail" role="status">
           {t(
-            `v${appUpdate.release?.latest} 已下载，连续空闲 5 分钟后自动更新并重启。`,
-            `v${appUpdate.release?.latest} downloaded. CCG will update and restart after 5 idle minutes.`,
+            '正在等待无法恢复的操作结束，随后更新并继续会话。',
+            'Waiting for work that cannot be resumed. CCG will then update and continue your chats.',
+          )}
+        </div>
+      {:else if appUpdate.waiting}
+        <div class="settings-note" id="ccg-detail" role="status">
+          {t(
+            `v${appUpdate.target} 已下载，连续空闲 5 分钟后自动更新并重启。`,
+            `v${appUpdate.target} downloaded. CCG will update and restart after 5 idle minutes.`,
           )}
         </div>
       {:else if appUpdate.error}
@@ -341,17 +371,19 @@
       class:current={!!appUpdate.installed || appUpdate.release?.available === false}
       disabled={appUpdate.busy || !!appUpdate.limitedUntil}
       aria-busy={appUpdate.busy}
-      aria-describedby={appUpdate.waiting || appUpdate.error ? 'ccg-detail' : undefined}
+      aria-describedby={appUpdate.finishing || appUpdate.waiting || appUpdate.error
+        ? 'ccg-detail'
+        : undefined}
       title={!appUpdate.busy && !appUpdate.installed && appUpdate.release?.available === false
         ? checkCcg
         : undefined}
       aria-label={!appUpdate.release && !appUpdate.installed && !appUpdate.busy ? checkCcg : undefined}
-      onclick={() =>
-        void (appUpdate.waiting || appUpdate.installed
-          ? appUpdate.updateNow()
-          : appUpdate.release?.available
-            ? appUpdate.download()
-            : appUpdate.check())}
+      onclick={() => {
+        if (appUpdate.finishing) appUpdate.cancel()
+        else if (appUpdate.waiting || appUpdate.installed) void appUpdate.updateNow()
+        else if (appUpdate.release?.available) void appUpdate.download()
+        else void appUpdate.check()
+      }}
     >
       <span class="ccg-status" aria-live="polite" aria-atomic="true">
         {#if appUpdate.busy}
@@ -363,6 +395,8 @@
                 ? 'installing'
                 : 'checking'}
           />
+        {:else if appUpdate.finishing}
+          {t('取消', 'Cancel')}
         {:else if appUpdate.waiting}
           {t('现在更新', 'Update now')}
         {:else if appUpdate.installed}

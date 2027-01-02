@@ -33,14 +33,14 @@ export function fileTarget(node: HTMLElement, item: string[] | Attachment) {
   }
 }
 
-// WebView2 strips the original paths from File objects. Ask Windows only
-// during a paste into a registered chat editor, never on focus or menu open.
+// WebView2 strips shell paths and can turn clipboard bitmaps into PNG.
+// Read the native payload only while pasting into a registered chat editor.
 export async function pasteFiles(field: Element) {
   const receiver = receivers.get(field)
   if (!receiver || !(field instanceof HTMLTextAreaElement) || !isTauri() || !writable(field))
     return false
   const { value, selectionStart, selectionEnd } = field
-  const paths = await invoke<string[]>('clipboard_files')
+  const data = await invoke<string[] | ArrayBuffer>('clipboard_files')
   // Treat a stale request as handled, so the caller cannot fall back to
   // pasting text or a bitmap into a different selection.
   if (
@@ -52,8 +52,13 @@ export async function pasteFiles(field: Element) {
     field.selectionEnd !== selectionEnd
   )
     return true
-  if (!paths?.length) return false
-  insertPaths(field, paths)
+  if (data instanceof ArrayBuffer) {
+    if (!receiver.images) return false
+    receiver.images([new File([data], 'image.jpg', { type: 'image/jpeg' })])
+    return true
+  }
+  if (!data?.length) return false
+  insertPaths(field, data)
   return true
 }
 
@@ -85,7 +90,12 @@ export function fileInput(area: HTMLTextAreaElement, receiver: Receiver) {
       cancel()
       const data = event.clipboardData
       if (event.defaultPrevented || !data || !writable(area)) return
-      if (!data.files.length && !data.types.includes('Files') && data.getData('text/plain')) return
+      if (
+        !data.files.length &&
+        !data.types.includes('Files') &&
+        (data.getData('text/plain') || data.getData('text/uri-list'))
+      )
+        return
       const files = [...data.files]
       const images = files.filter((file) => /^image\/(png|jpeg|webp|gif)$/.test(file.type))
       const native = event.isTrusted && isTauri()

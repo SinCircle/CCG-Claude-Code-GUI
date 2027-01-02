@@ -1,13 +1,14 @@
 <script lang="ts">
   import { Check, Copy, X } from 'lucide-svelte'
-  import { onDestroy } from 'svelte'
+  import { onDestroy, type Snippet } from 'svelte'
   import type { Lang } from './feed'
 
   let {
     text = '',
     lang,
     image,
-  }: { lang: Lang } & (
+    children,
+  }: { lang: Lang; children?: Snippet } & (
     { text: string; image?: never } | { text?: never; image: () => Promise<void> }
   ) = $props()
   let status = $state<'copy' | 'ok' | 'failed'>('copy')
@@ -51,9 +52,15 @@
   aria-label={label}
   onclick={copy}
 >
-  {#if status === 'ok'}<Check size={15} />{:else if status === 'failed'}<X size={15} />{:else}<Copy
-      size={14}
-    />{/if}
+  {#if status === 'ok'}
+    <Check size={15} />
+  {:else if status === 'failed'}
+    <X size={15} />
+  {:else if children}
+    {@render children()}
+  {:else}
+    <Copy size={14} />
+  {/if}
 </button>
 
 <style>

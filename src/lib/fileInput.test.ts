@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => true })
 
 // Reproduce WebView2's trusted key/paste sequence without touching the
 // machine clipboard. A shell folder may produce only the keydown.
-function setup(paths: string[]) {
+function setup(paths: string[] | ArrayBuffer) {
   vi.useFakeTimers()
   vi.stubGlobal('window', globalThis)
   const handlers = new Map<string, (event: object) => void>()
@@ -96,5 +96,19 @@ it('discards an outstanding paste after the caret moves', async () => {
   paste('')
   area.selectionStart = 0
   await vi.runAllTimersAsync()
+  expect(insert).not.toHaveBeenCalled()
+})
+
+it('keeps the original reply JPEG instead of the bitmap converted by WebView2', async () => {
+  const jpeg = Uint8Array.of(255, 216, 255, 217)
+  const { key, paste, insert, images } = setup(jpeg.buffer)
+  key()
+  paste('', [new File([], 'image.png', { type: 'image/png' })])
+  await vi.runAllTimersAsync()
+  expect(images).toHaveBeenCalledTimes(1)
+  const [file] = images.mock.calls[0][0] as File[]
+  expect(file.name).toBe('image.jpg')
+  expect(file.type).toBe('image/jpeg')
+  expect(new Uint8Array(await file.arrayBuffer())).toEqual(jpeg)
   expect(insert).not.toHaveBeenCalled()
 })

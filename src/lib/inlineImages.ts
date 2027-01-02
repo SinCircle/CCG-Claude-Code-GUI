@@ -62,24 +62,32 @@ export function promptBlocks(content: any[], documents = false) {
 
 // References and thumbnails follow reading order. Re-index only on a
 // structural edit, keeping file identities and ordinary typed text intact.
-export function orderImages(text: string, files: Attachment[]) {
-  if (!files.length) return { text, files }
+export function orderImages(text: string, files: Attachment[], literal?: number[]) {
+  if (!files.length) return { text, files, literal }
   const ordered: Attachment[] = []
+  let adjusted = literal
   let numbered = ''
   let from = 0
-  for (const { image, index, raw } of referenceTokens(text)) {
+  for (const { image, index, raw } of referenceTokens(text, literal)) {
     if (!image) continue
     const file = files[image - 1]
     if (!file?.data || ordered.includes(file)) continue
-    numbered += text.slice(from, index) + imageRef(ordered.push(file))
+    const token = imageRef(ordered.push(file))
+    numbered += text.slice(from, index) + token
     from = index + raw.length
+    // A renumbering such as #10 -> #9 also shifts later literal examples.
+    if (adjusted && token.length !== raw.length) {
+      const delta = token.length - raw.length
+      adjusted = adjusted.map((at) => (at >= numbered.length - delta ? at + delta : at))
+    }
   }
   numbered += text.slice(from)
-  if (ordered.length === files.length && ordered.every((f, i) => f === files[i])) return { text, files }
-  return { text: numbered, files: ordered }
+  if (ordered.length === files.length && ordered.every((f, i) => f === files[i]))
+    return { text, files, literal }
+  return { text: numbered, files: ordered, literal: adjusted }
 }
 
-export function inlineContent(text: string, files: Attachment[]) {
+export function inlineContent(text: string, files: Attachment[], literal?: number[]) {
   const content: any[] = []
   let from = 0
   let count = 0
@@ -91,7 +99,7 @@ export function inlineContent(text: string, files: Attachment[]) {
     }
   }
   if (files.length) {
-    for (const ref of referenceTokens(text)) {
+    for (const ref of referenceTokens(text, literal)) {
       if (ref.image !== count + 1 || !files[count]) continue
       const before = text.slice(from, ref.index)
       if (before.trim()) content.push({ type: 'text', text: before })
