@@ -398,7 +398,8 @@ async function run(browser, base, scenario) {
   // can revisit setup without opting back into reminders or changing Claude.
   if (scenario === 'rerun' || scenario === 'skip') {
     await page.locator('.settings-link').click()
-    await page.locator('[data-page="about"]').click()
+    // A quick reopen can overlap the previous, inert settings surface.
+    await page.getByRole('button', { name: 'About', exact: true }).click()
     const rerun = page.locator('button.rerun-setup')
     const exit = page.locator('header button.exit-setup')
     await rerun.waitFor()

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import { Check, ChevronDown } from 'lucide-svelte'
   import { surface } from '../motion'
   import { anchorMenu } from '../anchorMenu'
@@ -6,6 +7,8 @@
     label,
     value,
     options,
+    leading,
+    divider,
     iconOnly = false,
     disabled = false,
     choose,
@@ -13,6 +16,8 @@
     label: string
     value: string
     options: string[][]
+    leading?: Snippet<[string, boolean]>
+    divider?: number
     iconOnly?: boolean
     disabled?: boolean
     choose: (next: string) => void
@@ -82,12 +87,14 @@
   onkeydown={keydown}
   onclick={toggle}
 >
+  {@render leading?.(value, false)}
   {#if !iconOnly}<span class="ellipsis">{options[selected]?.[1]}</span>{/if}
   <ChevronDown size={14} />
 </button>
 {#if expanded}
   <div
     class="options"
+    class:illustrated={!!leading}
     class:described={options.some((option) => option[2])}
     id={listId}
     role="listbox"
@@ -104,11 +111,13 @@
         aria-describedby={description ? listId + '-hint-' + index : undefined}
         tabindex="-1"
         class:current={index === active}
+        class:divider={index === divider}
         aria-selected={key === value}
         onpointermove={() => (active = index)}
         onmousedown={(event) => event.preventDefault()}
         onclick={() => commit(key)}
       >
+        {@render leading?.(key, index === active)}
         {#if description}
           <span class="option-copy">
             <span class="ellipsis">{text}</span>
@@ -179,6 +188,29 @@
   }
   .options button.current {
     background: var(--hover);
+  }
+  .illustrated {
+    min-width: min(200px, calc(100vw - 14px));
+    max-width: min(300px, calc(100vw - 14px));
+  }
+  .illustrated button {
+    gap: 9px;
+    min-height: 35px;
+  }
+  .illustrated .ellipsis {
+    flex: 1;
+    text-align: start;
+  }
+  .options .divider {
+    position: relative;
+    margin-top: 9px;
+  }
+  .divider::before {
+    content: '';
+    position: absolute;
+    inset: -5px 8px auto;
+    height: 1px;
+    background: var(--line);
   }
   .options button[aria-selected='false']::after {
     content: '';

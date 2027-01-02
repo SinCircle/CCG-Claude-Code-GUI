@@ -173,9 +173,9 @@ pub(crate) fn write(path: &Path, original: Option<&str>, content: &str) -> Resul
     write_limited(path, original, content, MAX_BYTES)
 }
 
-// A portable stylesheet may contain one 8 MiB image encoded as Base64.
+// A portable stylesheet may embed an 8 MiB wallpaper and an 8 MiB Persona.
 // Keep the smaller limit on Claude configuration and workspace files.
-pub(super) const STYLE_LIMIT: usize = 12 * 1024 * 1024;
+pub(super) const STYLE_LIMIT: usize = 24 * 1024 * 1024;
 pub(super) fn save_markdown(path: &Path, markdown: &str) -> Result<(), String> {
     const LIMIT: usize = 32 * 1024 * 1024;
     if !path

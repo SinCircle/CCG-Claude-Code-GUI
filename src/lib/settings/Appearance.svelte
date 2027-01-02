@@ -17,6 +17,7 @@
   } from 'lucide-svelte'
   import Modal from '../Modal.svelte'
   import Segmented from '../Segmented.svelte'
+  import PersonaPicker from './PersonaPicker.svelte'
   import { ui, t } from '../session.svelte'
   import {
     appearance,
@@ -51,6 +52,7 @@
   })
   let wallpaper: HTMLInputElement, importer: HTMLInputElement
   let editor = $state<HTMLTextAreaElement>()
+  let personas = $state.raw<ReturnType<typeof PersonaPicker>>()
   let pending = $state(false)
   let previous = $state.raw<Appearance>()
   let editing = $state(false)
@@ -65,15 +67,21 @@
   let ask = $state<(leave: boolean) => void>()
   let strength = $derived(current.strength)
   const locked = $derived(pending || !appearance.ready)
-  const dirty = $derived(editing && source !== (current.css || template))
+  const themeLocked = $derived(locked || editing || personas?.open())
+  const dirty = $derived((editing && source !== (current.css || template)) || !!personas?.dirty())
 
   export function busy() {
-    return pending || dirty
+    return pending || !!personas?.pending() || dirty
   }
   export async function canLeave() {
-    if (pending || ask) return false
+    if (pending || personas?.pending() || ask) return false
     if (!dirty) return true
     return new Promise<boolean>((resolve) => (ask = resolve))
+  }
+  export async function escape() {
+    if (!personas?.open()) return false
+    if (await canLeave()) personas?.close()
+    return true
   }
   function answer(leave: boolean) {
     ask?.(leave)
@@ -110,9 +118,20 @@
         )
       case 'size':
         return t(
-          'CSS 上限为 64 KB，整个样式文件上限为 12 MB。',
-          'Use up to 64 KB of CSS and 12 MB per file.',
+          'CSS 上限为 64 KB，整个样式文件上限为 24 MB。',
+          'Use up to 64 KB of CSS and 24 MB per file.',
         )
+      case 'persona_image':
+        return t(
+          '请使用可正常打开的 PNG 或 GIF，长宽不超过 2048 像素。',
+          'Choose a valid PNG or GIF up to 2048 pixels per side.',
+        )
+      case 'persona_size':
+        return t('每个形象的图片总大小不能超过 8 MB。', 'Use up to 8 MB of images per avatar.')
+      case 'persona_count':
+        return t('静态图和动态图各可选择 1 至 12 张。', 'Choose 1 to 12 images for each slot.')
+      case 'persona_name':
+        return t('形象名称应为 1 至 40 个字符。', 'Enter a name with 1 to 40 characters.')
       case 'conflict':
         return t('该名称已被使用，请换一个文件名。', 'That name is in use. Choose another filename.')
       case 'style_extension':
@@ -130,13 +149,15 @@
     }
   }
   async function run(task: () => Promise<void>) {
-    if (locked) return
+    if (pending || !appearance.ready) return false
     pending = true
     status = error = ''
     try {
       await task()
+      return true
     } catch (e) {
       error = reason(e)
+      return false
     } finally {
       pending = false
     }
@@ -187,7 +208,7 @@
         await checkImage(selected)
         await change({ ...current, picture: selected })
       } else {
-        await change(await unpackStyle(selected))
+        await change(await unpackStyle(selected, current))
       }
     })
   }
@@ -229,7 +250,7 @@
         class="icon"
         title={t('撤销上次更改', 'Undo last change')}
         aria-label={t('撤销上次更改', 'Undo last change')}
-        disabled={locked}
+        disabled={themeLocked}
         onclick={() =>
           run(async () => {
             if (previous) await storeAppearance(previous)
@@ -241,8 +262,8 @@
     {/if}
     <button
       class="settings-action"
-      disabled={locked || editing}
-      onclick={() => run(() => change(defaults))}
+      disabled={themeLocked}
+      onclick={() => run(() => change({ ...defaults, groups: current.groups }))}
     >
       <RotateCcw size={14} />{t('恢复默认', 'Reset')}
     </button>
@@ -279,6 +300,12 @@
       onchange={(v) => app.setTheme(v)}
     />
   </div>
+  <PersonaPicker
+    bind:this={personas}
+    disabled={pending || !appearance.ready || editing}
+    change={update}
+    {reason}
+  />
   <div class="settings-row surfaces">
     <div class="surface-head">
       <span class="settings-label">{labels.bg}</span>
@@ -385,14 +412,10 @@
 
 <div class="settings-toolbar">
   <h2>{t('样式文件', 'Style file')}</h2>
-  <button
-    class="settings-action secondary"
-    disabled={locked || editing}
-    onclick={() => importer.click()}
-  >
+  <button class="settings-action secondary" disabled={themeLocked} onclick={() => importer.click()}>
     <Download size={14} />{t('导入', 'Import')}
   </button>
-  <button class="settings-action secondary" disabled={locked || editing} onclick={exportFile}>
+  <button class="settings-action secondary" disabled={themeLocked} onclick={exportFile}>
     <Upload size={14} />{t('导出', 'Export')}
   </button>
 </div>
@@ -423,7 +446,7 @@
         <button class="settings-action" disabled={pending} onclick={cancelEditor}>
           {t('取消', 'Cancel')}
         </button>
-        <button class="settings-action apply" disabled={locked} onclick={applySource}>
+        <button class="settings-action primary" disabled={locked} onclick={applySource}>
           {t('应用样式', 'Apply style')}
         </button>
       </div>
@@ -437,7 +460,7 @@
           {file?.author || (active ? 'CCG' : t('自定义', 'Custom'))} · .ccg.css v1
         </div>
       </div>
-      <button class="settings-action" disabled={locked} onclick={() => openEditor()}>
+      <button class="settings-action" disabled={themeLocked} onclick={() => openEditor()}>
         {t('编辑 CSS', 'Edit CSS')}
       </button>
     </div>
@@ -451,7 +474,7 @@
   </div>{/if}
 {#if ask}
   <Modal title={t('放弃未保存的修改？', 'Discard unsaved changes?')} cancel={() => answer(false)}>
-    <div class="settings-note">CSS</div>
+    <div class="settings-note">{personas?.open() ? t('形象', 'Avatar') : 'CSS'}</div>
     {#snippet actions()}
       <button class="secondary" onclick={() => answer(false)}>{t('继续编辑', 'Keep editing')}</button>
       <button class="primary danger" onclick={() => answer(true)}>
@@ -643,10 +666,6 @@
     border-radius: 9px;
     font: 13px/1.55 var(--mono);
     tab-size: 2;
-  }
-  .buttons .apply {
-    background: var(--ink);
-    color: var(--bg);
   }
   .feedback {
     margin-top: 10px;

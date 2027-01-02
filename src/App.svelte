@@ -528,10 +528,11 @@
       </div>
     </main>
   {/if}
-  {#if settings}
-    <!-- A quick reopen during exit must honor the requested page and workspace. -->
-    {#key app.settingsRequest}<Settings bind:this={settingsPage} />{/key}
-  {/if}
+  <!-- Key the whole lifetime. Reopening during exit must not resume the old
+       component and clear the new page's close / unsaved-changes handler. -->
+  {#key app.settingsRequest}
+    {#if settings}<Settings bind:this={settingsPage} />{/if}
+  {/key}
   {#if onboarding.active}
     <Welcome bind:this={welcome} bind:configuring />
   {/if}

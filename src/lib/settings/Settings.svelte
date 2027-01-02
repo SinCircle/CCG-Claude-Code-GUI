@@ -48,7 +48,7 @@
       icon: Palette,
       title: t('个性化', 'Personalization'),
       terms:
-        '样式 风格 主题 配色 背景色 强调色 正文颜色 背景图 壁纸 外观 文件 导入 导出 CSS theme colors background accent text wallpaper styles appearance import export',
+        '样式 风格 主题 配色 背景色 强调色 正文颜色 背景图 壁纸 外观 文件 导入 导出 形象 图标 头像 静态图 动态图 随机图片 Claude DeepSeek PNG GIF Avatar icon animation CSS theme colors background accent text wallpaper styles appearance import export',
     },
     {
       id: 'keys',
@@ -201,6 +201,7 @@
       return
     }
     if (files && (await files.escape())) return
+    if (styleEditor && (await styleEditor.escape())) return
     await close()
   }
 </script>
@@ -465,10 +466,12 @@
   .settings :global(.settings-toolbar h2) {
     margin-block: 0;
   }
+  .settings :global(.settings-action.primary),
   .settings :global(:is(.settings-toolbar, .page-actions) .settings-action:not(.secondary)) {
     background: var(--ink);
     color: var(--bg);
   }
+  .settings :global(.settings-action.primary:hover:not(:disabled)),
   .settings
     :global(
       :is(.settings-toolbar, .page-actions) .settings-action:not(.secondary):hover:not(:disabled)

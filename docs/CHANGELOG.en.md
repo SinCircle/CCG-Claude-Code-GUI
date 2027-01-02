@@ -2,6 +2,14 @@
 
 [Full changelog in Chinese](CHANGELOG.md)
 
+## 0.4.86 Custom avatars
+
+- Choose Claude or DeepSeek in Settings → Personalization → Avatar. Hover to preview the animations, including the original whale tail from DeepSeek Harness. Your model and output style stay the same.
+- Choose a still image and a thinking animation independently, or add your own PNGs and GIFs. With multiple images, CCG picks one at random each time the avatar appears and keeps it throughout that thinking step. Reduced motion uses the still image.
+- The home screen, setup, window, tray and notifications use your avatar. Notifications keep their task symbols.
+- Theme exports include the selected avatar and its images. Older themes preserve your current avatar. Different avatars with the same name are saved separately.
+- Fixed a problem where Escape and unsaved changes prompts could stop working after quickly reopening Settings.
+
 ## 0.4.85 Message alignment and vertical controls
 
 - The time summary and reply text now line up with the left edge of the composer, including in narrow windows and split views.

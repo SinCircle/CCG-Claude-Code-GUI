@@ -10,13 +10,13 @@
   import ProviderForm from './settings/ProviderForm.svelte'
   import UpdateMeter from './settings/UpdateMeter.svelte'
   import RunIcon from './RunIcon.svelte'
-  import mark from './claude-logo.svg'
+  import Mark from './Mark.svelte'
   import { moveLogo, pageTurn } from './motion'
 
   let { configuring = $bindable(false) }: { configuring?: boolean } = $props()
   type Step = 'checking' | 'update' | 'install' | 'connection' | 'instructions' | 'error'
   let step = $state<Step>('checking')
-  let logo: HTMLImageElement
+  let logo = $state<HTMLImageElement>()
   let checking = $state(false)
   let preparing = $state(false)
   let provider = $state.raw<ReturnType<typeof ProviderForm>>()
@@ -111,7 +111,7 @@
 
 <section class="welcome" aria-label={t('首次启动引导', 'First-run setup')}>
   <div class="stack">
-    <img bind:this={logo} alt="" src={mark} />
+    <Mark bind:element={logo} size={48} />
     {#key step}
       <div class="page" in:pageTurn={'right'} out:pageTurn={'left'}>
         <div class="setup">
@@ -267,12 +267,6 @@
     flex-direction: column;
     text-align: center;
     gap: 16px;
-  }
-  img {
-    width: 48px;
-    height: 48px;
-    user-select: none;
-    -webkit-user-drag: none;
   }
   h1 {
     margin: 2px 0 0;

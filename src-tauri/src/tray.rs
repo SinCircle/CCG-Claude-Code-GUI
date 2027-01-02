@@ -8,7 +8,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
 };
 use tauri::{image::Image, AppHandle, Emitter, Manager};
@@ -59,7 +59,7 @@ unsafe extern "system" fn foreground_event(
 pub(crate) struct Icon(isize);
 impl Icon {
     pub(crate) fn from_png(png: &[u8]) -> Option<Self> {
-        // SAFETY: only bundled PNG resources are supplied. No LR_SHARED:
+        // SAFETY: bundled PNGs or our own fixed-size encodings. No LR_SHARED:
         // the returned HICON belongs to this caller.
         let handle = unsafe {
             CreateIconFromResourceEx(
@@ -175,37 +175,40 @@ fn tooltip(text: &str) -> [u16; 128] {
 struct Tray {
     hwnd: isize,
     taskbar_created: u32,
-    normal: Icon,
-    unread: Icon,
+    icons: Mutex<[Arc<Icon>; 2]>,
     menu: Mutex<Menu>,
     registered: AtomicBool,
     menu_open: AtomicBool,
     status: Mutex<(bool, [u16; 128])>,
 }
 
-pub fn data(app: &AppHandle) -> Option<NOTIFYICONDATAW> {
+// Hold a reference across Shell_NotifyIconW. Its nested message loop can
+// otherwise destroy the handle while processing a Persona switch.
+pub fn data(app: &AppHandle) -> Option<(NOTIFYICONDATAW, Arc<Icon>)> {
     let tray = app.try_state::<Tray>()?;
-    Some(NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        uID: ICON_ID,
-        hWnd: tray.hwnd as HWND,
-        hIcon: tray.normal.0 as HICON,
-        ..Default::default()
-    })
+    let unread = tray.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+    let image = tray.icons.lock().unwrap_or_else(|e| e.into_inner())[unread as usize].clone();
+    Some((
+        NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            uID: ICON_ID,
+            hWnd: tray.hwnd as HWND,
+            hIcon: image.handle(),
+            ..Default::default()
+        },
+        image,
+    ))
 }
 
 pub(crate) fn update(app: &AppHandle, register: bool) -> bool {
-    let Some(mut info) = data(app) else {
+    let Some((mut info, _image)) = data(app) else {
         return false;
     };
     let tray = app.state::<Tray>();
-    let (unread, tip) = *tray.status.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, tip) = *tray.status.lock().unwrap_or_else(|e| e.into_inner());
     info.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     info.uCallbackMessage = CALLBACK;
     info.szTip = tip;
-    if unread {
-        info.hIcon = tray.unread.0 as HICON;
-    }
     // Explorer can restart while CCG is hidden. Re-register the same ID,
     // preserving both the unread badge and the last localized tooltip.
     let ok = unsafe {
@@ -221,6 +224,35 @@ pub(crate) fn update(app: &AppHandle, register: bool) -> bool {
     };
     tray.registered.store(ok, Ordering::Relaxed);
     ok
+}
+
+#[tauri::command]
+pub fn set_persona_icon(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), &'static str> {
+    let tauri::ipc::InvokeBody::Raw(rgba) = request.body() else {
+        return Err("invalid_icon");
+    };
+    // Decode, animate and scale in the WebView. Accept only a fixed raster,
+    // never a path, encoded image or arbitrary dimensions from a theme.
+    let image = match rgba.len() {
+        0 => app.default_window_icon().ok_or("no_icon")?.clone(),
+        crate::notifications::PERSONA_BYTES => Image::new_owned(rgba.clone(), 96, 96),
+        _ => return Err("invalid_icon"),
+    };
+    let normal = icon(&image, false).ok_or("no_icon")?;
+    let unread = icon(&image, true).ok_or("no_icon")?;
+    window.set_icon(image).map_err(|_| "no_icon")?;
+    if let Some(tray) = app.try_state::<Tray>() {
+        *tray.icons.lock().unwrap_or_else(|e| e.into_inner()) =
+            [Arc::new(normal), Arc::new(unread)];
+        update(&app, false);
+    }
+    let pixels = rgba.clone();
+    app.run_on_main_thread(move || crate::notifications::set_persona(pixels))
+        .map_err(|_| "no_icon")
 }
 
 pub fn available(app: &AppHandle) -> bool {
@@ -362,7 +394,7 @@ unsafe extern "system" fn window_proc(
         KillTimer(hwnd, RESTORE_TIMER);
         LAST_FOREGROUND.set(None);
         let app = Box::from_raw(ptr);
-        if let Some(info) = data(&app) {
+        if let Some((info, _image)) = data(&app) {
             Shell_NotifyIconW(NIM_DELETE, &info);
         }
     } else if matches!(
@@ -475,8 +507,7 @@ pub fn install(app: &tauri::App) {
     app.manage(Tray {
         hwnd: hwnd.0 as isize,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) },
-        normal,
-        unread,
+        icons: Mutex::new([Arc::new(normal), Arc::new(unread)]),
         menu: Mutex::new(Menu::default()),
         registered: AtomicBool::new(false),
         menu_open: AtomicBool::new(false),

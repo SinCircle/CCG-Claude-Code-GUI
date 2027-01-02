@@ -83,6 +83,11 @@ for (const [path, pkg] of Object.entries(lock.packages)) {
   )
 }
 collect(join(root, 'node_modules/pdfjs-dist/cmaps'), 'Adobe CMap Resources', 'BSD-3-Clause')
+collect(
+  join(root, 'src/lib/deepseek'),
+  'DeepSeek Harness · FishLogo and RunningWhaleTail 0.3.0-rc.2',
+  'MIT',
+)
 const title = 'CCG | Third-party software notices'
 const result = [
   title,

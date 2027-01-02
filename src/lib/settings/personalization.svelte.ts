@@ -1,13 +1,25 @@
 import { parseStyle, template, presets } from './styleFile'
+import {
+  dataURL,
+  packPersona,
+  personaPrefix,
+  selectedPersona,
+  unpackPersona,
+  type Library,
+} from './persona'
+import { syncDesktopMark } from './desktopMark'
 
-export type Appearance = { css: string; picture?: Blob; strength: number }
+export type Appearance = Library & { css: string; picture?: Blob; strength: number }
 export const defaults: Appearance = { css: '', strength: 12 }
-export const appearance = $state<{ value: Appearance; ready: boolean; failed: boolean; dark: boolean }>({
-  value: defaults,
-  ready: false,
-  failed: false,
-  dark: false,
-})
+// Immutable snapshots can go straight into IndexedDB and the undo stack.
+class AppearanceState {
+  value = $state.raw<Appearance>(defaults)
+  persona = $derived(selectedPersona(this.value))
+  ready = $state(false)
+  failed = $state(false)
+  dark = $state(false)
+}
+export const appearance = new AppearanceState()
 
 // Keep binary data out of the editor. Only encode it at the file boundary.
 function record(next?: Appearance) {
@@ -53,6 +65,8 @@ function apply(value: Appearance) {
   root.toggleAttribute('data-wallpaper', !!imageURL)
   root.style.setProperty('--ccg-veil', 100 - value.strength + '%')
   root.dataset.appearance = String(++revision)
+  const next = selectedPersona(value)
+  if (appearance.persona.still !== next.still) syncDesktopMark(next.still)
   appearance.value = value
 }
 
@@ -79,7 +93,7 @@ export function loadAppearance() {
 
 export async function storeAppearance(value: Appearance) {
   if (value.css) parseStyle(value.css)
-  const saved = await record({ css: value.css, picture: value.picture, strength: value.strength })
+  const saved = await record(value)
   apply(saved)
   appearance.failed = false
 }
@@ -107,29 +121,32 @@ export async function checkImage(file: Blob) {
 export async function packStyle(value: Appearance) {
   const css = value.css || template.replace('My theme', 'Default')
   const { picture, strength } = value
-  if (!picture) return css
-  const data = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(Error('picture'))
-    reader.readAsDataURL(picture)
-  })
-  return (
-    css.trimEnd() +
-    '\n\n:root {\n  --ccg-opacity: ' +
-    strength +
-    '%;\n  --ccg-image: url("' +
-    data +
-    '");\n}\n'
-  )
+  let text = css.trimEnd() + '\n'
+  if (picture) {
+    text +=
+      '\n:root {\n  --ccg-opacity: ' +
+      strength +
+      '%;\n  --ccg-image: url("' +
+      (await dataURL(picture)) +
+      '");\n}\n'
+  }
+  return text + '\n' + (await packPersona(value)) + '\n'
 }
 
 // Read the optional final wallpaper rule separately, before validating the
 // small hand-authored sheet. No data URL is ever added to the live CSSOM.
-export async function unpackStyle(file: File): Promise<Appearance> {
+export async function unpackStyle(file: File, library: Library = {}): Promise<Appearance> {
   if (!file.name.toLowerCase().endsWith('.ccg.css')) throw Error('style_extension')
-  if (file.size > 12 * 1024 * 1024) throw Error('size')
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+  if (file.size > 24 * 1024 * 1024) throw Error('size')
+  let text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trimEnd()
+  const marker = text.indexOf('/* @ccg-persona')
+  let selection: Library = { persona: library.persona, groups: library.groups }
+  if (marker >= 0) {
+    if (!text.startsWith(personaPrefix, marker) || text.indexOf('*/', marker) !== text.length - 2)
+      throw Error('persona_image')
+    selection = await unpackPersona(text.slice(marker + personaPrefix.length, -2), library.groups ?? [])
+    text = text.slice(0, marker)
+  }
   const start = text.lastIndexOf(':root')
   const tail = text.slice(start)
   const embedded =
@@ -142,7 +159,7 @@ export async function unpackStyle(file: File): Promise<Appearance> {
     raw === template.replace('My theme', 'Default')
       ? ''
       : (presets.find((p) => p.css.trim() === raw.trim())?.css ?? raw)
-  if (!embedded) return { ...defaults, css }
+  if (!embedded) return { ...defaults, css, ...selection }
   const [, percent, mime, encoded] = embedded
   const strength = Number(percent)
   if (strength < 3 || strength > 40 || encoded.length % 4) throw Error('picture')
@@ -156,5 +173,5 @@ export async function unpackStyle(file: File): Promise<Appearance> {
   for (let i = 0; i < bytes.length; i++) data[i] = bytes.charCodeAt(i)
   const picture = new Blob([data], { type: mime })
   await checkImage(picture)
-  return { css, picture, strength }
+  return { css, picture, strength, ...selection }
 }

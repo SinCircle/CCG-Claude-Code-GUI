@@ -1,10 +1,17 @@
 //! Prefer native Windows notifications and keep Explorer's balloon queue as
 //! a fallback on systems without a working WinRT notification service.
 mod icons;
+mod persona;
 mod sound;
 mod toast;
 use icons::Icon;
+pub(crate) use persona::PERSONA_BYTES;
 pub use toast::{identify, shutdown};
+
+pub(crate) fn set_persona(pixels: Vec<u8>) {
+    persona::set(pixels);
+    toast::refresh_mark();
+}
 
 use std::{
     cell::RefCell,
@@ -110,9 +117,15 @@ fn show_next(app: &AppHandle) -> Result<(), String> {
     };
     // Never pass the session key to the shell. Release the queue borrow
     // before calling User32/Shell32, which can dispatch nested messages.
-    let icon = crate::tray::Icon::from_png(notice.icon.png(icons::dark_background()));
+    let dark = icons::dark_background();
+    let custom = persona::artwork(Some(notice.icon.name), dark);
+    let icon = crate::tray::Icon::from_png(
+        custom
+            .as_ref()
+            .map_or_else(|| notice.icon.png(dark), |a| a.png.as_slice()),
+    );
     let send = || {
-        crate::tray::data(app).is_some_and(|mut data| {
+        crate::tray::data(app).is_some_and(|(mut data, _image)| {
             data.uFlags = NIF_INFO;
             data.szInfoTitle = notice.title;
             data.szInfo = notice.body;
@@ -177,7 +190,7 @@ pub fn clear_notification(app: AppHandle, key: String) -> Result<(), String> {
             queue.current.as_ref().is_some_and(|(id, _)| id == &key)
         });
         if current {
-            if let Some(mut data) = crate::tray::data(&handle) {
+            if let Some((mut data, _image)) = crate::tray::data(&handle) {
                 // Empty NIF_INFO dismisses only this icon's balloon. Wait for
                 // the shell's completion before assigning another click target.
                 data.uFlags = NIF_INFO;

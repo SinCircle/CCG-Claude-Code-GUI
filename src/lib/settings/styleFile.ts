@@ -62,6 +62,7 @@ const header = /^\/\* @ccg-style 1 \| ([^|*\r\n]{1,60})(?: \| ([^|*\r\n]{1,60}))
 // so themes cannot request resources or target settings or permission dialogs.
 export function parseStyle(source: string) {
   if (new TextEncoder().encode(source).length > maxStyleBytes) throw Error('size')
+  if (source.includes('/* @ccg-persona')) throw Error('rules')
   const css = source.trim()
   const meta = header.exec(css)
   if (!meta?.[1].trim()) throw Error('header')

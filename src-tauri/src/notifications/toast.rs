@@ -34,7 +34,16 @@ const NOTIFICATION_MARK: &[u8] = include_bytes!("../../icons/notification.png");
 const MARK_FILE: &str = "ccg-notification-color-v1.png";
 
 fn install_mark(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    if let Some(art) = super::persona::artwork(None, false) {
+        return art.install(&dir.join("notification-icons-v2"));
+    }
     icons::install(dir, MARK_FILE, NOTIFICATION_MARK)
+}
+
+// Re-register the attribution icon with the next real notification.
+// Existing toasts keep their own activation handlers.
+pub(super) fn refresh_mark() {
+    CLIENT.take();
 }
 
 pub fn identify() {

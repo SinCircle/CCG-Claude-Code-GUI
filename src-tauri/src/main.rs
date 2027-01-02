@@ -273,6 +273,7 @@ fn main() {
             app_update::install_ccg_update,
             app_update::restart_ccg,
             tray::tray_status,
+            tray::set_persona_icon,
             tray::window_in_foreground,
             notifications::notify_session,
             notifications::clear_notification,

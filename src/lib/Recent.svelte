@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { disclose, showMark } from './motion'
+  import { disclose } from './motion'
   import Greeting from './Greeting.svelte'
   import RunIcon from './RunIcon.svelte'
   import { MessageSquare, ChevronRight, FolderOpen } from 'lucide-svelte'
@@ -8,7 +8,7 @@
   const app = $derived(ui.app)
   import { basename, normalize } from './claude'
   import { archivedSessions } from './historyPreferences'
-  import mark from './claude-logo.svg'
+  import Mark from './Mark.svelte'
   const landing = $derived(app.view === 'history')
   const all = $derived(app.allSessions.filter((s) => !archivedSessions.has(s.id)))
   const local = $derived(
@@ -45,7 +45,7 @@
 
 <div class="center">
   {#if !app.booting && (!emptyHome || historyReady)}
-    <img src={mark} alt="CCG" use:showMark />
+    <Mark size={48} home />
   {/if}
   {#if rows.length}
     <div class="recent" out:disclose={!ui.retiring}>
@@ -105,12 +105,6 @@
   .center > :not(:first-child) {
     margin-top: var(--gap);
   }
-  img {
-    width: 48px;
-    height: 48px;
-    user-select: none;
-    -webkit-user-drag: none;
-  }
   .recent {
     width: 100%;
   }
@@ -167,10 +161,6 @@
     .center {
       --gap: 12px;
       padding: 6px 0;
-    }
-    img {
-      width: 40px;
-      height: 40px;
     }
     .recent-item {
       height: 36px;
