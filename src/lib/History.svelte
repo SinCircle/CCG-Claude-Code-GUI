@@ -841,7 +841,8 @@
   }
   footer {
     margin: 0 11px;
-    padding: 4px 0;
+    /* The list fade adds space above Settings. Keep the same total inset. */
+    padding: 2px 0 6px;
     flex: none;
   }
   .settings-link {

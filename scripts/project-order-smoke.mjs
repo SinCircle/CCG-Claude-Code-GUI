@@ -92,9 +92,9 @@ try {
   const settings = await page.locator('.history .settings-link').evaluate((el) => {
     const button = el.getBoundingClientRect()
     const footer = el.parentElement.getBoundingClientRect()
-    return [button.top - footer.top, button.height, footer.bottom - button.bottom]
+    return [footer.height, button.height, button.top - footer.top, footer.bottom - button.bottom]
   })
-  assert.deepEqual(settings, [4, 35, 4])
+  assert.deepEqual(settings, [43, 35, 2, 6])
   await drag(c, folder(a), '[data-insert=before]', true)
   assert.deepEqual(await titles(), [a, b, c])
   await drag(c, folder(a), '[data-insert=before]')
